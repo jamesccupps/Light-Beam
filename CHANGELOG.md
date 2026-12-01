@@ -12,6 +12,17 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.42.2 (2026-12-01): a program's new version; an address check in linear time
+
+**Versions:** server 1.42.2; the Windows app 1.35.2; the Android app 1.21.2 and Beam for Linux 1.9.0 unchanged.
+
+- **Windows 1.35.2: a program that updates itself shows its new version.** `beam collect <PC> processes` (and
+  `services`) read each program file's version once and kept it for as long as Beam ran, so an app that updated
+  itself in place still showed the version from before. It's read again whenever the file's time or size changes.
+- **Server: an address's IPv6 zone is cut in linear time.** The check of a connection's address dropped a zone
+  (`%eth0`) with a pattern that could take long on a string of many `%` before a line break (code scanning). The same
+  answer for every input, now with `indexOf`.
+
 ## 1.42.1 (2026-11-25): a PC that's on while Beam isn't
 
 **Versions:** server 1.42.1 (the web app); the Windows app 1.35.1, the Android app 1.21.2 and Beam for Linux 1.9.0

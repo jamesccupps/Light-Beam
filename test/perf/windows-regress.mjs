@@ -734,6 +734,39 @@ async function collect(r) {
     const seen = JSON.stringify(pr || {});
     r.check(!!pr && (pr.flags || []).includes('--max-old-space-size') && (pr.flags || []).includes('--password') && !seen.includes('hunter2') && !seen.includes('positional-secret') && !('commandLine' in pr) && x.data.commandLines === false,
       `flags without their values, no whole command line (${JSON.stringify(pr?.flags)})`);
+    // (1.35.2) a program that updates itself in place: the same path, a new file, its new version (Protect Panes
+    // 1.4.19 was still "1.4.13": the first version read was kept while Beam ran)
+    {
+      const csc = [path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+        path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')].find(f => fs.existsSync(f));
+      const upd = path.join(r.dir, 'self-updating');
+      fs.mkdirSync(upd, { recursive: true });
+      const build = v => {
+        const src = path.join(upd, `app-${v}.cs`);
+        fs.writeFileSync(src, `[assembly: System.Reflection.AssemblyFileVersion("${v}")]\n[assembly: System.Reflection.AssemblyInformationalVersion("${v}")]\nclass P { static void Main() { System.Threading.Thread.Sleep(60000); } }\n`);
+        const made = spawnSync(csc, ['/nologo', '/target:winexe', `/out:${path.join(upd, `app-${v}.exe`)}`, src], { windowsHide: true, encoding: 'utf8' });
+        if (made.status !== 0) throw new Error(`csc: ${made.stdout}${made.stderr}`);
+        return path.join(upd, `app-${v}.exe`);
+      };
+      const exe = path.join(upd, 'SelfUpdating.exe');
+      const versionNow = async child => {
+        await sleep(500);
+        const q = await ask({ what: 'processes', name: 'SelfUpdating' });
+        return ((q.data?.processes || []).find(p => p.pid === child.pid) || {}).version;
+      };
+      const run = async () => { const c = spawn(exe, [], { windowsHide: true, stdio: 'ignore' }); await new Promise(res => c.once('spawn', res)); return c; };
+      const stop = async c => { const gone = new Promise(res => c.once('exit', res)); c.kill(); await gone; await sleep(300); };
+      const one = build('1.4.13'), two = build('1.4.19');
+      fs.copyFileSync(one, exe);
+      let c = await run();
+      const before = await versionNow(c);
+      await stop(c);
+      fs.copyFileSync(two, exe);
+      c = await run();
+      const after = await versionNow(c);
+      await stop(c);
+      r.check(before === '1.4.13' && after === '1.4.19', `a program updated in place: its new version (${before} then ${after})`);
+    }
     x = await ask({ what: 'services', name: 'EventLog' });
     const svc = (x.data?.services || []).find(v => v.name === 'EventLog');
     r.check(!!svc && /svchost\.exe$/i.test(svc.path || '') && /^\d+\./.test(svc.version || ''), `a service's exe and its version (${JSON.stringify(svc)})`);

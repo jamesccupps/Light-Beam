@@ -755,7 +755,11 @@ function normalizeIp(value) {
   let s = String(value || '').trim();
   if (s.startsWith('[')) s = s.slice(1, s.includes(']') ? s.indexOf(']') : undefined);
   else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(s)) s = s.split(':')[0];
-  s = s.replace(/%.*$/, '');
+  // An IPv6 zone ("%eth0") cut with indexOf, never /%.*$/ (code scanning #1: it backtracks on many '%' before a line
+  // break). A line break was never part of an address, as before.
+  if (/[\n\r\u2028\u2029]/.test(s)) return '';
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
   if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(s)) s = s.slice(7);
   return net.isIP(s) ? s.toLowerCase() : '';
 }

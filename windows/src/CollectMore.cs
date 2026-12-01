@@ -135,27 +135,37 @@ namespace Beam
             return flags.ToArray();
         }
 
-        // A file's version: its product version (else its file version), from its version resource; remembered by path.
-        static readonly Dictionary<string, string> versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // A file's version: its product version (else its file version), from its version resource; remembered by path
+        // while the file's time and size stay the same (1.35.2: an app that updates itself in place kept the version
+        // read first, for as long as Beam ran: Protect Panes said 1.4.13 while 1.4.19 ran).
+        sealed class KnownVersion { public DateTime Written; public long Size; public string Version; }
+        static readonly Dictionary<string, KnownVersion> versions = new Dictionary<string, KnownVersion>(StringComparer.OrdinalIgnoreCase);
 
         static string VersionOf(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
-            lock (versions)
+            DateTime written = DateTime.MinValue;
+            long size = -1;
+            try
             {
-                string v;
-                if (versions.TryGetValue(path, out v)) return v;
-                try
-                {
-                    var info = FileVersionInfo.GetVersionInfo(path);
-                    v = (info.ProductVersion ?? info.FileVersion ?? "").Trim();
-                    if (v.Length == 0) v = null;
-                    else if (v.Length > 40) v = v.Substring(0, 40);
-                }
-                catch { v = null; }
-                versions[path] = v;
-                return v;
+                var file = new FileInfo(path);
+                if (file.Exists) { written = file.LastWriteTimeUtc; size = file.Length; }
             }
+            catch { }
+            KnownVersion known;
+            lock (versions)
+                if (versions.TryGetValue(path, out known) && known.Written == written && known.Size == size) return known.Version;
+            string v;
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(path);
+                v = (info.ProductVersion ?? info.FileVersion ?? "").Trim();
+                if (v.Length == 0) v = null;
+                else if (v.Length > 40) v = v.Substring(0, 40);
+            }
+            catch { v = null; }
+            lock (versions) versions[path] = new KnownVersion { Written = written, Size = size, Version = v };
+            return v;
         }
 
         static double? CpuSeconds(Process p)
