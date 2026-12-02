@@ -12,6 +12,19 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## Windows 1.36.1 + Android 1.22.1 (2026-12-02): remote control from a phone on Wi-Fi
+
+**Versions:** the Windows app 1.36.1; the Android app 1.22.1; server 1.43.0 and Beam for Linux 1.9.0 unchanged.
+
+- **Android 1.22.1: the phone's Wi-Fi stays awake while it controls a PC.** A phone's Wi-Fi dozes between packets to
+  save power, and the access point holds what comes for it until it wakes: on the same network as the PC, round trips
+  went anywhere from 1 to 900 ms, Tailscale gave up on the direct path for its relay, and the session failed. While
+  the viewer is on screen, Beam now asks Android for its low-latency Wi-Fi mode (a Wi-Fi lock, let go as soon as the
+  viewer is out of sight). It needs Android's `WAKE_LOCK` permission, a normal one: nothing is asked.
+- **Windows 1.36.1: a bad session no longer slows the next one's start.** The first picture starts a little under the
+  network this viewer had last time; that was the session's last estimate, so a session that ended on a failing
+  network (30 kbps) made the next start at 300 kbps. It's now the session's best estimate.
+
 ## 1.43.0 (2026-12-01): the PC's sound in remote control; the Android app catches up
 
 **Versions:** server 1.43.0 (the web viewer); the Windows app 1.36.0; the Android app 1.22.0; Beam for Linux 1.9.0

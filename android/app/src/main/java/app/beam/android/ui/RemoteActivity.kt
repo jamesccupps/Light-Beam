@@ -43,6 +43,7 @@ import app.beam.android.BuildConfig
 import app.beam.android.R
 import app.beam.android.core.Format
 import app.beam.android.databinding.ActivityRemoteBinding
+import app.beam.android.remote.LowLatencyWifi
 import app.beam.android.remote.RemoteControl
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,7 @@ import okhttp3.HttpUrl
  *   off) end the session; coming back sooner keeps it;
  * - when the page can't load, "Try again". (No "Open in Chrome": a browser signed in automatically because Beam runs
  *   on this phone may not start a session.)
+ * - (1.22.1) while it's in sight, Android's low-latency Wi-Fi mode ([LowLatencyWifi]).
  *
  * Nothing is captured on the phone and nothing is asked for: a viewer only receives, so a camera or microphone request
  * is denied. Android 13+ keeps the PC's screen out of the recent-apps snapshot. The page signs in with a sign-in of its
@@ -76,6 +78,8 @@ class RemoteActivity : BaseActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val endLater = Runnable { disconnect() }
     private var asking: AlertDialog? = null
+    /** (1.22.1) The phone's Wi-Fi kept awake while the viewer is in sight (see [LowLatencyWifi]). */
+    internal val lowLatencyWifi by lazy { LowLatencyWifi(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -311,10 +315,12 @@ class RemoteActivity : BaseActivity() {
         super.onStart()
         handler.removeCallbacks(endLater)
         web?.onResume()
+        lowLatencyWifi.hold()
     }
 
     override fun onStop() {
         super.onStop()
+        lowLatencyWifi.release()
         if (ending || isFinishing || isChangingConfigurations) return
         // Out of sight (another app, the screen off): the video pauses, and the session ends unless Beam is back soon.
         web?.onPause()
@@ -323,6 +329,7 @@ class RemoteActivity : BaseActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(endLater)
+        lowLatencyWifi.release()
         if (!ending && device.isNotEmpty() && ::b.isInitialized) {
             ending = true
             endSession()

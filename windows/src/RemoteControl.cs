@@ -74,7 +74,7 @@ namespace Beam
         public bool StartTold, HostWarm;
         public bool Sound;               // (1.36, the audit's RC6) the viewer turned "Sound from the PC" on
         public RcSound SoundSource;      // what reads it while it's on (RcSound.cs)
-        public long Avail;               // (1.17) the network's estimate lately (kbps, the page's stats): this viewer's next start
+        public long Avail;               // (1.17) the network's estimate (kbps, the page's stats): this viewer's next start; since 1.36.1 the session's best, not its last
         public double LinkMbps;          // (1.22.1) the link to it as the speed tests measured it (the server's word; 0: unknown)
 
         public void Mark(string step)
@@ -833,7 +833,10 @@ namespace Beam
                     break;
                 case "stats":
                     long avail = Json.Long(m, "avail", 0);
-                    if (avail > 0 && s.Verified) s.Avail = avail; // (a connection that never passed the check has no say)
+                    // (a connection that never passed the check has no say) (1.36.1) The best estimate, not the last: a session
+                    // that ended on a failing network (a phone's dozing Wi-Fi, Tailscale's relay: 30 kbps, 2026-12-02) made the
+                    // next one start at 300 kbps on a network that was fine again.
+                    if (avail > s.Avail && s.Verified) s.Avail = avail;
                     string codec = Json.Str(m, "codec"), enc = Json.Str(m, "encoder");
                     if (codec != null && codec + "/" + enc != s.Codec) { s.Codec = codec + "/" + enc; Log.Write("Remote control: video " + codec + (enc != null ? " (" + enc + ")" : "")); }
                     break;
@@ -1602,7 +1605,7 @@ namespace Beam
             app.MarkChanged();
         }
 
-        // (1.17) The network this viewer had (the last estimate of the session), for its next start here.
+        // (1.17) The network this viewer had (since 1.36.1 the best estimate of the session), for its next start here.
         void RememberNet(RcSession s)
         {
             if (s.Kvm || s.Avail <= 0 || !Config.ValidId(s.ViewerId)) return;

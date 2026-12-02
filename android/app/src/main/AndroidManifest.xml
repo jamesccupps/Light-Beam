@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Settings › Background use: Android's one-tap "let Beam run in the background" prompt. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Remote control (1.22.1): Android's low-latency Wi-Fi mode while the viewer is on screen (a Wi-Fi lock). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Scanning the pairing QR code. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Installing updates downloaded from the user's Beam server. -->

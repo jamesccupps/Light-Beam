@@ -569,16 +569,42 @@ class RemoteControlTest {
         @Suppress("DEPRECATION")
         val requested = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().toSet()
         assertEquals(
-            "1.6 asks for nothing new (a viewer captures nothing)",
+            "1.6 asks for nothing new (a viewer captures nothing); 1.22.1's WAKE_LOCK is for the low-latency Wi-Fi lock " +
+                "(a normal permission: nothing is asked)",
             setOf(
                 "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC", "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
                 "android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS", "android.permission.POST_PROMOTED_NOTIFICATIONS",
                 "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
                 "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
-                "android.permission.VIBRATE", "app.beam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+                "android.permission.VIBRATE", "android.permission.WAKE_LOCK", "app.beam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
             ),
             requested,
         )
+    }
+
+    /**
+     * 1.22.1: Android's low-latency Wi-Fi mode while the viewer is in sight (a dozing phone's Wi-Fi made round trips on
+     * the same network go up to 900 ms and Tailscale fall back to its relay): held once the viewer starts, let go out of
+     * sight, held again on coming back, let go when the viewer closes.
+     */
+    @Test
+    fun theWifiStaysAwakeOnlyWhileTheViewerIsInSight() {
+        val f = start()
+        f.rcSessions += session(mine, app.repo.me)
+        val a = viewer()
+        webOf(a)
+        val wifi = a.get().lowLatencyWifi
+        assertTrue("held while the viewer is on screen", wifi.held)
+        a.pause().stop()
+        assertFalse("let go out of sight", wifi.held)
+        a.restart().resume()
+        assertTrue("held again on coming back", wifi.held)
+        backAndDisconnect(a)
+        a.pause().stop()
+        assertFalse("let go when the viewer closes", wifi.held)
+        a.destroy()
+        assertFalse(wifi.held)
+        idleUntil("ended on the server") { f.rcEnded.contains(mine) }
     }
 }
