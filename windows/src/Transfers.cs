@@ -311,6 +311,7 @@ namespace Beam
         public bool Answered;             // (1.31) a whole-file answer came (its Repr-Digest, or none, is the server's word)
         public int Damaged;               // (1.31) times what arrived wasn't the server's file
         public bool Checked;              // (1.31) its SHA-256 matched the server's (the Saved line says so)
+        public Action<string, string> RemoteDone; // (1.37) for a remote control viewer's drop or paste: (path, error) once final
         readonly SemaphoreSlim wake = new SemaphoreSlim(0);
 
         // An early download with nothing to do until its sender goes on: parked, or on a connection that has had no

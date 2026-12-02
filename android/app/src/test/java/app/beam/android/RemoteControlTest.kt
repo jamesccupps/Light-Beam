@@ -1,5 +1,7 @@
 package app.beam.android
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -16,6 +18,7 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -606,5 +609,55 @@ class RemoteControlTest {
         a.destroy()
         assertFalse(wifi.held)
         idleUntil("ended on the server") { f.rcEnded.contains(mine) }
+    }
+
+    /**
+     * 1.23: the page's "Send files to <PC>…" (an `<input type=file multiple>`) opens Android's picker for any kind of file,
+     * several at once; while it's in front the session stays past [RemoteActivity.END_AFTER_MS]; what's picked goes to
+     * the page (several, or one), a cancel gives it nothing.
+     */
+    @Test
+    fun sendFilesOpensAndroidsPickerAndTheSessionStaysMeanwhile() {
+        val f = start()
+        f.rcSessions += session(mine, app.repo.me)
+        val a = viewer()
+        val web = webOf(a)
+        val chrome = shadowOf(web).webChromeClient!!
+        val params = object : WebChromeClient.FileChooserParams() {
+            override fun getMode() = MODE_OPEN_MULTIPLE
+            override fun getAcceptTypes() = arrayOf("")
+            override fun isCaptureEnabled() = false
+            override fun getTitle(): CharSequence? = null
+            override fun getFilenameHint(): String? = null
+            override fun createIntent() = Intent(Intent.ACTION_GET_CONTENT)
+        }
+        var got: Array<Uri>? = arrayOf()
+        assertTrue("the picker opens", chrome.onShowFileChooser(web, { got = it }, params))
+        val asked = shadowOf(a.get()).nextStartedActivityForResult
+        assertEquals(Intent.ACTION_GET_CONTENT, asked.intent.action)
+        assertEquals("*/*", asked.intent.type)
+        assertTrue("several at once", asked.intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        assertTrue(asked.intent.hasCategory(Intent.CATEGORY_OPENABLE))
+        // The picker in front: past the 10 s that ends a session out of sight, it stays.
+        a.pause().stop()
+        idle(RemoteActivity.END_AFTER_MS + 2_000)
+        assertFalse("the session stays while picking", a.get().isFinishing)
+        assertTrue(f.rcEnded.isEmpty())
+        a.restart().resume()
+        val two = Intent().apply {
+            clipData = ClipData.newRawUri("", "content://picked/1".toUri()).apply { addItem(ClipData.Item("content://picked/2".toUri())) }
+        }
+        shadowOf(a.get()).receiveResult(asked.intent, Activity.RESULT_OK, two)
+        idle()
+        assertEquals(listOf("content://picked/1", "content://picked/2"), got?.map { it.toString() })
+        // One, then a cancel.
+        assertEquals(listOf("content://picked/3"), RemoteActivity.picked(Intent().setData("content://picked/3".toUri()))?.map { it.toString() })
+        got = arrayOf()
+        chrome.onShowFileChooser(web, { got = it }, params)
+        val again = shadowOf(a.get()).nextStartedActivityForResult
+        shadowOf(a.get()).receiveResult(again.intent, Activity.RESULT_CANCELED, null)
+        idle()
+        assertNull("cancelled: nothing for the page", got)
+        assertFalse(a.get().isFinishing)
     }
 }

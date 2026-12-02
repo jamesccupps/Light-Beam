@@ -163,6 +163,8 @@ namespace Beam
             o.AdditionalBrowserArguments = "--auto-select-desktop-capture-source=\"" + source + "\" --disable-blink-features=GetDisplayMediaRequiresUserActivation" +
                 " --force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/ " + WebHost.NoLookup(HostName) +
                 " --autoplay-policy=no-user-gesture-required"; // (1.36) the PC's sound: its AudioContext runs without a click (it plays nothing here)
+            // (1.37) tests only (windows-rc --files): Chromium's made-up screen instead of this PC's, so nothing real is captured
+            if (cfg.CustomPath && cfg.TestFakeCapture) o.AdditionalBrowserArguments += " --use-fake-ui-for-media-stream --use-fake-device-for-media-stream";
             o.Language = "en-US"; // the source names are English
             o.AllowSingleSignOnUsingOSPrimaryAccount = false;
             var env = await CoreWebView2Environment.CreateAsync(null, folder, o);

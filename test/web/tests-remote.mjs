@@ -5,7 +5,9 @@
 // A real connection needs an address both sides can reach that counts as Tailscale: this machine's own Tailscale
 // address (the spike's way). Tests that connect are skipped without one. The server attests the PC's address from
 // its (fake) X-Forwarded-For, so those tests stand in for that attestation in the viewer's 201 (attestAs below).
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { sleep } from './cdp.mjs';
 import { assert, eq } from './harness.mjs';
@@ -603,6 +605,203 @@ export default function register(test) {
     // (a Windows app 1.17.7) The PC's bandwidth floor on a fast link, in the details' Data row.
     await pc.js(`fakePc.send('ctl', { t: 'stats', codec: 'AV1', fps: 30, kbps: 900, w: 1920, h: 1080, srcW: 1920, srcH: 1080, down: 1, maxFps: 60, maxKbps: 15000, avail: 12500, floor: 12000 })`);
     await page.waitFor(`/network about 12\\.5 Mbps, at least 12\\.0 Mbps \\(a fast link\\)/.test(rcUi.details.textContent)`, 5000, 'the details: the floor');
+    eq(page.errors, [], 'no page errors');
+  }, { requires: FEATURE, timeout: 90000 });
+
+  test('remote control 1.44 (Windows 1.37): files dropped on the picture go to the PC as the app sends them (the PC told each item, then where they went); a Ctrl+V of copied files sends them first, holds the V up to 2 s, pastes later if slower, sends nothing for the same files; Cancel stops them', async ctx => {
+    // (the user, 2026-12-02: files dragged from the laptop's Explorer into Desktop's "showed it as copy … but then it
+    // didnt actually do it", and the same with Clipboard on)
+    const pc = await fakePc(ctx, { caps: ['files', 'clipimg'] });
+    const win = await hostPage(ctx, { features: ['keyboardHook', 'fullscreen', 'rcFiles'], hostExtra: { window: 'remote' }, path: `/#remote=${pc.id}` });
+    const deviceKey = randomBytes(32).toString('base64url');
+    const bound = await fetch(`${ctx.srv.base}/api/me`, { headers: { Authorization: `Bearer ${win.key}`, 'X-Beam-Device-Id': win.appId, 'X-Beam-Platform': 'windows', 'X-Beam-App-Version': '1.37.0',
+      'X-Beam-Profile': 'a1b2c3d4e5f60718', 'X-Beam-Device-Key': deviceKey, 'X-Forwarded-For': ctx.nextIp() } });
+    eq(bound.status, 200, 'the app’s token, with its device key');
+    const page = win.page;
+    await page.send('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': ctx.nextIp(), 'X-Beam-Device-Key': deviceKey } });
+    await attestAs(page, TS4);
+    await page.evaluate('location.reload(); true');
+    await sleep(500);
+    await live(page, pc);
+    const b = await ctx.browser.browserConn();
+    await b.send('Browser.grantPermissions', { origin: ctx.srv.base, browserContextId: page.contextId, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    const name = await page.evaluate('rc.name');
+    const toasts = () => page.evaluate(`document.querySelector('#toastText')?.textContent || ''`);
+    const files = () => pc.js(`fakePc.rec.ctl.filter(m => /^file/.test(m.t))`);
+    // 1. A drag over the picture says where they go; the drop asks the app with the files, and the PC hears of the batch
+    // with the point it was dropped on.
+    const c = await at(page, 0.5, 0.5);
+    const drag = (type, p) => page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'a.txt', { type: 'text/plain' })); dt.items.add(new File(['world!'], 'b.txt'));
+      const e = new DragEvent('${type}', { dataTransfer: dt, clientX: ${p.x}, clientY: ${p.y}, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`);
+    // (a scripted drag keeps no dropEffect: the hint says what the page decided)
+    eq(await drag('dragover', c), true, 'a file drag over the picture is taken');
+    assert(await page.evaluate(`!rcUi.drop.hidden && /Drop to copy to/.test(rcUi.drop.textContent)`), 'the hint: a copy, to the PC');
+    await page.evaluate(`__host.reply('rcSendFiles', m => ({ ok: true, result: { count: 2, bytes: 11, dirs: 0 } })); true`);
+    eq(await drag('drop', c), true, 'the drop is taken (the browser never opens the file)');
+    assert(await page.evaluate('rcUi.drop.hidden'), 'the hint goes');
+    await page.waitFor(`__host.log.some(m => m.type === 'rcSendFiles' && m.op === 'drop' && m.n === 1)`, 5000, 'rcSendFiles');
+    eq(await page.evaluate(`__host.files.filter(f => f.type === 'rcSendFiles').map(f => f.names)`), [['a.txt', 'b.txt']], 'with the files');
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files')`, 5000, 'the PC hears of the batch');
+    const announced = (await files())[0];
+    const expect = await page.evaluate(`(p => ({ m: rc.monitor, x: p.x, y: p.y }))(rcPoint(${c.x}, ${c.y}))`);
+    eq([announced.n, announced.op, announced.count, announced.bytes, announced.at], [1, 'drop', 2, 11, expect], 'files { n, op, count, bytes, at: the point on the PC }');
+    // 2. As each upload starts its item's id goes to the PC; progress shows; once all are up, files-end.
+    await page.evaluate(`__host.emit({ type: 'rcFile', n: 1, id: 'itemaaaa0001', name: 'a.txt', size: 5, dir: false }); __host.emit({ type: 'rcFile', n: 1, id: 'itembbbb0002', name: 'b.txt', size: 6, dir: false }); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.filter(m => m.t === 'file').length === 2`, 5000, 'each item');
+    eq((await files()).filter(m => m.t === 'file').map(m => [m.n, m.id, m.name, m.size, m.dir]), [[1, 'itemaaaa0001', 'a.txt', 5, false], [1, 'itembbbb0002', 'b.txt', 6, false]], 'file { n, id, name, size, dir }');
+    await page.evaluate(`__host.emit({ type: 'rcFilesProgress', n: 1, sent: 5, total: 11 }); true`);
+    await page.waitFor(`!rcUi.files.hidden && /Copying 2 files to/.test(rcUi.files.textContent) && /Cancel/.test(rcUi.files.textContent)`, 5000, 'the line: copying, with Cancel');
+    await page.evaluate(`__host.emit({ type: 'rcFilesSent', n: 1, ok: true }); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 1 && m.ok === true)`, 5000, 'files-end');
+    await page.waitFor(`/putting the files in place/.test(rcUi.files.textContent)`, 3000, 'the PC puts them in place');
+    // 3. The PC says where they went.
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 1, ok: true, where: 'folder', folder: 'Documents', count: 2 }); true`);
+    await page.waitFor(`rcUi.files.hidden && !rc.files`, 5000, 'done');
+    assert((await toasts()).includes(`Copied 2 files to “Documents” on ${name}.`), `says where: ${await toasts()}`);
+    // 4. Ctrl+V with copied files (Clipboard on, no text here): the app sends its own clipboard's files; the V waits for
+    // the PC to have them on its clipboard.
+    await page.evaluate(`document.querySelector('.rc-tool[data-tool="clip"]').click(); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'clip' && m.on === true)`, 5000, 'Clipboard on');
+    await page.evaluate(`navigator.clipboard.writeText('').then(() => true)`);
+    await page.evaluate(`__host.reply('rcClipboardFiles', m => window.__same && m.unlessSame ? { ok: true, result: { same: true, count: 1 } } : { ok: true, result: { count: 1, bytes: 4 } }); true`);
+    const ctrlV = async () => {
+      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', code: 'ControlLeft', key: 'Control', modifiers: 2 });
+      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyV', key: 'v', modifiers: 2, commands: ['paste'] });
+      await page.send('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyV', key: 'v', modifiers: 2 });
+      await page.send('Input.dispatchKeyEvent', { type: 'keyUp', code: 'ControlLeft', key: 'Control' });
+    };
+    const keysAfter = async from => (await rec(pc, 'order')).slice(from).filter(o => o.startsWith('key:'));
+    let from = (await rec(pc, 'order')).length;
+    await ctrlV();
+    await page.waitFor(`__host.log.some(m => m.type === 'rcClipboardFiles' && m.n === 2)`, 5000, 'rcClipboardFiles');
+    eq(await page.evaluate(`__host.log.find(m => m.type === 'rcClipboardFiles').unlessSame`), false, 'nothing on the PC yet: sent');
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files' && m.n === 2 && m.op === 'paste')`, 5000, 'the paste batch');
+    await sleep(300);
+    eq(await keysAfter(from), ['key:ControlLeft'], 'the V waits');
+    await page.evaluate(`__host.emit({ type: 'rcFile', n: 2, id: 'itemcccc0003', name: 'c.txt', size: 4, dir: false }); __host.emit({ type: 'rcFilesSent', n: 2, ok: true }); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 2)`, 5000, 'sent');
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 2, ok: true, where: 'clipboard', count: 1 }); true`);
+    await pc.page.waitFor(`fakePc.rec.order.slice(${from}).filter(o => o.startsWith('key:')).length >= 4`, 5000, 'then the keys');
+    eq(await keysAfter(from), ['key:ControlLeft', 'key:KeyV', 'key:KeyV', 'key:ControlLeft'], 'the held Ctrl+V pastes them on the PC');
+    eq(await page.evaluate('rc.filesOnPc'), true, 'the PC has them');
+    // 5. The same files again: nothing sent, the keys go at once.
+    await page.evaluate('window.__same = true; true');
+    from = (await rec(pc, 'order')).length;
+    await ctrlV();
+    await pc.page.waitFor(`fakePc.rec.order.slice(${from}).filter(o => o.startsWith('key:')).length >= 4`, 5000, 'the keys at once');
+    eq(await page.evaluate(`__host.log.filter(m => m.type === 'rcClipboardFiles').at(-1).unlessSame`), true, 'asked unlessSame');
+    eq((await files()).filter(m => m.t === 'files').length, 2, 'no new batch');
+    // 6. Slower than 2 s: the keys go on without the V; once the PC has them, Ctrl+V pastes them (nothing pressed since).
+    await page.evaluate('window.__same = false; rc.filesOnPc = false; true');
+    from = (await rec(pc, 'order')).length;
+    await ctrlV();
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files' && m.n === 4)`, 5000, 'a new paste batch');
+    await sleep(2400);
+    eq(await keysAfter(from), ['key:ControlLeft', 'key:ControlLeft'], 'after 2 s the keys went on, without the V');
+    assert(await page.evaluate(`/pasted when they’re there/.test(rcUi.files.textContent)`), 'the line says they’ll be pasted');
+    await page.evaluate(`__host.emit({ type: 'rcFile', n: 4, id: 'itemdddd0004', name: 'd.txt', size: 4, dir: false }); __host.emit({ type: 'rcFilesSent', n: 4, ok: true }); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 4)`, 5000, 'sent');
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 4, ok: true, where: 'clipboard', count: 1 }); true`);
+    await pc.page.waitFor(`fakePc.rec.order.slice(${from}).filter(o => o.startsWith('key:')).length >= 6`, 5000, 'the paste');
+    eq(await keysAfter(from), ['key:ControlLeft', 'key:ControlLeft', 'key:ControlLeft', 'key:KeyV', 'key:KeyV', 'key:ControlLeft'], 'then Ctrl+V');
+    // 6b. A paste the PC couldn't take: its V never goes (the PC's own old clipboard isn't pasted instead), and it says so.
+    await page.evaluate('rc.filesOnPc = false; true');
+    from = (await rec(pc, 'order')).length;
+    await ctrlV();
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files' && m.n === 5)`, 5000, 'another paste batch');
+    await page.evaluate(`__host.emit({ type: 'rcFile', n: 5, id: 'itemeeee0005', name: 'e.txt', size: 4, dir: false }); __host.emit({ type: 'rcFilesSent', n: 5, ok: true }); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 5)`, 5000, 'sent');
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 5, ok: false, count: 0, error: 'this PC’s clipboard was busy' }); true`);
+    await page.waitFor('!rc.files && !rc.held', 5000, 'over');
+    await sleep(300);
+    eq(await keysAfter(from), ['key:ControlLeft', 'key:ControlLeft'], 'no V reached the PC');
+    assert((await toasts()).includes('didn’t get to'), `says so: ${await toasts()}`);
+    // 7. Cancel: the app stops the uploads, the PC hears it.
+    await drag('drop', c);
+    await page.waitFor(`!rcUi.files.hidden`, 5000, 'on its way');
+    const n5 = await page.evaluate('rc.files.n');
+    await page.evaluate(`[...rcUi.files.querySelectorAll('button')].find(x => x.textContent === 'Cancel').click(); true`);
+    await page.waitFor(`rcUi.files.hidden && __host.log.some(m => m.type === 'rcCancelFiles' && m.n === ${n5})`, 5000, 'rcCancelFiles');
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === ${n5} && m.ok === false)`, 5000, 'files-end { ok: false }');
+    // 8. A PC whose app doesn't take files: the drag says what it needs, the drop sends nothing.
+    await page.evaluate(`rc.caps = rc.caps.filter(x => x !== 'files'); true`);
+    eq(await drag('dragover', c), true, 'swallowed all the same');
+    assert(await page.evaluate(`rcUi.drop.textContent.includes('once it has Beam for Windows 1.37')`), 'the hint says why');
+    const asked = await page.evaluate(`__host.log.filter(m => m.type === 'rcSendFiles').length`);
+    await drag('drop', c);
+    await sleep(200);
+    eq(await page.evaluate(`__host.log.filter(m => m.type === 'rcSendFiles').length`), asked, 'nothing asked of the app');
+    eq(page.errors, [], 'no page errors');
+  }, { requires: FEATURE, timeout: 90000 });
+
+  test('remote control 1.44 without the Windows app (a browser, the phone): Files → “Send files to …” picks and uploads them from the page (this device’s own sign-in, each named to the PC as it starts), a drop too; “Get the files copied on …” asks the PC and says what came', async ctx => {
+    // (the user, 2026-12-02: "a way from in the phone screen connect, while connected, to upload a file from the phone to
+    // the other devices or from the device to the phone")
+    const pc = await fakePc(ctx, { caps: ['files'] });
+    const page = await viewer(ctx, pc.id);
+    await live(page, pc);
+    const name = await page.evaluate('rc.name');
+    const toasts = () => page.evaluate(`document.querySelector('#toastText')?.textContent || ''`);
+    const ctl = () => pc.js(`fakePc.rec.ctl.filter(m => /^file/.test(m.t))`);
+    const dirT = fs.mkdtempSync(path.join(os.tmpdir(), 'beam-rc-files-'));
+    ctx.defer(() => fs.rmSync(dirT, { recursive: true, force: true }));
+    const one = path.join(dirT, 'one.txt'), two = path.join(dirT, 'two.bin');
+    fs.writeFileSync(one, 'first file');
+    fs.writeFileSync(two, randomBytes(300 * 1024));
+    // 1. The bar's Files: Send files to … opens the browser's picker; the picked files are uploaded by the page.
+    await page.waitFor(`Boolean(document.querySelector('.rc-tool[data-tool="file"]'))`, 5000, 'the Files tool');
+    await page.send('Page.setInterceptFileChooserDialog', { enabled: true });
+    const chooser = new Promise(resolve => page.on(m => { if (m.method === 'Page.fileChooserOpened') resolve(m.params); }));
+    await page.evaluate(`document.querySelector('.rc-tool[data-tool="file"]').click(); true`);
+    await page.waitFor(`[...document.querySelectorAll('#menu .menu-item')].some(b => b.textContent.includes('Send files to'))`, 3000, 'the menu');
+    eq(await page.evaluate(`[...document.querySelectorAll('#menu .menu-item')].map(b => b.textContent)`), [`Send files to ${name}…`, `Get the files copied on ${name}`], 'its two items');
+    await page.evaluate(`[...document.querySelectorAll('#menu .menu-item')].find(b => b.textContent.includes('Send files to')).click(); true`);
+    const opened = await Promise.race([chooser, sleep(5000).then(() => null)]);
+    assert(opened && opened.mode === 'selectMultiple', `the picker, several at once: ${JSON.stringify(opened)}`);
+    await page.send('DOM.setFileInputFiles', { files: [one, two], backendNodeId: opened.backendNodeId });
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 1)`, 15000, 'uploaded');
+    const sent = await ctl();
+    eq([sent[0].t, sent[0].op, sent[0].count, sent[0].bytes, sent[0].at], ['files', 'send', 2, 10 + 300 * 1024, undefined], 'files { op: "send", no point }');
+    const named = sent.filter(m => m.t === 'file');
+    eq(named.map(m => [m.name, m.size]), [['one.txt', 10], ['two.bin', 300 * 1024]], 'each named as its upload started');
+    eq(sent.find(m => m.t === 'files-end').ok, true, 'files-end { ok: true }');
+    const items = await page.evaluate(`Promise.all(${JSON.stringify(named.map(m => m.id))}.map(id => apiJson('api/items/' + id))).then(l => l.map(i => [i.name, i.size, i.from === me.id, i.to.includes(${JSON.stringify(pc.id)})]))`);
+    eq(items, [['one.txt', 10, true, true], ['two.bin', 300 * 1024, true, true]], 'Beam files from this device, to the PC');
+    await page.waitFor(`/putting the files in place/.test(rcUi.files.textContent)`, 3000, 'the PC puts them in place');
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 1, ok: true, where: 'clipboard', why: 'sent', count: 2 }); true`);
+    await page.waitFor(`rcUi.files.hidden`, 5000, 'done');
+    assert((await toasts()).includes(`2 files are on ${name}’s clipboard (and in Beam’s conversation with it)`), `says so: ${await toasts()}`);
+    // 2. A drop: uploaded by the page too, with the point.
+    const c = await at(page, 0.25, 0.5);
+    await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['dropped'], 'drop.txt', { type: 'text/plain' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, clientX: ${c.x}, clientY: ${c.y}, bubbles: true, cancelable: true })); return true; })()`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-end' && m.n === 2)`, 10000, 'the drop uploaded');
+    const dropped = (await ctl()).filter(m => m.n === 2);
+    eq([dropped[0].op, Boolean(dropped[0].at), dropped.filter(m => m.t === 'file').map(m => m.name)], ['drop', true, ['drop.txt']], 'a drop, its point, its file');
+    await pc.js(`fakePc.send('ctl', { t: 'files-done', n: 2, ok: true, where: 'folder', folder: 'Documents', count: 1 }); true`);
+    await page.waitFor(`rcUi.files.hidden`, 5000, 'done');
+    assert((await toasts()).includes(`Copied 1 file to “Documents” on ${name}.`), `says where: ${await toasts()}`);
+    // 3. Get the files copied on the PC: nothing copied there says what to do; then two come.
+    const getFiles = async () => {
+      await page.evaluate(`document.querySelector('.rc-tool[data-tool="file"]').click(); true`);
+      await page.waitFor(`[...document.querySelectorAll('#menu .menu-item')].some(b => b.textContent.includes('Get the files'))`, 3000, 'the menu');
+      await page.evaluate(`[...document.querySelectorAll('#menu .menu-item')].find(b => b.textContent.includes('Get the files')).click(); true`);
+    };
+    await getFiles();
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-get' && m.n === 3)`, 5000, 'files-get');
+    await pc.js(`fakePc.send('ctl', { t: 'files-got', n: 3, ok: false, error: 'nothing copied' }); true`);
+    await page.waitFor(`!rc.getting`, 5000, 'answered');
+    assert((await toasts()).includes(`Nothing is copied on ${name}: select the files in its File Explorer, press Ctrl+C`), `says what to do: ${await toasts()}`);
+    await getFiles();
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'files-get' && m.n === 4)`, 5000, 'files-get again');
+    await pc.js(`fakePc.send('ctl', { t: 'files-got', n: 4, ok: true, count: 2, bytes: 2048 }); true`);
+    await page.waitFor(`!rcUi.files.hidden && rcUi.files.textContent.includes('is sending 2 files here (2')`, 5000, 'the line: coming here');
+    await pc.js(`fakePc.send('ctl', { t: 'files-sent', n: 4, ok: true }); true`);
+    await page.waitFor(`!rc.getting && rcUi.files.hidden`, 5000, 'came');
+    assert((await toasts()).includes(`2 files from ${name} are here: in Beam’s conversation with ${name}.`), `says where: ${await toasts()}`);
+    // 4. Without the Windows app a paste of files isn't offered (the page can't read the clipboard's files).
+    eq(await page.evaluate(`rcFilesWhyNot('paste')`), 'Pasting files goes from Beam’s app for Windows (its remote control window).', 'a paste: the app only');
     eq(page.errors, [], 'no page errors');
   }, { requires: FEATURE, timeout: 90000 });
 

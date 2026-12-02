@@ -1060,10 +1060,19 @@ namespace Beam
 
         void OnUploadProgress(Dictionary<string, object> d)
         {
-            if (!ServerHas("live-download") || !St.Initialized || !Cfg.AutoSave || !devicesLoaded) return;
+            if (!ServerHas("live-download") || !St.Initialized || !devicesLoaded) return;
             var it = Item.Parse(d);
             if (it == null) return;
             it.Kind = "file";
+            // (1.37) A big file of a remote control viewer's drop or paste starts saving while it arrives too (into its
+            // batch's folder, "Save files by themselves" or not).
+            if (it.Size >= SaveWhileArriving && remoteClaims.ContainsKey(it.Id) && !Downloads.ContainsKey(it.Id) && !receiving.Contains(it.Id) && !St.IsHandled(it.Id))
+            {
+                if (it.Ts == 0) it.Ts = Fmt.NowMs();
+                if (TakeRemote(it, true)) Log.Write("Saving " + it.Id + " while it's still arriving (" + it.Size + " bytes, for remote control)");
+                return;
+            }
+            if (!Cfg.AutoSave || (Rc != null && Rc.ExpectsFilesFrom(it.From))) return; // (1.37: the viewer names it first)
             if (it.Size < SaveWhileArriving || it.Size > Cfg.MaxSaveBytes || !IsForMe(it)) return;
             if (!ActsOn(it) || !RoomToSave(it.Size)) return; // (1.23: decided when its item comes, ReceiveFile)
             DownloadJob running;
@@ -2032,6 +2041,10 @@ namespace Beam
 
         void ReceiveFile(Item it)
         {
+            if (TakeRemote(it)) return; // (1.37) a remote control viewer's drop or paste: RcFiles has it
+            // ...or one of its files that came before the viewer named it (a small one can): held until it does, or the
+            // batch ends (then received as any other)
+            if (Rc != null && Rc.ExpectsFilesFrom(it.From)) { parkedRemote[it.Id] = it; return; }
             string from = SenderName(it);
             bool acts = ActsOn(it), room = !Cfg.AutoSave || RoomToSave(it.Size);
             if (Cfg.AutoSave && acts && room && it.Size <= Cfg.MaxSaveBytes)
@@ -2060,6 +2073,92 @@ namespace Beam
         DownloadJob StartDownload(Item it, bool auto, string then, string saveAs)
         {
             return StartDownload(it, auto, then, saveAs, false);
+        }
+
+        // ------------------------------------------------------------------ a remote control viewer's files (1.37)
+
+        // Items a remote control viewer is sending this PC to drop or paste (RcFiles.cs), claimed by id as their uploads
+        // start: each is saved quietly into its batch's folder ("Save files by themselves" or not, no pop-up), then
+        // Done(path, error) runs on the UI thread. Only a file from the viewer's own device, for this PC, approved.
+        class RemoteClaim { public string From, Folder; public Action<string, string> Done; }
+        readonly Dictionary<string, RemoteClaim> remoteClaims = new Dictionary<string, RemoteClaim>();
+        readonly Dictionary<string, Item> parkedRemote = new Dictionary<string, Item>(); // files from a viewer, before it named them
+
+        // A batch is over: its viewer's files that it never named are received as any other.
+        public void ReleaseParkedFiles(string from)
+        {
+            foreach (var it in parkedRemote.Values.Where(x => x.From == from).ToList())
+            {
+                parkedRemote.Remove(it.Id);
+                receiving.Remove(it.Id);
+                Consider(it);
+            }
+        }
+
+        public void ClaimRemoteFile(string id, string from, string folder, Action<string, string> done)
+        {
+            var c = new RemoteClaim();
+            c.From = from;
+            c.Folder = folder;
+            c.Done = done;
+            remoteClaims[id] = c;
+            Item it;
+            if (parkedRemote.TryGetValue(id, out it)) { parkedRemote.Remove(id); TakeRemote(it); return; } // it came first
+            if (byId.TryGetValue(id, out it) && it.IsFile) { TakeRemote(it); return; } // it came already
+            DownloadJob job;
+            if (Downloads.TryGetValue(id, out job) && job.Active && job.Item != null && job.Item.From == from)
+            {
+                // Being saved while it arrives (into the Beam folder, as any big file): taken from there.
+                remoteClaims.Remove(id);
+                job.Auto = false;
+                job.RemoteDone = done;
+            }
+        }
+
+        // The batch was given up: a file of it still being saved stops (it's received as any other when it next comes).
+        public void UnclaimRemoteFile(string id)
+        {
+            remoteClaims.Remove(id);
+            DownloadJob job;
+            // (its RemoteDone kept, as nothing: OnDownloadChanged then lets go of it in `receiving`, unhandled)
+            if (Downloads.TryGetValue(id, out job) && job.Active && job.RemoteDone != null) { job.RemoteDone = (p, e) => { }; job.Auto = false; down.Cancel(job); }
+        }
+
+        // An item (or, early, its upload) that a remote control batch claimed: saved for it. False: not claimed, or not
+        // a file from the viewer's device for this PC (then received as any other; `early` leaves the claim for the item).
+        bool TakeRemote(Item it, bool early = false)
+        {
+            RemoteClaim c;
+            if (!remoteClaims.TryGetValue(it.Id, out c)) return false;
+            bool fits = !it.IsText && it.From == c.From && IsForMe(it) && ActsOn(it);
+            if (!fits)
+            {
+                if (early) return false;
+                remoteClaims.Remove(it.Id);
+                c.Done(null, "it isn't a file from the viewer");
+                return false;
+            }
+            remoteClaims.Remove(it.Id);
+            DownloadJob job;
+            if (Downloads.TryGetValue(it.Id, out job) && job.Active) { job.Auto = false; job.RemoteDone = c.Done; return true; }
+            string had = St.LocalPath(it.Id);
+            if (had != null && File.Exists(had)) { c.Done(had, null); return true; }
+            job = new DownloadJob();
+            job.Session = session;
+            job.Early = early;
+            job.Item = it;
+            job.Size = it.Size;
+            job.Folder = c.Folder;
+            job.Auto = false;
+            job.RemoteDone = c.Done;
+            job.Referrer = Cfg.Server.TrimEnd('/') + "/";
+            job.Ts = Fmt.NowMs();
+            Downloads[it.Id] = job;
+            receiving.Add(it.Id);
+            down.Enqueue(job);
+            if (TransferChanged != null) TransferChanged(job);
+            MarkChanged();
+            return true;
         }
 
         DownloadJob StartDownload(Item it, bool auto, string then, string saveAs, bool early)
@@ -2112,6 +2211,24 @@ namespace Beam
             if (isCurrent && state != JobState.Failed) Downloads.Remove(it.Id);
             if (state != JobState.Failed && St.Downloads.RemoveAll(s => s.ItemId == it.Id) > 0) St.Save();
             if (state != JobState.Failed && TransferRemoved != null) TransferRemoved(job.TransferId, it.Id);
+            // (1.37) A file of a remote control viewer's drop or paste (RcFiles.cs): no pop-up, nothing opened; handled and
+            // acknowledged once saved. One that didn't come is received as any other file when it next comes.
+            if (job.RemoteDone != null)
+            {
+                var done = job.RemoteDone;
+                job.RemoteDone = null;
+                receiving.Remove(it.Id);
+                if (state == JobState.Done)
+                {
+                    St.SetLocalPath(it.Id, job.FinalPath);
+                    St.MarkHandled(it.Id, it.Ts);
+                    Ack(it);
+                    if (LocalFileChanged != null) LocalFileChanged(it.Id, true);
+                }
+                try { done(state == JobState.Done ? job.FinalPath : null, state == JobState.Done ? null : job.Error ?? "it didn't arrive"); }
+                catch (Exception ex) { Log.Error("Remote control: a viewer's file saved", ex); }
+                return;
+            }
             if (state == JobState.Done)
             {
                 St.SetLocalPath(it.Id, job.FinalPath);
@@ -2223,7 +2340,7 @@ namespace Beam
         // Files are uploaded natively (resumable, surviving restarts). Folders are zipped first. (1.18) mayDelete false:
         // never the outbox's delete-after-sending (a shared folder's copies: the original always stays). (1.20) zipper: how a
         // folder is zipped (a shared folder's: only what it shows), else Zip.Folder.
-        public int SendFiles(IEnumerable<string> paths, List<string> to, bool notify, string origin, Action<UploadJob> finished, bool mayDelete = true, Func<string, string, string> zipper = null)
+        public int SendFiles(IEnumerable<string> paths, List<string> to, bool notify, string origin, Action<UploadJob> finished, bool mayDelete = true, Func<string, string, string> zipper = null, List<UploadJob> jobs = null)
         {
             int count = 0;
             foreach (var p in paths)
@@ -2231,6 +2348,7 @@ namespace Beam
                 bool isDir = Directory.Exists(p);
                 if (!isDir && !File.Exists(p)) continue;
                 var job = new UploadJob();
+                if (jobs != null) jobs.Add(job); // (1.37) the remote control window follows its own
                 job.Session = session;
                 job.LocalId = (++localIds).ToString() + "-" + Fmt.NowMs();
                 job.To = to == null ? new List<string>() : new List<string>(to);

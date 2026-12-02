@@ -506,6 +506,34 @@ and (Windows 1.12.4) `clip` (id 3, ordered: clipboard pictures; a side before it
   stereo at up to 128 kbps: the viewer's answer asks for it (`stereo=1;sprop-stereo=1;maxaveragebitrate=128000`;
   Chromium decodes two channels only when its own answer says so). The viewer plays it in an `<audio>` of its own (the
   video stays muted); a blocked play() waits for a tap on the picture. Never for kvm; a test instance plays a tone.
+- **Files dropped on the picture or pasted (Windows 1.37 at both ends, web viewer 1.44; caps `"files"` in the PC's
+  hello; the viewer window's feature `rcFiles`):** the files travel as Beam file items from the viewer's device to the
+  PC (the server's route: resumable, SHA-256 checked); `ctl` only says which items they are and what to do with them.
+  An item's id is its upload's id, so each is named as its upload starts.
+  - Viewer → PC: `{ t: "files", n, op: "drop" | "paste", count, bytes, at? }` (a batch, before its uploads; `at` a
+    drop's point: `{ m, x, y }`, as `btn`), `{ t: "file", n, id, name, size, dir }` (each item; `dir`: a folder sent as
+    a .zip, unpacked on the PC), `{ t: "files-end", n, ok }` (every upload done, or given up).
+  - PC → viewer: `{ t: "files-done", n, ok, count, where: "folder" | "desktop" | "clipboard", folder?, why?, error? }`.
+    `where: "clipboard"` with `why: "app"`: dropped on an app or a place that isn't a folder (the viewer says to press
+    Ctrl+V there); `why: "failed"`: the folder under the drop refused them.
+  - The PC takes an item only from the session's own viewer device, a file for this PC, from an approved device; it's
+    saved quietly into a folder of Beam's own (`%LOCALAPPDATA%\Beam\Remote files\<stamp>-<n>`: no pop-up, not the Beam
+    folder, whatever "Save files by themselves" says), then moved into the folder of the File Explorer window under the
+    drop (its tab in front) or the desktop's, under a free name (never over a file), or put on the clipboard as
+    Explorer's Copy does (a paste's stay in that folder 2 days). One batch at a time; never for kvm. A file item from
+    the viewer that comes while a batch of its is open waits until the viewer names it, or the batch ends.
+  - A paste: Ctrl+V with Clipboard on and no text: the viewer window's app reads its own clipboard's files
+    (`rcClipboardFiles`); the held Ctrl+V goes once the PC says `files-done` (2 s at most; then the keys go on without
+    the V, and the viewer pastes with Ctrl+V when they're there if nothing was pressed or clicked since).
+  - `op: "send"` (web 1.44: the viewer's Files → "Send files to <PC>…", the phone's ⋯ too): no point; the PC puts them
+    on its clipboard (`where: "clipboard", why: "sent"`). Without the Windows app (a browser, the phone's viewer) the
+    page uploads them itself (`/api/uploads` + PUT pieces, its own sign-in: the viewer's device), one after another;
+    a drop works the same way there (files only: the page can't read a folder); a paste of files needs the app.
+  - **The other way (`{ t: "files-get", n }`, Files → "Get the files copied on <PC>"):** the PC sends the files its
+    clipboard holds (selected in its File Explorer, Ctrl+C; folders zipped, the originals stay, no pop-up) to the
+    viewer's device as Beam files, and answers `{ t: "files-got", n, ok, count, bytes?, error? }` at once (`error:
+    "nothing copied"`; no `bytes` when folders are among them), then `{ t: "files-sent", n, ok, error? }` once they're
+    all up. Only the clipboard's files, only to the session's viewer device, only when it asks.
 - **The start, step by step (Windows 1.15, web viewer too):** the PC tells, once a session (when its first frame has
   gone out), `{ t: "started", at: { banner, page, offer, answer, connected, checked, capture, picture }, warm }`: ms
   since the request reached it (the banner up; its capture page ready; its offer out; the viewer's answer in;
@@ -529,7 +557,7 @@ and (Windows 1.12.4) `clip` (id 3, ordered: clipboard pictures; a side before it
 `beamHost`), and is never suspended. Browser accelerator keys are off, so Ctrl+R, F5 and Ctrl+F reach the page;
 `requestFullscreen()` makes the window full screen; `navigator.clipboard` works without a prompt.
 
-`beamHost` there has `window: "remote"` and `features: ["keyboardHook", "fullscreen"]`. Its bridge:
+`beamHost` there has `window: "remote"` and `features: ["keyboardHook", "fullscreen"]` (Windows 1.37: and `"rcFiles"`). Its bridge:
 
 | Page → host | Reply | What the host does |
 |---|---|---|
@@ -538,8 +566,14 @@ and (Windows 1.12.4) `clip` (id 3, ordered: clipboard pictures; a side before it
 | `remoteSession { id }` | `{}` | The page's session id (null when none): closing the window ends it (`stopped`). |
 | `closeWindow` | `{}` | Closes the window. |
 | `openLink { url }`, `log`, `unauthorized` | | As in §4. |
+| `rcSendFiles { n, op }` + files as additional objects (1.37) | `{ count, bytes, dirs }`; `code: "empty"` | Sends the dropped files (folders zipped) to this window's PC only, as Beam file items, without a "Sent" pop-up; the originals stay. Then the events below for batch `n`. |
+| `rcClipboardFiles { n, unlessSame }` (1.37) | `{ count, bytes, dirs }`, `{ same: true, count }` or `code: "empty"` | The files this PC's clipboard holds (copied in File Explorer; nothing else is read), sent as above. `unlessSame`: the PC still has the last ones it got: `same` when they're unchanged (paths, sizes, times), nothing sent. |
+| `rcCancelFiles { n }` (1.37) | `{}` | Stops the batch's uploads (`rcFilesSent { ok: false }`). Closing the window stops them too. |
 
-Host → page: `{ type: "remoteKey", code, down }`, a `KeyboardEvent.code`.
+Host → page: `{ type: "remoteKey", code, down }`, a `KeyboardEvent.code`. (1.37) For a batch: `{ type: "rcFile", n, id,
+name, size, dir }` as each upload starts (`id` is its item's), `{ type: "rcFilesProgress", n, sent, total }` (4 a second
+at most), `{ type: "rcFilesSent", n, ok, error? }` once every one is done, or one failed (the rest are stopped) or it was
+cancelled (`error: "cancelled"`).
 
 ## 12. Beam Family's window (Beam for Windows 1.10.0; `features` has `family`)
 

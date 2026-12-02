@@ -1,6 +1,7 @@
 package app.beam.android.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -30,6 +31,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
@@ -64,6 +66,9 @@ import okhttp3.HttpUrl
  *   on this phone may not start a session.)
  * - (1.22.1) while it's in sight, Android's low-latency Wi-Fi mode ([LowLatencyWifi]).
  *
+ * (1.23) The page's "Send files to <PC>…" (an `<input type=file>`) opens Android's picker; while it's in front the
+ * session stays (5 minutes at most, [PICK_END_AFTER_MS]), and only what's picked goes to the page.
+ *
  * Nothing is captured on the phone and nothing is asked for: a viewer only receives, so a camera or microphone request
  * is denied. Android 13+ keeps the PC's screen out of the recent-apps snapshot. The page signs in with a sign-in of its
  * own (see [RemoteControl]), may only stay on Beam's server, and gets nothing of the app's (no JavaScript bridge).
@@ -78,6 +83,13 @@ class RemoteActivity : BaseActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val endLater = Runnable { disconnect() }
     private var asking: AlertDialog? = null
+    /** (1.23) The page's file input, waiting for Android's picker. */
+    private var picking: ValueCallback<Array<Uri>>? = null
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val callback = picking
+        picking = null
+        callback?.onReceiveValue(if (r.resultCode == Activity.RESULT_OK) picked(r.data) else null)
+    }
     /** (1.22.1) The phone's Wi-Fi kept awake while the viewer is in sight (see [LowLatencyWifi]). */
     internal val lowLatencyWifi by lazy { LowLatencyWifi(applicationContext) }
 
@@ -251,7 +263,19 @@ class RemoteActivity : BaseActivity() {
         /** A viewer never needs the camera or the microphone. */
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()
 
-        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean = false
+        /** (1.23) "Send files to <PC>…": Android's picker (any kind of file, several when the page allows it). */
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            if (view !== web || ending) return false
+            picking?.onReceiveValue(null)
+            picking = callback
+            val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+            return runCatching { pickFiles.launch(pick); true }.getOrElse {
+                picking = null
+                callback.onReceiveValue(null)
+                true
+            }
+        }
 
         /** Nothing of the page goes to the log. */
         override fun onConsoleMessage(message: ConsoleMessage): Boolean = true
@@ -322,6 +346,9 @@ class RemoteActivity : BaseActivity() {
         super.onStop()
         lowLatencyWifi.release()
         if (ending || isFinishing || isChangingConfigurations) return
+        // (1.23) Android's file picker in front: the page goes on (its upload starts when it's back), the session stays a
+        // while longer.
+        if (picking != null) { handler.postDelayed(endLater, PICK_END_AFTER_MS); return }
         // Out of sight (another app, the screen off): the video pauses, and the session ends unless Beam is back soon.
         web?.onPause()
         handler.postDelayed(endLater, END_AFTER_MS)
@@ -362,6 +389,16 @@ class RemoteActivity : BaseActivity() {
 
         /** Out of sight this long, the session ends. */
         const val END_AFTER_MS = 10_000L
+
+        /** (1.23) ...but this long while Android's file picker is in front. */
+        const val PICK_END_AFTER_MS = 5 * 60_000L
+
+        /** What the picker gave: several (clipData) or one. */
+        internal fun picked(data: Intent?): Array<Uri>? {
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 0) return Array(clip.itemCount) { clip.getItemAt(it).uri }.filterNotNull().toTypedArray().takeIf { it.isNotEmpty() }
+            return data?.data?.let { arrayOf(it) }
+        }
 
         /** Controls PC [device] (one that [RemoteControl.canControl]). */
         fun intent(ctx: Context, device: String): Intent = Intent(ctx, RemoteActivity::class.java).putExtra(EXTRA_DEVICE, device)

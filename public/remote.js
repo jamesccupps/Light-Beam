@@ -100,6 +100,11 @@ const rc = {
   pasteText: 0,        // (Windows 1.19.1) the text a held Ctrl+V waits for the PC to have (its `clip-ok`)
   localText: null,     // (1.19.1) this device's clipboard text as last seen here (a paste, or the PC's written here)
   pcKept: false,       // (1.19.1) the PC copied something it keeps to itself since then
+  files: null,         // (1.44, Windows 1.37) files on their way to the PC: { n, op, count, bytes, sent, phase, at, auto }
+  filesN: 0,
+  filesOnPc: false,    // ...the last pasted ones are on the PC's clipboard (a paste of the same ones sends nothing)
+  getting: null,       // (1.44) the files copied on the PC, on their way here: { n, count, bytes }
+  actedAt: 0,          // when a key or a button last went down (a late paste of files waits for nothing newer)
   mvSeq: 0,            // the last `mv` sent (btn and wheel carry it as `n`)
   mvPending: null,
   mvFrame: 0,
@@ -230,6 +235,9 @@ function rcBuild() {
   const cursor = el('div', { class: 'rc-cursor', hidden: true, 'aria-hidden': 'true' });
   const fx = el('div', { class: 'rc-fxs', 'aria-hidden': 'true' }); // (taps, the hold ring)
   const notice = el('div', { class: 'rc-notice', role: 'status', hidden: true });
+  // (1.44, Windows 1.37) files dropped or pasted: on their way to the PC, and a file dragged over the picture
+  const files = el('div', { class: 'rc-files', role: 'status', 'aria-live': 'polite', hidden: true });
+  const drop = el('div', { class: 'rc-drop', hidden: true, 'aria-hidden': 'true' });
   const card = el('div', { class: 'rc-card', role: 'status', 'aria-live': 'polite' });
   const overlay = el('div', { class: 'rc-overlay' }, card);
   const help = el('div', { class: 'rc-help', hidden: true });
@@ -242,14 +250,14 @@ function rcBuild() {
   const tools = el('div', { class: 'rc-tools' });
   const bar = el('header', { class: 'rc-bar' }, el('span', { class: 'rc-title' }, icon('monitor'), name), chip, tools);
   const keys = el('div', { class: 'rc-keys', hidden: true });
-  const root = el('div', { id: 'remote', class: 'rc' }, bar, el('div', { class: 'rc-body' }, stage, fx, cursor, details, notice, overlay, help), keys, sink);
+  const root = el('div', { id: 'remote', class: 'rc' }, bar, el('div', { class: 'rc-body' }, stage, fx, cursor, details, notice, files, drop, overlay, help), keys, sink);
   document.body.prepend(root);
   // (1.43, Windows 1.36: the audit's RC6) The PC's sound, on its own (the video element stays muted).
   const audio = el('audio', { autoplay: true, hidden: true, 'aria-hidden': 'true' });
   audio.muted = true;
   root.append(audio);
   stage.addEventListener('pointerdown', () => { if (rc.soundBlocked) rcPlaySound(); }); // (a browser that wanted a click)
-  Object.assign(rcUi, { root, bar, name, chip, tools, stage, video, canvas, still, cursor, fx, notice, overlay, help, card, sink, keys, details, audio });
+  Object.assign(rcUi, { root, bar, name, chip, tools, stage, video, canvas, still, cursor, fx, notice, files, drop, overlay, help, card, sink, keys, details, audio });
   rcBindInput();
   rcBuildKeyStrip();
   rcRender();
@@ -473,6 +481,9 @@ function rcTeardown({ endSession = false, reason = 'stopped' } = {}) {
   rc.pasteText = 0;
   rc.localText = null;
   rc.pcKept = false;
+  rcFilesStop('the session ended');
+  rc.filesOnPc = false;
+  rc.getting = null;
   rc.clip = false; // (per session: turned on again in the next one)
   rc.resolving = 0;
   rc.resolveSpent = 0;
@@ -1574,7 +1585,17 @@ function rcOnCtl(data) {
       rcRender();
       rcHook();
       break;
+    case 'files-done': // (Windows 1.37) the files dropped or pasted are where they go
+      rcFilesDone(m);
+      break;
+    case 'files-got': // (Windows 1.37) the files copied on the PC: how many are coming (or none)
+      rcFilesGot(m);
+      break;
+    case 'files-sent': // ...and they're all up
+      rcFilesCame(m);
+      break;
     case 'clip':
+      rc.filesOnPc = false; // (1.44: the PC's clipboard changed: the files pasted last aren't there any more)
       // (Windows 1.19.1) The PC copied something it keeps to itself (marked private, files…): nothing to copy here, but
       // the next Ctrl+V leaves it unless this device's clipboard changed since.
       if (rc.clip && m.kept === true) { rc.pcKept = true; rc.lastClip = ''; rc.lastClipImg = null; rc.clipPending = false; rcRenderBar(); }
@@ -1691,7 +1712,7 @@ function rcFlushMove() {
 // (so a late move never pulls the pointer back). b: 0 left, 1 middle, 2 right, 3 back, 4 forward.
 function rcButton(b, down, p) {
   if (!p) return;
-  if (down) { if (!rcLive() || rc.buttons.has(b)) return; rc.buttons.add(b); }
+  if (down) { if (!rcLive() || rc.buttons.has(b)) return; rc.buttons.add(b); rc.actedAt = Date.now(); }
   else if (!rc.buttons.delete(b)) return;
   if (rc.mvPending) { cancelAnimationFrame(rc.mvFrame); rc.mvFrame = 0; rcFlushMove(); } // (the move first, now)
   rcInput({ t: 'btn', b, d: down, x: p.x, y: p.y, m: rc.monitor, n: rc.mvSeq });
@@ -1726,7 +1747,7 @@ function rcFlushWheel() {
 // Keys by KeyboardEvent.code (the PC maps them to scancodes; AltGr's extra ControlLeft is the PC's to drop).
 function rcKey(code, down) {
   if (typeof code !== 'string' || !/^[A-Za-z0-9]{1,32}$/.test(code)) return;
-  if (down) { if (!rcLive()) return; rc.keys.add(code); }
+  if (down) { if (!rcLive()) return; rc.keys.add(code); rc.actedAt = Date.now(); }
   else if (!rc.keys.delete(code)) return;
   rcInput({ t: 'key', c: code, d: down });
 }
@@ -1799,6 +1820,12 @@ function rcBindInput() {
   sink.addEventListener('beforeinput', rcOnBeforeInput);
   sink.addEventListener('input', rcOnSinkInput);
   sink.addEventListener('paste', rcOnPaste);
+  // (1.44, Windows 1.37) Files dragged onto the picture go to the PC. Every file drag is swallowed (the browser would
+  // open the file; the Windows app's window blocks that, which looked like a copy that did nothing).
+  window.addEventListener('dragenter', rcOnDrag);
+  window.addEventListener('dragover', rcOnDrag);
+  window.addEventListener('dragleave', e => { if (rcHasFiles(e) && !e.relatedTarget) rcDropHint(null); });
+  window.addEventListener('drop', rcOnDrop);
   sink.addEventListener('focus', () => rcRenderBar());
   sink.addEventListener('blur', () => { rcRelease(); rcRenderBar(); });
 }
@@ -1956,6 +1983,21 @@ function rcOnPaste(e) {
     // it was (its own formats). A picture used to go there and back first: seconds, and a paste that could miss.
     if (text && rc.clip && !rc.clipPending && text === rc.lastClip) return rcFlushHeld();
     const img = !text && rc.clip ? rcClipImageOf(e.clipboardData) : null;
+    // (1.44, Windows 1.37) No text: files copied on this PC go first (the Windows app reads its own clipboard); none,
+    // a picture as before.
+    if (!text && rc.clip && !rcFilesWhyNot('paste')) {
+      rcPasteFiles().then(took => { if (!took && rc.held) rcPasteRest(text, img); });
+      return;
+    }
+    rcPasteRest(text, img);
+    return;
+  }
+  if (text && rcUtf8Size(text) <= RC_CLIP_MAX) rcType(text);
+}
+
+// The rest of a held paste: a picture, the text, or just the keys.
+function rcPasteRest(text, img) {
+  if (rc.held) {
     if (img && rc.lastClipImg && !rc.clipPending) {
       const theirs = rc.lastClipImg;
       rcSamePicture(img, theirs).then(same => { if (rc.held) { if (same && rc.lastClipImg === theirs) rcFlushHeld(); else rcSendClipImage(img); } });
@@ -1963,16 +2005,15 @@ function rcOnPaste(e) {
     }
     if (text && rcUtf8Size(text) <= RC_CLIP_MAX && rc.clip) {
       rc.pcKept = false;
+      rc.filesOnPc = false;
       const n = ++rc.clipN;
       rcSend('ctl', { t: 'clip', n, text });
       // (`ctl` and `in` aren't in order with each other: the keys wait until the PC has it (`clip-ok`, Windows
       // 1.19.1), else a moment for it)
       if (rc.caps.includes('clipok')) { rc.pasteText = n; rcTimer('paste', rcFlushHeld, 2000); } else rcTimer('paste', rcFlushHeld, 120);
-    } else if (img) rcSendClipImage(img); // (1.12.4)
+    } else if (img) { rc.filesOnPc = false; rcSendClipImage(img); } // (1.12.4)
     else rcFlushHeld();
-    return;
   }
-  if (text && rcUtf8Size(text) <= RC_CLIP_MAX) rcType(text);
 }
 
 // (1.12.4) A picture on the clipboard (a screenshot), when there's no text: to the PC on `clip`, and the keys wait until
@@ -2886,7 +2927,7 @@ function rcRenderTools() {
   const phone = rcPhone();
   const kb = document.activeElement === rcUi.sink && rcTouchUi();
   const sig = JSON.stringify([rc.state, phone, live && [rc.monitors.map(x => x.name), rc.monitor, rc.fit, rc.quality, rc.pic.mode, rc.caps.includes('settings'), rc.clip, rcClipWaiting(),
-    rc.touchMode, rcTouchUi(), kb, Boolean(document.fullscreenElement), document.fullscreenEnabled]]);
+    rc.touchMode, rcTouchUi(), kb, Boolean(document.fullscreenElement), document.fullscreenEnabled, rc.caps.includes('files')]]);
   rcRenderKeyStrip();
   if (sig === rcUi.toolsSig) return;
   rcUi.toolsSig = sig;
@@ -2915,6 +2956,7 @@ function rcRenderTools() {
     tools.push(btn('Keys', 'keyboard', e => rcKeysMenu(e.currentTarget), { title: 'Send keys (Windows key, Alt+Tab, F-keys…)' }));
     tools.push(btn('Clipboard', 'clip', () => rcSetClip(!rc.clip), { pressed: rc.clip, cls: rc.clipPending ? 'attn' : '', title: rc.clip ? 'Clipboard sync is on (click to turn it off)' : 'Clipboard sync is off (click to share the clipboard both ways)' }));
     if (rcClipWaiting()) tools.push(btn('Copy', 'copy', rcCopyFromPc, { title: 'Copy what was copied on the PC' }));
+    if (rc.caps.includes('files')) tools.push(btn('Files', 'file', e => rcFilesMenu(e.currentTarget), { title: `Send files to ${rc.name}, or get the ones copied there` }));
     if (rcTouchUi()) {
       // (a PC with a touch screen too)
       tools.push(mode());
@@ -2949,6 +2991,9 @@ function rcMoreMenu(anchor) {
     { label: 'Send keys (Windows key, Alt+Tab, F-keys…)', icon: 'keyboard', action: () => rcKeysMenu(anchor) },
     { label: rc.clip ? 'Clipboard sync is on' : 'Clipboard sync is off', icon: rc.clip ? 'check' : 'clip', action: () => rcSetClip(!rc.clip) },
     rcClipWaiting() && { label: 'Copy what was copied on the PC', icon: 'copy', action: rcCopyFromPc },
+    rc.caps.includes('files') && 'sep',
+    rc.caps.includes('files') && { label: `Send files to ${rc.name}…`, icon: 'upload', action: rcPickFiles },
+    rc.caps.includes('files') && { label: `Get the files copied on ${rc.name}`, icon: 'download', action: rcGetFiles },
   ], anchor, { label: 'More' });
 }
 
@@ -3416,6 +3461,316 @@ function rcClose() {
   setTimeout(() => { if (!window.closed) location.href = BASE.href; }, 300);
 }
 
+// ---------------------------------------------------------------- files into the PC (Beam 1.44, Windows 1.37)
+
+// Dropped on the picture, or pasted (Ctrl+V with Clipboard on, files copied on this PC): the Windows app sends them to
+// the PC as Beam file items (rcSendFiles / rcClipboardFiles), and says each item's id as its upload starts (rcFile),
+// which goes on to the PC (`file`); `files-end` once all are up. The PC saves them, then puts them in the folder under
+// the drop (a File Explorer window, the desktop) or on its clipboard, and says so (`files-done`). A paste's held Ctrl+V
+// waits 2 s for that; longer, the keys go on and the files are pasted when they're there (if nothing was pressed since),
+// else the PC's Ctrl+V does it. Beam-dev\plan\rc-files-1202.md
+const RC_FILES_HOLD_MS = 2000;
+const rcHasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+const rcPlural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+// Why files can't go now ('' when they can). A paste reads this device's clipboard's files: only the Windows app can;
+// a drop or "Send files to …" works anywhere (without the app the page uploads them itself).
+function rcFilesWhyNot(kind = 'drop') {
+  if (!rcLive()) return `Wait until ${rc.name}’s screen is up.`;
+  if (!rc.caps.includes('files')) return `${rc.name} takes files once it has Beam for Windows 1.37.`;
+  if (kind === 'paste' && !hostHas('rcFiles')) return 'Pasting files goes from Beam’s app for Windows (its remote control window).';
+  if (rc.files || rc.getting) return 'Wait until the files on their way are there.';
+  return '';
+}
+
+function rcDropHint(text) {
+  const d = rcUi.drop;
+  if (!d) return;
+  d.hidden = !text;
+  if (text) d.textContent = text;
+}
+
+function rcOnDrag(e) {
+  if (!rcHasFiles(e)) return;
+  e.preventDefault();
+  const why = rcFilesWhyNot();
+  const p = why ? null : rcPoint(e.clientX, e.clientY);
+  e.dataTransfer.dropEffect = p?.inside ? 'copy' : 'none';
+  rcDropHint(why || (p?.inside ? `Drop to copy to ${rc.name}: into the folder under the pointer, or onto its clipboard` : `Drop them on ${rc.name}’s screen`));
+}
+
+function rcOnDrop(e) {
+  if (!rcHasFiles(e)) return;
+  e.preventDefault();
+  rcDropHint(null);
+  const why = rcFilesWhyNot();
+  if (why) { if (typeof toast === 'function') toast(why, { ms: 6000 }); return; }
+  const p = rcPoint(e.clientX, e.clientY);
+  let list = [...(e.dataTransfer.files || [])];
+  if (!hostHas('rcFiles')) {
+    // (the page can't read a folder: the Windows app zips them)
+    const dirs = new Set([...(e.dataTransfer.items || [])].filter(it => it.webkitGetAsEntry?.()?.isDirectory).map(it => it.getAsFile()?.name));
+    if (dirs.size) { list = list.filter(f => !dirs.has(f.name)); if (typeof toast === 'function') toast('Folders go across from Beam’s app for Windows: files only from here.', { ms: 6000 }); }
+  }
+  if (!p?.inside || !list.length) return;
+  rcSendFiles('drop', list, { m: rc.monitor, x: p.x, y: p.y });
+}
+
+function rcFilesBegin(op, count, bytes, at, n = ++rc.filesN) {
+  rc.files = { n, op, count, bytes, sent: 0, phase: 'sending', at: Date.now(), auto: false };
+  rcSend('ctl', { t: 'files', n, op, count, bytes, ...(at && { at }) });
+  rcRenderFiles();
+  return n;
+}
+
+async function rcSendFiles(op, list, at) {
+  const n = rcFilesBegin(op, list.length, list.reduce((s, f) => s + (f.size || 0), 0), at);
+  if (!hostHas('rcFiles')) return rcUploadHere(n, list);
+  try {
+    const r = await hostCall('rcSendFiles', { n, op }, list);
+    if (rc.files?.n === n && r) { rc.files.count = r.count; rc.files.bytes = r.bytes; rcRenderFiles(); }
+  } catch (err) {
+    if (rc.files?.n === n) rcSend('ctl', { t: 'files-end', n, ok: false }); // (the PC heard of the batch: it ends)
+    rcFilesFailed(n, err.message);
+  }
+}
+
+// A paste: the Windows app's clipboard's files, unless the PC has these already. False: none there (the paste goes on
+// as text or a picture).
+async function rcPasteFiles() {
+  rcTimer('paste', rcFlushHeld, RC_FILES_HOLD_MS + 1000); // (the app answers at once)
+  const n = ++rc.filesN;
+  let r;
+  try { r = await hostCall('rcClipboardFiles', { n, unlessSame: rc.filesOnPc }); } catch { return false; }
+  if (!rc.held) return true;
+  if (r?.same) { rcFlushHeld(); return true; }
+  rc.filesOnPc = false;
+  rcFilesBegin('paste', r.count, r.bytes, null, n);
+  rcTimer('paste', rcPasteLater, RC_FILES_HOLD_MS);
+  return true;
+}
+
+// The files take longer: the keys go on without the Ctrl+V's V, and the files are pasted when they're there.
+function rcPasteLater() {
+  if (rc.files) { rc.files.auto = true; rc.files.at = Date.now(); }
+  rcHeldWithoutV();
+  rcRenderFiles();
+}
+
+// A held Ctrl+V's V (down and up) comes out, and the rest of what was held goes on: the PC pastes nothing (its own old
+// clipboard isn't what was asked for).
+function rcHeldWithoutV() {
+  const held = rc.held || [];
+  const v = held.find(m => m.t === 'key' && m.d === true && (m.c === 'KeyV' || m.c === 'Insert'));
+  if (v) { rc.held = held.filter(m => !(m.t === 'key' && m.c === v.c)); rc.keys.delete(v.c); }
+  rcFlushHeld();
+}
+
+function rcFilesFromHost(m) {
+  const f = rc.files;
+  if (!f || m.n !== f.n) return;
+  if (m.type === 'rcFile') {
+    if (typeof m.id === 'string') rcSend('ctl', { t: 'file', n: f.n, id: m.id, name: String(m.name || 'file'), size: Number(m.size) || 0, dir: m.dir === true });
+  } else if (m.type === 'rcFilesProgress') {
+    f.sent = Number(m.sent) || 0;
+    if (Number(m.total) > 0) f.bytes = Number(m.total);
+    rcRenderFiles();
+  } else if (m.type === 'rcFilesSent') {
+    rcSend('ctl', { t: 'files-end', n: f.n, ok: m.ok === true });
+    if (m.ok === true) { f.phase = 'placing'; f.sent = f.bytes; rcRenderFiles(); }
+    else rcFilesFailed(f.n, m.error === 'cancelled' ? '' : m.error);
+  }
+}
+
+function rcFilesDone(m) {
+  const f = rc.files;
+  if (!f || m.n !== f.n) return;
+  rc.files = null;
+  rcRenderFiles();
+  const n = rc.name, count = Number(m.count) || f.count;
+  const say = (text, ms = 7000) => { if (typeof toast === 'function') toast(text, { ms }); };
+  if (m.ok !== true) {
+    if (rc.held && f.op === 'paste') rcHeldWithoutV();
+    return say(`The files didn’t get to ${n}${m.error ? `: ${m.error}` : ''}.`, 8000);
+  }
+  if (m.where === 'folder' || m.where === 'desktop') {
+    return say(`Copied ${rcPlural(count, 'file')} to ${m.where === 'desktop' ? 'the desktop' : `“${m.folder}”`} on ${n}.${m.error ? ` (${m.error})` : ''}`);
+  }
+  // On the PC's clipboard
+  if (f.op === 'paste') {
+    rc.filesOnPc = true;
+    if (rc.held) return rcFlushHeld(); // (the held Ctrl+V pastes them now)
+    if (f.auto && rc.actedAt <= f.at && rcLive() && document.hasFocus()) { rcCombo(['ControlLeft', 'KeyV']); return; }
+    return say(`${rcPlural(count, 'file')} ${count === 1 ? 'is' : 'are'} on ${n}’s clipboard: press Ctrl+V where ${count === 1 ? 'it goes' : 'they go'}.`);
+  }
+  say(m.why === 'failed'
+    ? `That folder didn’t take them, so ${rcPlural(count, 'file')} ${count === 1 ? 'is' : 'are'} on ${n}’s clipboard: press Ctrl+V where they go.`
+    : m.why === 'sent' ? `${rcPlural(count, 'file')} ${count === 1 ? 'is' : 'are'} on ${n}’s clipboard (and in Beam’s conversation with it): tap where ${count === 1 ? 'it goes' : 'they go'} and press Ctrl+V.`
+    : `${rcPlural(count, 'file')} ${count === 1 ? 'is' : 'are'} on ${n}’s clipboard: click where they go and press Ctrl+V.`, 9000);
+}
+
+function rcFilesFailed(n, error) {
+  const f = rc.files;
+  if (!f || f.n !== n) return;
+  rc.files = null;
+  rcRenderFiles();
+  if (rc.held && f.op === 'paste') rcHeldWithoutV();
+  if (error && typeof toast === 'function') toast(`The files didn’t get to ${rc.name}: ${error}`, { ms: 8000 });
+}
+
+// Cancel (the line's button), or the session ends: the app stops the uploads, and the PC hears it.
+function rcFilesStop(why) {
+  const f = rc.files;
+  if (!f) return;
+  rc.files = null;
+  if (HOST && hostHas('rcFiles')) hostCall('rcCancelFiles', { n: f.n }).catch(() => {});
+  if (f.here) {
+    f.here.xhr?.abort();
+    for (const id of f.here.ids) api(`api/uploads/${id}`, { method: 'DELETE' }).catch(() => {}); // (one that finished stays: 409)
+  }
+  rcSend('ctl', { t: 'files-end', n: f.n, ok: false });
+  if (rcUi.files) rcRenderFiles();
+  if (why === 'cancelled' && rc.held && f.op === 'paste') rcHeldWithoutV();
+}
+
+function rcRenderFiles() {
+  const box = rcUi.files;
+  if (!box) return;
+  const f = rc.files, g = rc.getting;
+  box.hidden = !f && !g;
+  if (!f && g) return box.replaceChildren(el('span', {}, `${rc.name} is sending ${g.count ? rcPlural(g.count, 'file') : 'the files'} here${g.bytes ? ` (${formatSize(g.bytes)})` : ''}…`));
+  if (!f) return box.replaceChildren();
+  const what = `${rcPlural(f.count, 'file')} to ${rc.name}`;
+  const text = f.phase === 'placing' ? `${rc.name} is putting the ${f.count === 1 ? 'file' : 'files'} in place…`
+    : `Copying ${what}${f.bytes ? ` · ${formatSize(Math.min(f.sent, f.bytes))} of ${formatSize(f.bytes)}` : ''}${f.auto ? ' · they’ll be pasted when they’re there' : ''}`;
+  const cancel = el('button', { type: 'button', class: 'btn small-btn', onclick: () => rcFilesStop('cancelled') }, 'Cancel');
+  box.replaceChildren(el('span', {}, text), ...(f.phase === 'placing' ? [] : [cancel]));
+}
+
+// (1.44) Without the Windows app (a browser, the phone's viewer): the page uploads them itself, with this device's own
+// sign-in (so the PC sees them come from the device controlling it), one after another, naming each to the PC as it
+// starts. A lost piece is tried again from where the server has it (4 times); nothing resumes across a reload. Cancel
+// stops the one going and drops what isn't finished on the server.
+const RC_UP_PIECE = 8 * 1024 * 1024;
+async function rcUploadHere(n, list) {
+  const f = rc.files;
+  if (!f || f.n !== n) return;
+  f.here = { xhr: null, ids: [] };
+  let before = 0;
+  try {
+    for (const file of list) {
+      const name = file.name || 'file';
+      const init = await apiJson('api/uploads', jsonBody({ name, size: file.size, mime: file.type || '', to: [rc.id] }));
+      if (rc.files !== f) { api(`api/uploads/${init.id}`, { method: 'DELETE' }).catch(() => {}); return; }
+      f.here.ids.push(init.id);
+      rcSend('ctl', { t: 'file', n, id: init.id, name, size: file.size, dir: false });
+      const piece = init.maxChunkSize > 0 ? Math.min(RC_UP_PIECE, init.maxChunkSize) : (init.chunkSize || RC_UP_PIECE);
+      let offset = init.offset || 0, tries = 0;
+      for (;;) {
+        let res;
+        try {
+          res = await rcPutPiece(f, init.id, file, offset, piece, at => { f.sent = before + at; rcRenderFiles(); });
+          tries = 0;
+        } catch (err) {
+          if (rc.files !== f || err.cancelled) return;
+          if (++tries > 4 || (err.status >= 400 && err.status < 500 && err.status !== 409)) throw err;
+          await sleep(1000 * tries);
+          if (rc.files !== f) return;
+          const now = await apiJson(`api/uploads/${init.id}`).catch(() => null);
+          if (now && Number.isFinite(now.offset)) offset = now.offset;
+          continue;
+        }
+        if (res.done) break;
+        offset = Number.isFinite(res.offset) ? res.offset : offset + piece;
+      }
+      before += file.size;
+    }
+    if (rc.files === f) rcFilesFromHost({ type: 'rcFilesSent', n, ok: true });
+  } catch (err) {
+    if (rc.files === f) rcFilesFromHost({ type: 'rcFilesSent', n, ok: false, error: friendlyError(err) });
+  }
+}
+
+function rcPutPiece(f, id, file, offset, piece, progress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    f.here.xhr = xhr;
+    xhr.open('PUT', url(`api/uploads/${id}?offset=${offset}`));
+    for (const [k, v] of Object.entries(idHeaders())) xhr.setRequestHeader(k, v);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = e => progress(offset + e.loaded);
+    xhr.onload = () => {
+      f.here.xhr = null;
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+      else reject(Object.assign(new Error(body.error || `HTTP ${xhr.status}`), { status: xhr.status }));
+    };
+    xhr.onerror = () => { f.here.xhr = null; reject(new Error('The connection was lost.')); };
+    xhr.onabort = () => { f.here.xhr = null; reject({ cancelled: true }); };
+    xhr.send(file.slice(offset, Math.min(file.size, offset + piece)));
+  });
+}
+
+// "Send files to <PC>…": this device's file picker, then as a drop with no point (the PC puts them on its clipboard).
+function rcPickFiles() {
+  const why = rcFilesWhyNot('send');
+  if (why) { if (typeof toast === 'function') toast(why, { ms: 6000 }); return; }
+  const input = el('input', { type: 'file', multiple: true, hidden: true, 'aria-hidden': 'true' });
+  input.addEventListener('change', () => {
+    const list = [...(input.files || [])];
+    input.remove();
+    if (list.length && !rcFilesWhyNot('send')) rcSendFiles('send', list, null);
+  });
+  input.addEventListener('cancel', () => input.remove());
+  rcUi.root.append(input);
+  input.click();
+}
+
+// "Get the files copied on <PC>": the PC sends the files its clipboard holds (selected in its File Explorer, Ctrl+C)
+// to this device, as Beam files (they show in the conversation with it; the apps save them as any other).
+function rcGetFiles() {
+  const why = rcFilesWhyNot('get');
+  if (why) { if (typeof toast === 'function') toast(why, { ms: 6000 }); return; }
+  const n = ++rc.filesN;
+  rc.getting = { n, count: 0, bytes: 0 };
+  rcSend('ctl', { t: 'files-get', n });
+  rcRenderFiles();
+  rcTimer('files-get', () => { if (rc.getting?.n === n) { rc.getting = null; rcRenderFiles(); toast(`${rc.name} didn’t answer.`); } }, 15000);
+}
+
+function rcFilesGot(m) {
+  const g = rc.getting;
+  if (!g || m.n !== g.n) return;
+  rcClearTimer('files-get');
+  if (m.ok !== true) {
+    rc.getting = null;
+    rcRenderFiles();
+    toast(m.error === 'nothing copied' ? `Nothing is copied on ${rc.name}: select the files in its File Explorer, press Ctrl+C, then ask again.` : `${rc.name} couldn’t send them: ${m.error || 'it stopped'}.`, { ms: 8000 });
+    return;
+  }
+  g.count = Number(m.count) || 0;
+  g.bytes = Number(m.bytes) || 0;
+  rcRenderFiles();
+}
+
+function rcFilesCame(m) {
+  const g = rc.getting;
+  if (!g || m.n !== g.n) return;
+  rc.getting = null;
+  rcRenderFiles();
+  toast(m.ok === true
+    ? `${g.count ? rcPlural(g.count, 'file') : 'The files'} from ${rc.name} ${g.count === 1 ? 'is' : 'are'} here: in Beam’s conversation with ${rc.name}.`
+    : `Not all of them came from ${rc.name}: ${m.error || 'an upload stopped'}.`, { ms: 8000 });
+}
+
+function rcFilesMenu(anchor) {
+  openMenu([
+    { label: `Send files to ${rc.name}…`, icon: 'upload', action: rcPickFiles },
+    { label: `Get the files copied on ${rc.name}`, icon: 'download', action: rcGetFiles },
+  ], anchor, { label: 'Files' });
+}
+
 // ---------------------------------------------------------------- the Windows app's viewer window (plan/rd-contract.md)
 
 // beamHost.window is "remote" there. The page says hello, keeps the app's keyboard hook on while it's live and
@@ -3430,6 +3785,7 @@ function rcBindHost() {
       hostWaiting.delete(m.id);
       if (w) m.ok ? w.resolve(m.result) : w.reject(Object.assign(new Error(m.error || 'The Beam app couldn’t do that.'), { code: m.code }));
     } else if (m.type === 'remoteKey') { rcActivity(); rcKey(m.code, m.down === true); }
+    else if (m.type === 'rcFile' || m.type === 'rcFilesProgress' || m.type === 'rcFilesSent') rcFilesFromHost(m); // (Windows 1.37)
   });
   hostCall('hello', { bridge: 1 }).catch(() => {});
   window.addEventListener('focus', rcHook);

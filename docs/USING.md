@@ -217,6 +217,18 @@
   screen, a Keys menu (Win, Alt+Tab, Lock this PC…), and clipboard sync (text and pictures, such as a screenshot),
   which is off until you turn it on for that session (Ctrl+V sends nothing back while your clipboard still holds what
   the PC put there, 1.12.7). A phone asks "Still there?" after 10 minutes without a touch.
+- **Files into the PC** (Beam 1.44, Windows app 1.37 on both PCs, from the Windows app's viewer window): drag files or
+  folders from your File Explorer onto the picture. Dropped on a File Explorer window there (the tab in front) or on its
+  desktop, they're copied into that folder; dropped on an app (an email, a chat), they go onto the PC's clipboard and
+  the viewer says to press Ctrl+V there. Or copy files in your File Explorer and press **Ctrl+V** in the viewer with
+  Clipboard on: they're pasted where the PC's cursor is, as with Windows' own Remote Desktop (big ones show their
+  progress first, and are pasted when they're there). They travel as Beam files (resumable, checked), show in that PC's
+  conversation, never replace a file of the same name (they get "name (1)"), and a line over the picture has
+  **Cancel**.
+- **Files both ways, from the phone too** (Beam 1.44, Windows app 1.37 on the PC, Android app 1.23): the bar's
+  **Files** (the phone: ⋯) has **Send files to *PC*…** (pick files here; they land on the PC's clipboard: tap where they
+  go there and press Ctrl+V) and **Get the files copied on *PC*** (select files in its File Explorer, Ctrl+C, then ask:
+  they come to this device, in Beam's conversation with that PC). A browser can drop files on the picture too.
 - **Lag** (Windows app 1.11): the PC asks every viewer, the phone included, to show each frame the moment it arrives.
   The chip over the picture shows the lag (from your touch to the PC's answer on your screen, measured), and
   "relayed" while Tailscale relays the connection through its servers, which is slower; Show details has the

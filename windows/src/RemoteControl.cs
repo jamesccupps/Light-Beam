@@ -103,7 +103,7 @@ namespace Beam
         public string Key { get { return W + "x" + H + "@" + Dpr.ToString("0.###", CultureInfo.InvariantCulture) + (Scale ? "+scale" : ""); } }
     }
 
-    class RemoteControl
+    partial class RemoteControl // (1.37: files dropped or pasted by the viewer in RcFiles.cs)
     {
         public const string KillKeys = "Ctrl+Alt+Shift+F12";
         public const string OnlyHere = "Remote control is turned on, and its devices chosen, only at this PC: Beam's tray menu (Allow remote control) or its Settings on this PC";
@@ -1076,7 +1076,7 @@ namespace Beam
             // screens (`mv`, `btn` and `wheel` say which in `m`), "kvm-back", and nothing about a picture.
             // (1.12.4: pictures; 1.12.6: `cursor`, the viewer may draw this PC's pointer itself, and `probe`, the delay)
             // (1.36, the audit's RC6) `sound`: the PC's sound when the viewer asks for it (ctl `sound`)
-            hello["caps"] = s.Kvm ? new object[] { "kvm", "clipimg" } : new object[] { "fit", "fit-scale", "settings", "video", "clipimg", "cursor", "probe", "probe-big", "clipok", "clipkept", "sound" };
+            hello["caps"] = s.Kvm ? new object[] { "kvm", "clipimg" } : new object[] { "fit", "fit-scale", "settings", "video", "clipimg", "cursor", "probe", "probe-big", "clipok", "clipkept", "sound", "files" };
             if (!s.Kvm) hello["fitted"] = display.Fitted;
             // Where this PC's cursor is, when it's on the shared screen: a phone's trackpad pointer starts there (1.6.1).
             var cursor = CursorOn(layout, s.Screen);
@@ -1210,6 +1210,14 @@ namespace Beam
                 }
                 case "clip":
                     OnViewerClip(s, m);
+                    break;
+                case "files": // (1.37) files the viewer drops on the picture or pastes (RcFiles.cs)
+                case "file":
+                case "files-end":
+                    OnViewerFiles(s, t, m);
+                    break;
+                case "files-get": // (1.37) the files copied on this PC, to the viewer's device
+                    SendCopiedFiles(s, Json.Long(m, "n", 0));
                     break;
                 case "sound": // (1.36, the audit's RC6) "Sound from the PC" in the viewer's Picture panel
                 {
@@ -1598,6 +1606,7 @@ namespace Beam
             }
             if (reason != null) PostEnd(s.Id, s.Api, reason);
             s.Here = false;
+            EndFiles(s); // (1.37) files still coming stop here (they're saved as any file when they arrive)
             RememberNet(s);
             if (live && s.Kvm) Log.Write("Remote control: " + s.ViewerName + "'s keyboard and mouse stopped reaching this PC after " + Duration(DateTime.Now - s.LiveSince) + " (" + why + ")");
             else if (live) Log.Write("Remote control: " + s.ViewerName + " stopped controlling this PC after " + Duration(DateTime.Now - s.LiveSince) + " (" + why + ")");
@@ -1944,6 +1953,10 @@ namespace Beam
             if (colon > 0) { arg = cmd.Substring(colon + 1); cmd = cmd.Substring(0, colon); }
             switch (cmd)
             {
+                case "dropat": // (1.37) where the viewer's next drop goes: "clipboard", "desktop" (the config folder's) or a folder
+                    testDropAt = string.IsNullOrEmpty(arg) ? null : arg;
+                    Log.Write("Remote control: (test) drops go to " + (testDropAt ?? "nowhere"));
+                    break;
                 case "allow":
                     var ids = arg != null ? arg.Split(',').Where(x => x.Length > 0).ToList()
                         : app.Devices.Where(dv => dv.Id != app.Me && !dv.Temporary).Select(dv => dv.Id).ToList();

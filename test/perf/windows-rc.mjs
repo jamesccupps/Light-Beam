@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Beam for Windows 1.6: remote control of this PC, end to end, with a fake viewer. Exits 1 if a check fails.
 //
-//   node test/perf/windows-rc.mjs [--exe <Beam.exe>] [--keep]
+//   node test/perf/windows-rc.mjs [--exe <Beam.exe>] [--keep] [--files]
+//
+// --files (Windows 1.37): only files dropped on the picture or pasted, after turning remote control on, with the test
+// instance sharing Chromium's made-up screen (testFakeCapture): nothing of this PC's screen is captured.
 //
 // Isolated like the other windows-* checks:
 // - a scratch server (this checkout's server.js, 1.6) on 127.0.0.1:8808, with a fake Tailscale LocalAPI (a named pipe)
@@ -15,6 +18,7 @@
 // Captures are real (this PC's screen) but short, and stay on this PC.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -29,6 +33,7 @@ const args = process.argv.slice(2);
 const exeArg = args.indexOf('--exe');
 const EXE = exeArg >= 0 ? args[exeArg + 1] : [path.join(ROOT, 'windows', 'bin', 'Beam.exe'), path.join(ROOT, 'dist', 'Beam.exe')].find(f => fs.existsSync(f));
 const KEEP = args.includes('--keep');
+const FILES_ONLY = args.includes('--files'); // (1.37)
 const DEBUG = args.includes('--debug'); // candidate summaries on the console (never in beam.log)
 const TMP = path.join(os.tmpdir(), `beam-rc-win-${Date.now()}`);
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(f => fs.existsSync(f));
@@ -184,7 +189,7 @@ process.exit(2);
 function writeConfig() {
   const c = { server: base, key, deviceId: pcId, deviceName: 'RC Test PC', quiet: true, testOffscreen: true, autoUpdate: false,
     autostartInitialized: true, sendToMenu: false, outbox: false, autoCopy: false, autoSave: false,
-    testTailscaleExe: process.execPath, testTailscaleArgs: `"${dir('ts/fake-tailscale.mjs')}"`, testRcLeaseSec: 3 };
+    testTailscaleExe: process.execPath, testTailscaleArgs: `"${dir('ts/fake-tailscale.mjs')}"`, testRcLeaseSec: 3, testFakeCapture: FILES_ONLY };
   fs.writeFileSync(cfgPath, JSON.stringify(c, null, 2));
 }
 const appEnv = () => ({ ...process.env, BEAM_LOCAL_URLS: base, BEAM_TEST_PEERS: base });
@@ -477,6 +482,169 @@ async function waitCtl(t, at, ms = 10000, pred = () => true) {
 }
 async function endViewer() { if (cdp) await evalIn('V.close()'); live = null; }
 
+// ---------------------------------------------------------------- (Windows 1.37) files dropped on the picture or pasted
+// The viewer's app sends them as items (here this script, as the viewer's device), names each to the PC on `ctl` as its
+// upload starts, and the PC puts them where they go: into the folder under the drop (here --test-rc dropat:), or onto
+// its clipboard (the test clipboard file).
+async function uploadAs(h, name, bytes) {
+  const r = await call(h, 'POST', '/api/uploads', { name, size: bytes.length, mime: 'application/octet-stream', to: [pcId] });
+  if (!r.data || !r.data.id) throw new Error(`upload of ${name}: ${r.status} ${JSON.stringify(r.data)}`);
+  return r.data.id;
+}
+async function putAll(h, id, bytes) {
+  const res = await fetch(`${base}/api/uploads/${id}?offset=0`, { method: 'PUT', headers: { ...h, 'Content-Type': 'application/octet-stream' }, body: bytes });
+  const text = await res.text();
+  if (res.status >= 300) throw new Error(`PUT ${id}: ${res.status} ${text}`);
+}
+const vctl = m => evalIn(`V.send('ctl', ${JSON.stringify(m)})`);
+// A batch as the viewer sends one: announced, each item named as its upload starts, the bytes, files-end; then the PC's
+// files-done. `meanwhile` runs before files-end.
+async function sendBatch(n, op, list, at, meanwhile) {
+  const t0 = Date.now();
+  await vctl({ t: 'files', n, op, count: list.length, bytes: list.reduce((s, f) => s + f.bytes.length, 0), ...(at && { at }) });
+  const ids = [];
+  for (const f of list) {
+    const id = await uploadAs(VIEWER(), f.name, f.bytes);
+    ids.push(id);
+    await vctl({ t: 'file', n, id, name: f.name, size: f.bytes.length, dir: !!f.dir });
+  }
+  for (let i = 0; i < list.length; i++) await putAll(VIEWER(), ids[i], list[i].bytes);
+  if (meanwhile) await meanwhile();
+  await vctl({ t: 'files-end', n, ok: true });
+  const done = await waitCtl('files-done', t0, 20000, m => m.n === n);
+  return { ids, done: done || null };
+}
+// A .zip of stored entries (a folder as the viewer's app sends one)
+function zipStored(entries) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8'), crc = zlib.crc32(e.data) >>> 0;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(e.data.length, 18); lh.writeUInt32LE(e.data.length, 22); lh.writeUInt16LE(name.length, 26);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(e.data.length, 20); ch.writeUInt32LE(e.data.length, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(offset, 42);
+    locals.push(lh, name, e.data);
+    centrals.push(ch, name);
+    offset += 30 + name.length + e.data.length;
+  }
+  const cd = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+// A batch's own folder (cfg\Remote files\<stamp>-<n>), if it's still there
+const staged = n => { try { return fs.readdirSync(dir('cfg/Remote files')).filter(x => x.endsWith('-' + n)); } catch { return []; } };
+const clipFiles = () => { try { return fs.readFileSync(dir('cfg/clipboard-files.txt'), 'utf8').split(/\r?\n/).filter(Boolean); } catch { return []; } };
+
+async function filesChecks() {
+  console.log('-- files dropped on the picture or pasted (Windows 1.37)');
+  const from = logLines().length;
+  const t0 = Date.now();
+  const r = await startSession();
+  check(r.status === 201, `files: a session (${r.status})`);
+  const hello = await waitCtl('hello', t0, 20000);
+  check(!!hello && Array.isArray(hello.caps) && hello.caps.includes('files'), `files: the PC's hello says it takes files (${hello ? JSON.stringify(hello.caps) : 'no hello'})`);
+  check(!!(await waitLog(/Test Phone is controlling this PC \(peer .* is rc-test-machine, checked\)/, from, 20000)), 'files: connected, the peer checked');
+  await sleep(800);
+  const at = { m: hello ? hello.monitor : 0, x: 10, y: 10 };
+  const drop = dir('drop');
+  fs.mkdirSync(drop, { recursive: true });
+  fs.writeFileSync(path.join(drop, 'a.txt'), 'already here');
+  rc(`dropat:${drop}`);
+  // 1. A drop into a folder: two files (one's name is taken there), and meanwhile a file of the viewer's it never names.
+  const big = crypto.randomBytes(200 * 1024);
+  let extraId = null;
+  const b1 = await sendBatch(1, 'drop', [{ name: 'a.txt', bytes: Buffer.from('hello') }, { name: 'big.bin', bytes: big }], at, async () => {
+    extraId = await uploadAs(VIEWER(), 'extra.txt', Buffer.from('not named'));
+    await putAll(VIEWER(), extraId, Buffer.from('not named'));
+    await sleep(1500);
+    check(count(new RegExp('file item ' + extraId)) === 0, 'files: a file of the viewer\'s it hasn\'t named waits while its batch is open');
+  });
+  const d1 = b1.done;
+  check(!!d1 && d1.ok === true && d1.where === 'folder' && d1.folder === 'drop' && d1.count === 2, `files: dropped into the folder under the point (${JSON.stringify(d1)})`);
+  const read = f => { try { return fs.readFileSync(path.join(drop, f)); } catch { return null; } };
+  check(String(read('a.txt')) === 'already here' && String(read('a (1).txt')) === 'hello' && !!read('big.bin') && read('big.bin').equals(big), 'files: there byte for byte, nothing overwritten (a.txt became "a (1).txt")');
+  check(!!(await waitLog(/Test Phone's 2 files went into the folder drop/, from, 3000)), 'files: beam.log says how many and where, no names');
+  check(b1.ids.every(id => count(new RegExp('Notification: .*file item ' + id), from) === 0), 'files: no pop-up for them on the PC');
+  check(!!(await waitLog(new RegExp('file item ' + extraId), from, 10000)), 'files: the one it never named is received as any other once the batch is over');
+  check(staged(1).length === 0, 'files: nothing left in the batch\'s own folder');
+  // 2. A paste: on the PC's clipboard as files, from Beam's own folder.
+  const c = Buffer.from('pasted here');
+  const d2 = (await sendBatch(2, 'paste', [{ name: 'c.txt', bytes: c }])).done;
+  check(!!d2 && d2.ok === true && d2.where === 'clipboard' && d2.count === 1, `files: a paste: on the PC's clipboard (${JSON.stringify(d2)})`);
+  const clip2 = clipFiles();
+  check(clip2.length === 1 && clip2[0].toLowerCase().startsWith(dir('cfg/Remote files').toLowerCase()) && fs.readFileSync(clip2[0]).equals(c), `files: as files, kept in Beam's own folder (${clip2.join(', ')})`);
+  // 3. A folder (sent as a .zip): unpacked there, the .zip gone.
+  const zip = zipStored([{ name: 'x.txt', data: Buffer.from('in the folder') }, { name: 'sub/y.txt', data: Buffer.from('deeper') }]);
+  const d3 = (await sendBatch(3, 'drop', [{ name: 'Pics.zip', bytes: zip, dir: true }], at)).done;
+  check(!!d3 && d3.ok === true && d3.where === 'folder' && d3.count === 1, `files: a folder dropped (${JSON.stringify(d3)})`);
+  check(String(read('Pics/x.txt')) === 'in the folder' && String(read('Pics/sub/y.txt')) === 'deeper' && !read('Pics.zip'), 'files: the folder is there as a folder, its insides whole');
+  // 4. A .zip whose entry would land outside its folder: refused, nothing written outside.
+  const evil = zipStored([{ name: '../outside.txt', data: Buffer.from('no') }]);
+  const d4 = (await sendBatch(4, 'drop', [{ name: 'Evil.zip', bytes: evil, dir: true }], at)).done;
+  const outside = [path.join(drop, 'outside.txt'), dir('cfg/Remote files/outside.txt')].concat(fs.readdirSync(dir('cfg/Remote files')).map(x => path.join(dir('cfg/Remote files'), x, 'outside.txt')));
+  check(!!d4 && d4.ok === false && outside.every(f => !fs.existsSync(f)), `files: a .zip reaching outside its folder is refused, nothing written (${JSON.stringify(d4)})`);
+  // 5. Dropped on an app (not a folder): on the clipboard, the viewer told why.
+  rc('dropat:clipboard');
+  const d5 = (await sendBatch(5, 'drop', [{ name: 'd.txt', bytes: Buffer.from('for an app') }], at)).done;
+  const clip5 = clipFiles();
+  check(!!d5 && d5.ok === true && d5.where === 'clipboard' && d5.why === 'app' && clip5.length === 1 && /d\.txt$/.test(clip5[0]), `files: dropped on an app: on the clipboard, "app" (${JSON.stringify(d5)})`);
+  // 6. Given up by the viewer: nothing kept.
+  const t6 = Date.now();
+  await vctl({ t: 'files', n: 6, op: 'drop', count: 1, bytes: 3, at });
+  await sleep(400);
+  await vctl({ t: 'files-end', n: 6, ok: false });
+  const d6 = await waitCtl('files-done', t6, 8000, m => m.n === 6);
+  check(!!d6 && d6.ok === false && staged(6).length === 0, `files: given up: said so, its folder gone (${JSON.stringify(d6)})`);
+  // 7. Another device's file named in a batch: refused (only the viewer's own), the clipboard as it was.
+  const ob = Buffer.from('from someone else');
+  const oid = await uploadAs(OTHER(), 'o.txt', ob);
+  await putAll(OTHER(), oid, ob);
+  await sleep(1500);
+  const t7 = Date.now();
+  await vctl({ t: 'files', n: 7, op: 'paste', count: 1, bytes: ob.length });
+  await vctl({ t: 'file', n: 7, id: oid, name: 'o.txt', size: ob.length });
+  await vctl({ t: 'files-end', n: 7, ok: true });
+  const d7 = await waitCtl('files-done', t7, 8000, m => m.n === 7);
+  check(!!d7 && d7.ok === false && /isn't a file from the viewer/.test(d7.error || '') && JSON.stringify(clipFiles()) === JSON.stringify(clip5), `files: another device's file is refused (${JSON.stringify(d7)})`);
+  // 8. "Send files to …" (the phone's or a browser's menu): onto the PC's clipboard, said as "sent".
+  const d8 = (await sendBatch(8, 'send', [{ name: 'from-phone.txt', bytes: Buffer.from('from the phone') }])).done;
+  const clip8 = clipFiles();
+  check(!!d8 && d8.ok === true && d8.where === 'clipboard' && d8.why === 'sent' && clip8.length === 1 && /from-phone\.txt$/.test(clip8[0]) && fs.readFileSync(clip8[0], 'utf8') === 'from the phone',
+    `files: sent from the viewer's menu: on the PC's clipboard (${JSON.stringify(d8)})`);
+  // 9. "Get the files copied on …": nothing copied says so; then the clipboard's file and folder go to the viewer's
+  // device as Beam files (the folder zipped), the originals staying.
+  fs.rmSync(dir('cfg/clipboard-in-files.txt'), { force: true });
+  let t9 = Date.now();
+  await vctl({ t: 'files-get', n: 9 });
+  const g9 = await waitCtl('files-got', t9, 8000, m => m.n === 9);
+  check(!!g9 && g9.ok === false && g9.error === 'nothing copied', `files: nothing copied on the PC: said so (${JSON.stringify(g9)})`);
+  const out1 = dir('out1.txt'), outDir = dir('outdir');
+  fs.writeFileSync(out1, 'copied on the PC');
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'inside.txt'), 'in a folder');
+  fs.writeFileSync(dir('cfg/clipboard-in-files.txt'), [out1, outDir].join('\r\n'));
+  t9 = Date.now();
+  await vctl({ t: 'files-get', n: 10 });
+  const g10 = await waitCtl('files-got', t9, 8000, m => m.n === 10);
+  check(!!g10 && g10.ok === true && g10.count === 2, `files: the copied file and folder are on their way to the viewer (${JSON.stringify(g10)})`);
+  const s10 = await waitCtl('files-sent', t9, 30000, m => m.n === 10);
+  check(!!s10 && s10.ok === true, `files: ...and all there (${JSON.stringify(s10)})`);
+  const came = await waitFor(async () => {
+    const l = ((await call(VIEWER(), 'GET', '/api/items')).data.items || []).filter(i => i.from === pcId && (i.to || []).includes(viewerId) && ['out1.txt', 'outdir.zip'].includes(i.name));
+    return l.length === 2 ? l : null;
+  }, 10000);
+  check(!!came, `files: Beam files from the PC to the viewer's device (${came ? came.map(i => i.name).join(', ') : 'none'})`);
+  check(fs.readFileSync(out1, 'utf8') === 'copied on the PC' && fs.existsSync(path.join(outDir, 'inside.txt')), 'files: the originals stay on the PC');
+  check(!!(await waitLog(/2 files copied here .* on their way to Test Phone \(it asked\)/, from, 3000)), 'files: beam.log says how many, never names');
+  const sidF = live && live.id;
+  if (sidF) await call(VIEWER(), 'POST', `/api/rc/sessions/${sidF}/end`, { reason: 'stopped' });
+  await endViewer();
+  check(!!(await waitLog(/Test Phone stopped controlling this PC/, from, 10000)), 'files: the session ended (Disconnect, as the viewer does)');
+}
+
 // ---------------------------------------------------------------- the run
 try {
   if (!EXE) throw new Error('No Beam.exe: build with windows\\build.cmd or pass --exe');
@@ -533,6 +701,8 @@ try {
   const got = await waitLog(/Bridge test reply: .*"id":"test-get"/, from, 10000);
   check(!!got && /"allowRemoteControl":true/.test(got) && got.includes(viewerId), 'the page sees the switch and the list (read-only)');
 
+  if (FILES_ONLY) { await startEdge(); await filesChecks(); } // (1.37: only that, on Chromium's made-up screen)
+  if (!FILES_ONLY) {
   // 3. Who: a device that isn't ticked, the wrong Tailscale owner, another machine.
   from = logLines().length;
   r = await startSession(OTHER());
@@ -651,8 +821,8 @@ try {
   check(!!(await waitLog(/Remote control page: the first picture starts at 4000 kbps$/, from, 5000)), 'the first picture starts at 4 Mbps: nothing known about this viewer yet (1.17)');
   const hello = await waitCtl('hello', t0, 10000);
   check(!!hello && hello.role === 'host' && Array.isArray(hello.monitors) && hello.monitors.length > 0, `the viewer got the host's hello (${hello ? hello.monitors.length + ' screen(s)' : 'none'})`);
-  check(!!hello && JSON.stringify(hello.caps) === '["fit","fit-scale","settings","video","clipimg","cursor","probe","probe-big","clipok","clipkept","sound"]' && hello.fitted === false,
-    `...saying what 1.8 adds (and 1.11.4's fit-scale, 1.12.4's clipimg, 1.12.6's cursor and probe, 1.19.1's clipok and clipkept, 1.22.1's probe-big, 1.36's sound) (${hello ? JSON.stringify(hello.caps) : '-'})`);
+  check(!!hello && JSON.stringify(hello.caps) === '["fit","fit-scale","settings","video","clipimg","cursor","probe","probe-big","clipok","clipkept","sound","files"]' && hello.fitted === false,
+    `...saying what 1.8 adds (and 1.11.4's fit-scale, 1.12.4's clipimg, 1.12.6's cursor and probe, 1.19.1's clipok and clipkept, 1.22.1's probe-big, 1.36's sound, 1.37's files) (${hello ? JSON.stringify(hello.caps) : '-'})`);
   {
     // 1.6.1: where the cursor is, when it's on the shared screen (this machine's real cursor: wherever it happens to be).
     const hm = hello && (hello.monitors.find(m => m.id === hello.monitor) || hello.monitors[0]);
@@ -1168,6 +1338,8 @@ try {
   await quitLaptop();
   check(laptopExit !== undefined, 'the second instance quit');
 
+  await filesChecks(); // (1.37)
+
   // 13. Afterwards: nothing captured runs, the log is content-free, and the token never sits in a URL on disk.
   const cfgEnd = readConfig();
   const appKey = cfgEnd.keyProtected ? unprotect(cfgEnd.keyProtected) : cfgEnd.key; // the token both web views carry
@@ -1196,6 +1368,7 @@ try {
   walk(dir('cfg/WebView2'));
   check(found.length === 0, `no WebView2 profile holds a token, or a URL with one, on disk (history, session, cache)${found.length ? ': ' + [...new Set(found)].slice(0, 5).join('; ') : ''}`);
   check(fs.existsSync(dir('cfg/WebView2/RemoteHost')) && fs.existsSync(dir('cfg/WebView2/RemoteView')), 'the capture host and the viewer have their own profiles');
+  } // (!FILES_ONLY)
 } catch (e) {
   failures.push(e.message);
   console.log('FAIL ' + (e.stack || e.message));

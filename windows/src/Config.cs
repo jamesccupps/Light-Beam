@@ -81,6 +81,7 @@ namespace Beam
         public string TestAdminHelper;         // tests (custom --config only, 1.22): this input helper (records), as if set up
         public string TestAdminHelperRoot;     // tests (custom --config only, 1.22): the setup's "Program Files", store and policy as files here
         public bool TestNoWarmHost;            // tests (custom --config only, 1.25): no capture host kept warm for remote control
+        public bool TestFakeCapture;           // tests (custom --config only, 1.37): the capture host shares Chromium's made-up screen
         public int WebViewReleaseSec = 180;    // the hidden messenger window's web view is released after this
         public string BadUpdateVersion;        // an update that failed its health check; skipped until a newer one
         public bool AutostartInitialized;      // "start with Windows" was set up once; the user owns it from then on
@@ -149,6 +150,13 @@ namespace Beam
         public string WebViewFolder
         {
             get { return CustomPath ? Path.Combine(Dir, "WebView2") : Path.Combine(LocalAppData, "Beam", "WebView2"); }
+        }
+
+        // (1.37) Files a remote control viewer drops or pastes on this PC, saved here first (RcFiles.cs): a drop's go on
+        // into their folder; a paste's stay 2 days (the clipboard points here).
+        public string RemoteFilesFolder
+        {
+            get { return CustomPath ? Path.Combine(Dir, "Remote files") : Path.Combine(LocalAppData, "Beam", "Remote files"); }
         }
 
         // Where 1.1.0 downloaded updates; only cleaned up now (1.2.0 stages updates next to the installed exe).
@@ -315,6 +323,7 @@ namespace Beam
                     c.TestAdminHelper = Json.Str(d, "testAdminHelper");
                     c.TestAdminHelperRoot = Json.Str(d, "testAdminHelperRoot");
                     c.TestNoWarmHost = Json.Bool(d, "testNoWarmHost", false);
+                    c.TestFakeCapture = Json.Bool(d, "testFakeCapture", false);
                 }
                 c.WebViewReleaseSec = (int)Math.Max(5, Json.Long(d, "webViewReleaseSec", 180));
                 c.BadUpdateVersion = Json.Str(d, "badUpdateVersion");

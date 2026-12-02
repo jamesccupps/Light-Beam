@@ -23,8 +23,8 @@ android {
         applicationId = "app.beam.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 41
-        versionName = "1.22.1"
+        versionCode = 42
+        versionName = "1.23.0"
     }
 
     signingConfigs {

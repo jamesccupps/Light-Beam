@@ -699,6 +699,35 @@ namespace Beam
             return "“" + Fmt.OneLine(Text, 60) + "”";
         }
 
+        // (1.37) Only files copied in Explorer (what a remote control paste takes): nothing else is read, nothing saved.
+        // A test instance reads its clipboard-in-files.txt.
+        public static List<string> ReadFiles()
+        {
+            var files = new List<string>();
+            if (IsolatedDir != null)
+            {
+                try
+                {
+                    string list = Path.Combine(IsolatedDir, "clipboard-in-files.txt");
+                    if (File.Exists(list)) foreach (var line in File.ReadAllLines(list)) { string f = line.Trim(); if (File.Exists(f) || Directory.Exists(f)) files.Add(f); }
+                }
+                catch (Exception ex) { Log.Error("Test clipboard", ex); }
+                return files;
+            }
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    if (Clipboard.ContainsFileDropList())
+                        foreach (string f in Clipboard.GetFileDropList()) if (File.Exists(f) || Directory.Exists(f)) files.Add(f);
+                    return files;
+                }
+                catch (ExternalException) { Thread.Sleep(100); }
+                catch (Exception ex) { Log.Error("Reading clipboard", ex); return files; }
+            }
+            return files;
+        }
+
         // Text wins when both text and a picture are offered (Office copies carry both); a picture on its own
         // (screenshots, "Copy image") is sent as a PNG; files copied in Explorer are sent as files (folders zipped).
         public static ClipPayload Read(string imageFolder)

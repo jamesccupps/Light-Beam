@@ -12,6 +12,31 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.44.0 (2026-12-02): files into and out of a PC you control
+
+**Versions:** server 1.44.0 (the web viewer); the Windows app 1.37.0; the Android app 1.23.0; Beam for Linux 1.9.0
+unchanged.
+
+- **Files both ways from any viewer, the phone too** (the bar's **Files**, the phone's ⋯): **Send files to <PC>…**
+  picks files on this device and puts them on the PC's clipboard (press Ctrl+V where they go); **Get the files copied on
+  <PC>** sends the files selected and copied (Ctrl+C) in its File Explorer to this device, where they show in Beam's
+  conversation with that PC (folders zipped). Without the Windows app (a browser, the phone) the page uploads them
+  itself, with that device's own sign-in; a drop works there too (files, not folders).
+- **Android 1.23:** the remote control screen opens Android's file picker for **Send files to <PC>…**, and the session
+  stays while the picker is in front (5 minutes at most; out of sight otherwise it still ends after 10 seconds).
+
+- **Drag files onto the picture** (the Windows app's remote control window, Windows 1.37 on both PCs). Dropped on a
+  File Explorer window (the tab in front) or the desktop, they're copied into that folder; dropped on an app, they go
+  onto the PC's clipboard and the viewer says to press Ctrl+V there. Before, the window showed Copy for a file dragged
+  over it and then did nothing.
+- **Paste files you copied** with Clipboard on: Ctrl+V in the viewer sends the files your File Explorer copied, and
+  they're pasted where the PC's cursor is, as with Remote Desktop. A paste that takes longer than 2 seconds lets the
+  keys go on and pastes once the files are there (if nothing was pressed since); the same files again send nothing.
+- **How they travel:** as Beam files from the viewer's device to the PC (resumable, SHA-256 checked, folders zipped and
+  unpacked again), with a line over the picture (progress, **Cancel**). The PC takes only files from the device
+  controlling it, saves them quietly into a folder of Beam's own first (no pop-up), never replaces a file of the same
+  name, and refuses a folder whose .zip would reach outside it.
+
 ## Windows 1.36.1 + Android 1.22.1 (2026-12-02): remote control from a phone on Wi-Fi
 
 **Versions:** the Windows app 1.36.1; the Android app 1.22.1; server 1.43.0 and Beam for Linux 1.9.0 unchanged.

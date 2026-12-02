@@ -1005,6 +1005,17 @@ html.remote-mode .rc {
   position: absolute; left: 50%; top: 10px; max-width: calc(100% - 24px); transform: translateX(-50%); padding: 6px 12px; border-radius: 8px;
   background: rgba(22, 24, 29, .94); color: #ffd28a; font-size: 0.8125rem; pointer-events: none;
 }
+/* 1.44 (Windows 1.37): files on their way to the PC, and a file dragged over the picture */
+.rc-files {
+  position: absolute; left: 50%; bottom: 14px; z-index: 3; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 24px);
+  transform: translateX(-50%); padding: 7px 8px 7px 14px; border-radius: 10px; background: rgba(22, 24, 29, .94); color: #e7e9ee;
+  font-size: 0.8125rem; font-variant-numeric: tabular-nums; box-shadow: 0 4px 18px rgba(0, 0, 0, .35);
+}
+.rc-files span { min-width: 0; overflow-wrap: anywhere; }
+.rc-drop {
+  position: absolute; inset: 10px; z-index: 3; display: grid; place-items: center; padding: 16px; border: 2px dashed var(--rc-accent, #5b8cff);
+  border-radius: 12px; background: rgba(11, 12, 15, .55); color: #fff; font-size: 0.9375rem; text-align: center; pointer-events: none;
+}
 /* 1.8: Show details, over the picture's top left corner; the picture settings dialog */
 .rc-details {
   position: absolute; left: 8px; top: 8px; z-index: 2; max-width: min(460px, calc(100% - 16px)); padding: 7px 10px; border-radius: 8px;

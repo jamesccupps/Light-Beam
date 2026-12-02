@@ -5,12 +5,15 @@
 // accelerator keys are off, so Ctrl+R, F5 or Ctrl+F reach the other PC; the page can make it full screen; and when the
 // page turns it on, while the window has the focus, a low-level keyboard hook takes the keys Windows would act on
 // itself (the Win keys, Alt+Tab, Alt+F4, Ctrl+Esc, Print Screen…) and hands them to the page as `remoteKey` instead.
-// Its small bridge is described in docs/HOST-BRIDGE.md ("The viewer window").
+// Its small bridge is described in docs/HOST-BRIDGE.md ("The viewer window"). (1.37) Files dropped on the picture or
+// pasted go to the other PC as Beam file items (App.SendFiles), followed here for the page (rcFile, rcFilesProgress,
+// rcFilesSent); the page tells the PC which items they are, and the PC puts them where they were dropped or pasted.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -23,7 +26,7 @@ namespace Beam
 {
     class RemoteViewWindow : Form
     {
-        public static readonly string[] Features = { "keyboardHook", "fullscreen" };
+        public static readonly string[] Features = { "keyboardHook", "fullscreen", "rcFiles" };
         static Task<CoreWebView2Environment> environment;
         static bool clearOnOpen;   // signed out while the profile couldn't be deleted: the next window clears it first
 
@@ -41,6 +44,20 @@ namespace Beam
         FormWindowState savedState;
         FormBorderStyle savedBorder;
         Rectangle savedBounds;
+
+        // (1.37) A batch of files on its way to the PC: its uploads, which of them the page has heard of.
+        class FileBatch
+        {
+            public long N;
+            public string Op, Key;
+            public List<UploadJob> Jobs;
+            public readonly HashSet<string> Told = new HashSet<string>();
+            public DateTime LastProgress = DateTime.MinValue;
+            public bool Over;
+        }
+        readonly Dictionary<long, FileBatch> batches = new Dictionary<long, FileBatch>();
+        string lastPasteKey;       // the clipboard's files the PC last got (paths, sizes, times): not sent again
+        bool followingTransfers;
 
         public RemoteViewWindow(App app, string device, string deviceName)
         {
@@ -264,13 +281,32 @@ namespace Beam
         void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             if (!SameOrigin(e.Source)) return;
+            var files = new List<string>();
+            try
+            {
+                var extra = e.AdditionalObjects; // (1.37) files dropped on the picture: their paths
+                if (extra != null)
+                    foreach (var o in extra)
+                    {
+                        var f = o as CoreWebView2File;
+                        if (f != null && !string.IsNullOrEmpty(f.Path)) files.Add(f.Path);
+                    }
+            }
+            catch (Exception ex) { Log.Error("Remote view: dropped files", ex); }
             string json;
             try { json = e.WebMessageAsJson; } catch { return; }
-            HandleMessage(json);
+            HandleMessage(json, files);
         }
 
-        // Tests (custom --config only): a message as if the page sent it; the page reloading.
-        public void MessageForTest(string json) { HandleMessage(json); }
+        // Tests (custom --config only): a message as if the page sent it (`testPaths`: files as if dropped); the page reloading.
+        public void MessageForTest(string json)
+        {
+            var files = new List<string>();
+            var m = Json.ParseObject(json);
+            var paths = m != null ? Json.Get(m, "testPaths") as object[] : null;
+            if (paths != null && app.Cfg.CustomPath) foreach (var p in paths) if (p is string) files.Add((string)p);
+            HandleMessage(json, files);
+        }
         public void ReloadForTest() { if (core != null) core.Reload(); }
 
         // The page (re)loads or stops: the hook goes until the page asks for it again.
@@ -282,7 +318,7 @@ namespace Beam
             Log.Write("Remote view: keyboard hook off (" + why + ")");
         }
 
-        void HandleMessage(string json)
+        void HandleMessage(string json, List<string> files)
         {
             var m = Json.ParseObject(json);
             if (m == null) return;
@@ -342,6 +378,39 @@ namespace Beam
                     Log.Write("Remote view page: " + (msg.Length > 300 ? msg.Substring(0, 300) : msg));
                     break;
                 }
+                case "rcSendFiles": // (1.37) files dropped on the picture
+                {
+                    long n = Json.Long(m, "n", 0);
+                    if (n <= 0 || batches.ContainsKey(n)) { Fail(id, "bad-request", "That batch is already on its way"); break; }
+                    if (files.Count == 0) { Fail(id, "empty", "No files came with the drop"); break; }
+                    StartBatch(id, n, files, "drop", null);
+                    break;
+                }
+                case "rcClipboardFiles": // (1.37) Ctrl+V: the files this PC's clipboard holds (copied in Explorer), if any
+                {
+                    long n = Json.Long(m, "n", 0);
+                    if (n <= 0 || batches.ContainsKey(n)) { Fail(id, "bad-request", "That batch is already on its way"); break; }
+                    var copied = ClipPayload.ReadFiles();
+                    if (copied.Count == 0) { Fail(id, "empty", "No files on the clipboard"); break; }
+                    string key = FilesKey(copied);
+                    if (Json.Bool(m, "unlessSame", false) && key == lastPasteKey)
+                    {
+                        var same = new Dictionary<string, object>();
+                        same["same"] = true;
+                        same["count"] = (long)copied.Count;
+                        Reply(id, same);
+                        break;
+                    }
+                    StartBatch(id, n, copied, "paste", key);
+                    break;
+                }
+                case "rcCancelFiles":
+                {
+                    FileBatch b;
+                    if (batches.TryGetValue(Json.Long(m, "n", 0), out b)) CancelBatch(b, "cancelled");
+                    Reply(id, null);
+                    break;
+                }
                 default:
                     Fail(id, "unknown-type", "Unknown message: " + type);
                     break;
@@ -376,6 +445,117 @@ namespace Beam
         {
             if (core == null) return;
             try { core.PostWebMessageAsJson(Json.Stringify(d)); } catch { }
+        }
+
+        // ------------------------------------------------------------------ files for the other PC (1.37)
+
+        // Sent as Beam file items to this window's PC only (resumable, checked; folders zipped; the originals stay), no
+        // "Sent" pop-up. The reply: how many and how big; then rcFile for each as its upload starts (its id is the item's),
+        // rcFilesProgress, and rcFilesSent once all are done (or one failed: the rest stop).
+        void StartBatch(object id, long n, List<string> paths, string op, string key)
+        {
+            var jobs = new List<UploadJob>();
+            int count = app.SendFiles(paths, new List<string> { device }, false, "remote control", null, false, null, jobs);
+            if (count == 0) { Fail(id, "empty", "Those files couldn't be read"); return; }
+            var b = new FileBatch();
+            b.N = n;
+            b.Op = op;
+            b.Key = key;
+            b.Jobs = jobs;
+            batches[n] = b;
+            if (!followingTransfers) { followingTransfers = true; app.TransferChanged += OnTransfer; }
+            long bytes = jobs.Sum(j => Math.Max(0, j.Size));
+            var r = new Dictionary<string, object>();
+            r["count"] = (long)count;
+            r["bytes"] = bytes;
+            r["dirs"] = (long)jobs.Count(j => j.SourceFolder != null);
+            Reply(id, r);
+            Log.Write("Remote view: " + count + (count == 1 ? " file" : " files") + " (" + Fmt.Size(bytes) + ") on their way to " + deviceName + " (" + (op == "drop" ? "dropped" : "pasted") + ")");
+            foreach (var j in jobs) Follow(b, j);
+        }
+
+        void OnTransfer(Job j)
+        {
+            var u = j as UploadJob;
+            if (u == null || IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke(new Action(() => OnTransfer(u))); return; }
+            foreach (var b in batches.Values.ToList()) if (b.Jobs.Contains(u)) { Follow(b, u); return; }
+        }
+
+        void Follow(FileBatch b, UploadJob u)
+        {
+            if (b.Over) return;
+            string itemId = u.UploadId ?? (u.Result != null ? u.Result.Id : null);
+            if (itemId != null && b.Told.Add(u.LocalId))
+            {
+                var f = new Dictionary<string, object>();
+                f["type"] = "rcFile";
+                f["n"] = b.N;
+                f["id"] = itemId;
+                f["name"] = u.Name;
+                f["size"] = u.Size;
+                f["dir"] = u.SourceFolder != null;
+                Post(f);
+            }
+            bool failed = b.Jobs.Any(x => x.State == JobState.Failed || x.State == JobState.Cancelled);
+            if (failed) { CancelBatch(b, Failure(b)); return; }
+            if (b.Jobs.All(x => x.State == JobState.Done) && b.Jobs.All(x => b.Told.Contains(x.LocalId)))
+            {
+                b.Over = true;
+                batches.Remove(b.N);
+                if (b.Key != null) lastPasteKey = b.Key;
+                var s = new Dictionary<string, object>();
+                s["type"] = "rcFilesSent";
+                s["n"] = b.N;
+                s["ok"] = true;
+                Post(s);
+                return;
+            }
+            if ((DateTime.Now - b.LastProgress).TotalMilliseconds < 250) return;
+            b.LastProgress = DateTime.Now;
+            var p = new Dictionary<string, object>();
+            p["type"] = "rcFilesProgress";
+            p["n"] = b.N;
+            p["sent"] = b.Jobs.Sum(x => Math.Max(0, x.State == JobState.Done ? x.Size : x.Done));
+            p["total"] = b.Jobs.Sum(x => Math.Max(0, x.Size));
+            Post(p);
+        }
+
+        static string Failure(FileBatch b)
+        {
+            var bad = b.Jobs.FirstOrDefault(x => x.State == JobState.Failed);
+            return bad != null ? (bad.Error ?? "an upload failed") : "cancelled";
+        }
+
+        // One failed, the page cancelled, or the window closes: the rest stop (the originals stay where they are).
+        void CancelBatch(FileBatch b, string why)
+        {
+            if (b.Over) return;
+            b.Over = true;
+            batches.Remove(b.N);
+            foreach (var j in b.Jobs) if (j.Active || j.State == JobState.Preparing) app.TransferAction(j.TransferId, "cancel");
+            var s = new Dictionary<string, object>();
+            s["type"] = "rcFilesSent";
+            s["n"] = b.N;
+            s["ok"] = false;
+            s["error"] = why;
+            Post(s);
+            Log.Write("Remote view: the files for " + deviceName + " stopped (" + (why == "cancelled" ? "cancelled" : "an upload failed") + ")");
+        }
+
+        static string FilesKey(List<string> paths)
+        {
+            var parts = new List<string>();
+            foreach (var p in paths)
+            {
+                try
+                {
+                    if (Directory.Exists(p)) parts.Add(p + "|dir|" + Directory.GetLastWriteTimeUtc(p).Ticks);
+                    else { var fi = new FileInfo(p); parts.Add(p + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks); }
+                }
+                catch { parts.Add(p); }
+            }
+            return string.Join("\n", parts);
         }
 
         // ------------------------------------------------------------------ full screen
@@ -477,6 +657,9 @@ namespace Beam
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            // (1.37) Files still on their way stop with the window (a drop or paste that can't land any more).
+            foreach (var b in batches.Values.ToList()) CancelBatch(b, "cancelled");
+            if (followingTransfers) { app.TransferChanged -= OnTransfer; followingTransfers = false; }
             hookWanted = false;
             if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
             // The session ends with the window, whatever the page managed to say.
