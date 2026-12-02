@@ -84,6 +84,9 @@ object Format {
         return parts.joinToString(" · ").ifEmpty { null }
     }
 
+    /** (1.22) [d]'s line: "Online", the PC on while its Beam app isn't (server 1.42.1), or when it was last seen. */
+    fun presence(d: Device, now: Long = System.currentTimeMillis()): String = d.pcOnLine(now) ?: presence(d.online, d.lastSeen, now)
+
     fun presence(online: Boolean, lastSeen: Long, now: Long = System.currentTimeMillis()): String {
         if (online) return "Online"
         if (lastSeen <= 0) return "Offline"

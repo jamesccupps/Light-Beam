@@ -326,7 +326,7 @@ async function evalIn(expression) {
 // delay probe's square in the top left corner (1.12.6: its colour).
 const VIEWER_SCRIPT = `window.V = (() => {
   const isTs = a => /^100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\./.test(a) || /^fd7a:115c:a1e0:/i.test(a);
-  let pc = null, ch = null, peer = null, pending = [], sessionO = null, pongs = true, video = null;
+  let pc = null, ch = null, peer = null, pending = [], sessionO = null, pongs = true, video = null, audio = null;
   const out = m => toNode(JSON.stringify(m));
   function rewrite(c) {
     if (!c || !c.candidate) return [];
@@ -349,7 +349,7 @@ const VIEWER_SCRIPT = `window.V = (() => {
     ch.ctl.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'ping' && pongs) ch.ctl.send(JSON.stringify({ t: 'pong', n: m.n, at: m.at })); out({ k: 'ctl', m }); };
     ch.ctl.onopen = () => out({ k: 'open' });
     pc.onicecandidate = e => out({ k: 'cand', c: e.candidate ? e.candidate.toJSON() : { candidate: '', sdpMid: null, sdpMLineIndex: null } });
-    pc.ontrack = e => { video = document.createElement('video'); video.muted = true; video.srcObject = e.streams[0] || new MediaStream([e.track]); video.play().catch(() => {}); };
+    pc.ontrack = e => { if (e.track.kind === 'audio') { audio = document.createElement('audio'); audio.srcObject = new MediaStream([e.track]); audio.play().catch(() => {}); return; } video = document.createElement('video'); video.muted = true; video.srcObject = e.streams[0] || new MediaStream([e.track]); video.play().catch(() => {}); };
     pc.onconnectionstatechange = () => out({ k: 'state', s: pc.connectionState });
     pending = [];
   }
@@ -381,6 +381,15 @@ const VIEWER_SCRIPT = `window.V = (() => {
     async frames() { if (!pc) return 0; const s = await pc.getStats(); let n = 0; s.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') n = r.framesDecoded || 0; }); return n; },
     async heldRaw() { if (!pc) return null; const s = await pc.getStats(); let r = null; s.forEach(x => { if (x.type === 'inbound-rtp' && x.kind === 'video') r = x; }); return r ? { d: r.jitterBufferDelay || 0, n: r.jitterBufferEmittedCount || 0 } : null; },
     pongs(on) { pongs = on; },
+    // (1.36) The PC's sound as it arrives: packets, bytes, its energy and codec (nothing kept)
+    async sound() {
+      if (!pc) return null;
+      const s = await pc.getStats(); let r = null;
+      s.forEach(x => { if (x.type === 'inbound-rtp' && x.kind === 'audio') r = x; });
+      if (!r) return null;
+      const c = r.codecId && s.get(r.codecId);
+      return { packets: r.packetsReceived || 0, bytes: r.bytesReceived || 0, energy: Math.round((r.totalAudioEnergy || 0) * 1000) / 1000, codec: c ? c.mimeType : '' };
+    },
     // (1.12.6) The colour in the middle of the delay probe's square (size: its side in the screen's pixels, monW: the
     // screen's width), in the frame shown now: magenta, green, or what it is.
     color(size, monW) {
@@ -642,8 +651,8 @@ try {
   check(!!(await waitLog(/Remote control page: the first picture starts at 4000 kbps$/, from, 5000)), 'the first picture starts at 4 Mbps: nothing known about this viewer yet (1.17)');
   const hello = await waitCtl('hello', t0, 10000);
   check(!!hello && hello.role === 'host' && Array.isArray(hello.monitors) && hello.monitors.length > 0, `the viewer got the host's hello (${hello ? hello.monitors.length + ' screen(s)' : 'none'})`);
-  check(!!hello && JSON.stringify(hello.caps) === '["fit","fit-scale","settings","video","clipimg","cursor","probe","probe-big","clipok","clipkept"]' && hello.fitted === false,
-    `...saying what 1.8 adds (and 1.11.4's fit-scale, 1.12.4's clipimg, 1.12.6's cursor and probe, 1.19.1's clipok and clipkept, 1.22.1's probe-big) (${hello ? JSON.stringify(hello.caps) : '-'})`);
+  check(!!hello && JSON.stringify(hello.caps) === '["fit","fit-scale","settings","video","clipimg","cursor","probe","probe-big","clipok","clipkept","sound"]' && hello.fitted === false,
+    `...saying what 1.8 adds (and 1.11.4's fit-scale, 1.12.4's clipimg, 1.12.6's cursor and probe, 1.19.1's clipok and clipkept, 1.22.1's probe-big, 1.36's sound) (${hello ? JSON.stringify(hello.caps) : '-'})`);
   {
     // 1.6.1: where the cursor is, when it's on the shared screen (this machine's real cursor: wherever it happens to be).
     const hm = hello && (hello.monitors.find(m => m.id === hello.monitor) || hello.monitors[0]);
@@ -669,6 +678,7 @@ try {
     // 1.15: the start, step by step, once: in beam.log, and to the viewer (`started`, ms since the request got here).
     const line = await waitLog(/the first picture went out [\d.]+ s after the request \(/, from, 5000);
     check(!!line && /\(banner [\d.]+ · page [\d.]+ · .*picture [\d.]+/.test(line), `beam.log: the start, step by step (${line ? line.replace(/.*went out /, '') : 'none'})`);
+    check(!!line && /; \d+ windows open\)$/.test(line), '...with how many windows were open (1.36, RC4)');
     const st = await waitCtl('started', t0, 5000);
     const steps = st && st.at ? Object.keys(st.at) : [];
     // (warm: the page the session before this one parked, 2 minutes)
@@ -878,6 +888,29 @@ try {
     const vp9 = await waitCtl('stats', Date.now(), 10000, m => /vp9/i.test(m.codec || ''));
     await sleep(6000); // (the peer check's 5 s for an address that doesn't resolve)
     check(!!vp9 && count(/stopped controlling this PC|the peer stayed unresolved/, cs) === 0, `a codec picked on a live session (VP9): renegotiated, the session goes on (1.17.7: ${vp9 ? vp9.codec : 'no VP9 within 10 s'})`);
+  }
+  {
+    // (Windows 1.36, the 2026-11-21 audit's RC6) The PC's sound when the viewer asks for it: its own track (added by a
+    // renegotiation the first time), Opus; a test instance plays a tone, never the real sound. Off: none of it comes.
+    const ss = logLines().length;
+    await send('ctl', { t: 'sound', on: true });
+    check(!!(await waitLog(/Remote control: Test Phone turned the PC's sound on$/, ss, 3000)), 'the viewer turns the PC\'s sound on (1.36): beam.log says so');
+    check(!!(await waitLog(/Remote control: the PC's sound is read \(a test tone: a test instance never reads the real sound\)$/, ss, 3000)), '...a test instance reads a tone, never the real sound');
+    const heard = await waitFor(async () => { const a = await evalIn('V.sound()'); return a && a.packets > 100 && a.bytes > 5000 ? a : null; }, 12000, 250);
+    check(!!heard && /opus/i.test(heard.codec), `...and its track reaches the viewer, Opus (${JSON.stringify(heard || await evalIn('V.sound()'))})`);
+    check(!!(await waitLog(/Remote control page: the PC's sound goes to the viewer \(48000 Hz, running\)$/, ss, 2000)), '...from the page\'s AudioContext, running without a click');
+    check(count(/stopped controlling this PC|the peer stayed unresolved/, ss) === 0, '...and the session goes on');
+    await send('ctl', { t: 'sound', on: false });
+    check(!!(await waitLog(/Remote control: Test Phone turned the PC's sound off$/, ss, 3000)), 'turned off again');
+    await sleep(1500);
+    const a1 = await evalIn('V.sound()');
+    await sleep(1500);
+    const a2 = await evalIn('V.sound()');
+    check(!!a1 && !!a2 && a2.packets - a1.packets < 20, `...and none of it comes any more (${a1 && a2 ? a2.packets - a1.packets : '?'} packets in 1.5 s)`);
+    await send('ctl', { t: 'sound', on: true }); // (on again: the same transceiver, no renegotiation)
+    const again = await waitFor(async () => { const a = await evalIn('V.sound()'); return a && a2 && a.packets - a2.packets > 50 ? a : null; }, 8000, 250);
+    check(!!again, 'on again: it comes again on the same track');
+    await send('ctl', { t: 'sound', on: false });
   }
   t1 = Date.now();
   await send('ctl', { t: 'fit', on: true, w: 1920, h: 1200, dpr: 1.25, scale: true });

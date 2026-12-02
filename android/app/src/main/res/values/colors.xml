@@ -14,6 +14,8 @@
     <color name="mine_ink">#FFFFFF</color>
     <color name="mine_muted">#D6D2FF</color>
     <color name="online">#16A34A</color>
+    <!-- (1.22) A PC on while its Beam app isn't: the web's warn colour. -->
+    <color name="warn">#8F5A0A</color>
     <color name="danger">#D23A3A</color>
     <color name="drop_scrim">#335A4BF0</color>
     <!-- A message picked among several (1.12): over the row, so see-through. -->

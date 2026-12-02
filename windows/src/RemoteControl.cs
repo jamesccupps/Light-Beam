@@ -72,6 +72,8 @@ namespace Beam
         public readonly Stopwatch Clock = Stopwatch.StartNew();
         public readonly List<KeyValuePair<string, long>> Marks = new List<KeyValuePair<string, long>>();
         public bool StartTold, HostWarm;
+        public bool Sound;               // (1.36, the audit's RC6) the viewer turned "Sound from the PC" on
+        public RcSound SoundSource;      // what reads it while it's on (RcSound.cs)
         public long Avail;               // (1.17) the network's estimate lately (kbps, the page's stats): this viewer's next start
         public double LinkMbps;          // (1.22.1) the link to it as the speed tests measured it (the server's word; 0: unknown)
 
@@ -881,8 +883,11 @@ namespace Beam
             if (s.StartTold || s.Marks.Count == 0) return;
             s.StartTold = true;
             long last = s.Marks.Max(x => x.Value);
+            // (1.36, RC4) and how many windows were open: Edge's capture took ~0.2 s after the check in a quarter of the starts,
+            // ~0.6 s in the rest; its pick of the screen may look at every window first
             Log.Write("Remote control: " + (s.Kvm ? "the keyboard-and-mouse link was up " : "the first picture went out ") + Secs(last) + " s after the request (" +
-                string.Join(" · ", s.Marks.Select(x => x.Key + " " + Secs(x.Value))) + (s.HostWarm ? "; its page was warm" : "") + ")");
+                string.Join(" · ", s.Marks.Select(x => x.Key + " " + Secs(x.Value))) + (s.HostWarm ? "; its page was warm" : "") +
+                (s.Kvm ? "" : "; " + OpenWindows() + " windows open") + ")");
             if (s.Kvm) return; // (the laptop has nothing to show it in)
             var at = new Dictionary<string, object>();
             foreach (var x in s.Marks) at[x.Key] = x.Value;
@@ -894,6 +899,19 @@ namespace Beam
         }
 
         static string Secs(long ms) { return (ms / 1000.0).ToString("0.00", CultureInfo.InvariantCulture); }
+
+        // (1.36, RC4) Visible top-level windows with a title (what a window picker would list), counted only.
+        delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
+
+        static int OpenWindows()
+        {
+            int n = 0;
+            try { EnumWindows((h, l) => { if (IsWindowVisible(h) && GetWindowTextLength(h) > 0) n++; return true; }, IntPtr.Zero); } catch { }
+            return n;
+        }
 
         // (1.29, the 2026-11-21 audit's RC2) A still of the shared screen as soon as the peer check passed: the viewer shows
         // it until the first video frame (Edge's capture took ~0.6 s more: half of a start). Grabbed here (GDI, a few tens
@@ -1054,7 +1072,8 @@ namespace Beam
             // Beam 1.8: what this PC does besides 1.6's (fit-scale: 1.11.4). A kvm session (1.12): input on any of its
             // screens (`mv`, `btn` and `wheel` say which in `m`), "kvm-back", and nothing about a picture.
             // (1.12.4: pictures; 1.12.6: `cursor`, the viewer may draw this PC's pointer itself, and `probe`, the delay)
-            hello["caps"] = s.Kvm ? new object[] { "kvm", "clipimg" } : new object[] { "fit", "fit-scale", "settings", "video", "clipimg", "cursor", "probe", "probe-big", "clipok", "clipkept" };
+            // (1.36, the audit's RC6) `sound`: the PC's sound when the viewer asks for it (ctl `sound`)
+            hello["caps"] = s.Kvm ? new object[] { "kvm", "clipimg" } : new object[] { "fit", "fit-scale", "settings", "video", "clipimg", "cursor", "probe", "probe-big", "clipok", "clipkept", "sound" };
             if (!s.Kvm) hello["fitted"] = display.Fitted;
             // Where this PC's cursor is, when it's on the shared screen: a phone's trackpad pointer starts there (1.6.1).
             var cursor = CursorOn(layout, s.Screen);
@@ -1063,6 +1082,7 @@ namespace Beam
             v["t"] = "verified";
             v["hello"] = hello;
             host.Post(v);
+            if (s.Sound && !s.Kvm) host.Post(SoundMessage(true)); // (1.36) a new page after a switch of screens: the sound again
             bool first = s.State != RcState.Live;
             if (first && !s.Kvm) SendStill(s, layout); // (1.29, the audit's RC2) a still first, while the capture starts
             s.State = RcState.Live;
@@ -1126,7 +1146,7 @@ namespace Beam
         {
             if (m == null) return;
             string t = Json.Str(m, "t");
-            if (s.Kvm && (t == "quality" || t == "monitor" || t == "fit" || t == "settings" || t == "video")) return; // (no picture)
+            if (s.Kvm && (t == "quality" || t == "monitor" || t == "fit" || t == "settings" || t == "video" || t == "sound")) return; // (no picture)
             switch (t)
             {
                 case "pong":
@@ -1188,6 +1208,15 @@ namespace Beam
                 case "clip":
                     OnViewerClip(s, m);
                     break;
+                case "sound": // (1.36, the audit's RC6) "Sound from the PC" in the viewer's Picture panel
+                {
+                    bool on = Json.Bool(m, "on", false);
+                    if (on == s.Sound) break;
+                    s.Sound = on;
+                    Log.Write("Remote control: " + s.ViewerName + " turned the PC's sound " + (on ? "on" : "off"));
+                    if (on) StartSound(s); else StopSound(s);
+                    break;
+                }
                 case "lock":
                     Log.Write("Remote control: " + s.ViewerName + " locks this PC");
                     if (app.Cfg.CustomPath) Log.Write("Remote control: (a test instance doesn't really lock)");
@@ -1206,6 +1235,42 @@ namespace Beam
                     SetPointer(s, s.CursorCap && Json.Bool(m, "here", false), "the viewer's setting");
                     break;
             }
+        }
+
+        // (1.36, the audit's RC6) The PC's sound to the viewer while it asks for it: read here (RcSound: what the speakers
+        // play), handed to the capture page in 20 ms parts (a track on the connection there). Never for kvm; it stops with
+        // the session; nothing of it is kept or logged. The parts go to whichever page the session has (a switch of screens).
+        static Dictionary<string, object> SoundMessage(bool on)
+        {
+            var m = new Dictionary<string, object>();
+            m["t"] = "sound";
+            m["on"] = on;
+            return m;
+        }
+
+        void StartSound(RcSession s)
+        {
+            if (s.Kvm || s.SoundSource != null || s.State == RcState.Ended) return;
+            if (s.Host != null) s.Host.Post(SoundMessage(true));
+            s.SoundSource = new RcSound(app.Cfg.CustomPath, (rate, pcm) =>
+            {
+                var host = s.Host;
+                if (host == null || !s.Sound || s.State == RcState.Ended) return;
+                var part = new Dictionary<string, object>();
+                part["t"] = "pcm";
+                part["rate"] = (long)rate;
+                part["d"] = Convert.ToBase64String(pcm);
+                host.Post(part);
+            }, note => Log.Write("Remote control: " + note));
+            s.SoundSource.Start();
+        }
+
+        void StopSound(RcSession s)
+        {
+            var src = s.SoundSource;
+            s.SoundSource = null;
+            if (src != null) src.Stop();
+            if (s.Host != null) s.Host.Post(SoundMessage(false));
         }
 
         void SendCtl(RcSession s, Dictionary<string, object> msg)
@@ -1507,6 +1572,7 @@ namespace Beam
             if (current == s) current = null;
             var host = s.Host;
             if (host != null) host.InputAllowed = false;
+            if (s.SoundSource != null) { s.SoundSource.Stop(); s.SoundSource = null; } // (1.36: the sound stops with it)
             if (injector != null) injector.Stop("the session ended"); // (no input after this, even one on its way: the lock)
             if (adminInput != null && current == null) adminInput.End(); // (1.22: the helper runs only during a session)
             s.Host = null;

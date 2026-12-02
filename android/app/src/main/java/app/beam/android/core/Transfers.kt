@@ -1,8 +1,10 @@
 package app.beam.android.core
 
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 
 /** Thrown when a transfer was cancelled by the user. */
 class TransferCancelledException : Exception("Cancelled")
@@ -72,6 +74,77 @@ interface DownloadSink {
 
     /** Opens a stream positioned at [offset], discarding anything stored after it. */
     fun open(offset: Long): OutputStream
+
+    /** (1.22) What's stored, from the start, to check it against the server's SHA-256; null: it can't be read back. */
+    fun openRead(): InputStream? = null
+}
+
+/**
+ * (1.22, server 1.40 `sha256`) A file's SHA-256 as its bytes are read for sending, in order: bytes read again (a chunk
+ * sent once more) count once, and a part never read here (an upload resumed further on) is read once by [catchUp].
+ */
+internal class RunningDigest(private val source: UploadSource) {
+    private val md = MessageDigest.getInstance("SHA-256")
+    private var hex: String? = null
+
+    /** How much of the file, from its start, is in the hash. */
+    var upTo = 0L
+        private set
+
+    /** [n] bytes of [b] from [off] were read at [pos] in the file. */
+    fun feed(pos: Long, b: ByteArray, off: Int, n: Int) {
+        val end = minOf(pos + n, source.size) // (never past the file: the check that it didn't grow reads one more)
+        if (hex != null || end <= upTo || pos > upTo) return
+        val skip = (upTo - pos).toInt()
+        md.update(b, off + skip, (end - upTo).toInt())
+        upTo = end
+    }
+
+    /** Reads the part before [pos] that isn't in the hash yet (an upload resumed further on than this run read). */
+    fun catchUp(pos: Long) {
+        if (pos <= upTo) return
+        source.open(upTo).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (upTo < pos) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), pos - upTo).toInt())
+                if (n < 0) throw SourceChangedException()
+                md.update(buf, 0, n)
+                upTo += n
+            }
+        }
+    }
+
+    /** The whole file's SHA-256 in hex, once every byte is in; null before. */
+    fun hex(): String? {
+        hex?.let { return it }
+        if (upTo != source.size) return null
+        return md.digest().joinToString("") { "%02x".format(it) }.also { hex = it }
+    }
+}
+
+/** (1.22) A stream of the file being sent that feeds [digest] with what's read, where it was read. */
+private class HashingInput(private val inner: InputStream, private var pos: Long, private val digest: RunningDigest) : InputStream() {
+    override fun read(): Int {
+        val b = inner.read()
+        if (b >= 0) {
+            digest.feed(pos, byteArrayOf(b.toByte()), 0, 1)
+            pos++
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = inner.read(b, off, len)
+        if (n > 0) {
+            digest.feed(pos, b, off, n)
+            pos += n
+        }
+        return n
+    }
+
+    override fun skip(n: Long): Long = inner.skip(n).also { pos += it }
+    override fun available(): Int = inner.available()
+    override fun close() = inner.close()
 }
 
 /**
@@ -96,6 +169,11 @@ class Uploader(
      * nobody has checked how `tailscale serve` treats a request that runs for hours.
      */
     private val bigChunks: Boolean = false,
+    /**
+     * (1.22) The server lists `sha256` (1.40): the last PUT carries the file's SHA-256, and the server refuses other
+     * bytes (422 `checksum`): then it's sent again from the start, once.
+     */
+    private val checksums: Boolean = false,
 ) {
     interface Listener {
         fun onStarted(uploadId: String) {}
@@ -147,6 +225,8 @@ class Uploader(
         var input: InputStream? = null
         var inputPos = -1L
         var sourceFailures = 0 // (1.20.2) in a row: the file couldn't be opened or read
+        var digest = if (checksums) RunningDigest(source) else null // (1.22)
+        var damaged = 0 // (1.22) times the server found other bytes than these (422 checksum)
 
         fun retryAfter(e: Throwable) {
             if (kicked) {
@@ -194,7 +274,10 @@ class Uploader(
 
                     val start = offset
                     listener.onProgress(start, source.size)
-                    val len = minOf(chunk, source.size - start)
+                    var len = minOf(chunk, source.size - start)
+                    // (1.22) The last PUT carries the hash, known only once every byte is read: a long last chunk stops
+                    // [TAIL] short, and the tail is read into memory first (below).
+                    if (digest != null && start + len == source.size && len > TAIL) len -= TAIL
                     if (input == null || inputPos != start) {
                         try {
                             input?.close()
@@ -202,7 +285,9 @@ class Uploader(
                         }
                         input = null
                         input = try {
-                            SourceInput(source.open(start))
+                            digest?.catchUp(start)
+                            val opened = SourceInput(source.open(start))
+                            if (digest != null) HashingInput(opened, start, digest) else opened
                         } catch (e: SourceChangedException) {
                             throw e
                         } catch (e: IOException) {
@@ -210,10 +295,27 @@ class Uploader(
                         }
                         inputPos = start
                     }
-                    val body = ChunkBody(input, len, last = start + len == source.size) { listener.onProgress(start + it, source.size) }
+                    val last = start + len == source.size
+                    var sha256: String? = null
+                    val from: InputStream = if (digest != null && last) {
+                        // (1.22) The tail into memory (at most TAIL): every byte is in the hash before the PUT goes.
+                        val tail = ByteArray(len.toInt())
+                        var got = 0
+                        while (got < tail.size) {
+                            val n = input.read(tail, got, tail.size - got)
+                            if (n < 0) throw SourceChangedException()
+                            got += n
+                        }
+                        sha256 = digest.hex()
+                        if (input.read() >= 0) throw SourceChangedException() // more than it said: never sent cut short
+                        ByteArrayInputStream(tail)
+                    } else {
+                        input
+                    }
+                    val body = ChunkBody(from, len, last = last) { listener.onProgress(start + it, source.size) }
                     inputPos = -1 // unknown until the chunk went through
                     val t0 = System.nanoTime()
-                    val result = api.putChunk(id, start, body, holder)
+                    val result = api.putChunk(id, start, body, holder, sha256)
                     inputPos = start + len
                     chunk = nextChunk(len, (System.nanoTime() - t0) / 1_000_000, minChunk, maxChunk)
                     failures = 0
@@ -228,6 +330,18 @@ class Uploader(
                     checkStopped()
                     val serverOffset = e.offset
                     when {
+                        // (1.22, server 1.40) The server's bytes aren't this file's: it dropped them; once more from the start.
+                        e.status == 422 && e.reason == "checksum" && digest != null && ++damaged <= 1 -> {
+                            try {
+                                input?.close()
+                            } catch (_: IOException) {
+                            }
+                            input = null
+                            inputPos = -1
+                            digest = RunningDigest(source)
+                            id = null
+                            offset = -1
+                        }
                         e.status == 409 && serverOffset != null -> {
                             // Same offset means the server is still writing an interrupted chunk: wait a bit.
                             if (serverOffset == offset) retryAfter(e)
@@ -286,6 +400,9 @@ class Uploader(
         /** …and at least this much. */
         const val BIG_CHUNK_MIN = 64L * 1024 * 1024
 
+        /** (1.22) The last PUT's most (read into memory, so the file's hash is known before it goes). */
+        const val TAIL = 1024L * 1024
+
         /** The next chunk: [CHUNK_TARGET_MS] at the speed of the last one ([sent] bytes in [ms]), within [min]…[max]. */
         fun nextChunk(sent: Long, ms: Long, min: Long, max: Long): Long {
             if (max <= min || sent <= 0) return min
@@ -328,11 +445,21 @@ class Downloader(
     private val listener: Listener = object : Listener {},
     private val maxFailures: Int = 25,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    /**
+     * (1.22) The server lists `sha256` (1.40): what's saved is checked against its SHA-256 (`Repr-Digest`; a file that
+     * was still arriving: the item's `sha256`); not the same: emptied and downloaded once more, then it fails.
+     */
+    private val checksums: Boolean = false,
 ) {
     interface Listener {
         fun onProgress(received: Long, total: Long) {}
         fun onRetry(attempt: Int, error: Throwable, delayMs: Long) {}
     }
+
+    private val md: MessageDigest? = if (checksums) MessageDigest.getInstance("SHA-256") else null
+    private var hashed = 0L // bytes of the sink, from its start, in [md]; -1: unknown
+    private var expected: ByteArray? = null
+    private var damaged = 0
 
     @Volatile private var cancelled = false
     @Volatile private var paused = false
@@ -389,6 +516,7 @@ class Downloader(
                 var have = sink.length()
                 if (have > size) have = 0
                 if (size > 0 && have == size) {
+                    if (!verified()) continue // (1.22) damaged: emptied, once more
                     listener.onProgress(size, size)
                     return
                 }
@@ -398,6 +526,10 @@ class Downloader(
                         val range = res.header("Content-Range").orEmpty()
                         if (!range.startsWith("bytes $have-")) throw IOException("The server sent the wrong part of the file")
                         start = have
+                    }
+                    if (md != null) {
+                        reprDigest(res.header("Repr-Digest"))?.let { expected = it }
+                        digestTo(start)
                     }
                     val body = res.body ?: throw IOException("Empty download")
                     var got = start
@@ -409,6 +541,10 @@ class Downloader(
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 out.write(buf, 0, n)
+                                if (md != null && hashed >= 0) {
+                                    md.update(buf, 0, n)
+                                    hashed += n
+                                }
                                 got += n
                                 received += n
                                 listener.onProgress(got, size)
@@ -417,7 +553,10 @@ class Downloader(
                     }
                 }
                 val stored = sink.length()
-                if (stored == size) return
+                if (stored == size) {
+                    if (!verified()) continue // (1.22) damaged: emptied, once more
+                    return
+                }
                 throw IOException("Download incomplete ($stored of $size bytes)")
             } catch (e: BeamException) {
                 checkStopped()
@@ -437,8 +576,103 @@ class Downloader(
         }
     }
 
+    /**
+     * (1.22) Brings the hash to [pos]: what the sink holds before it, read back when this run didn't write it (a download
+     * resumed after a restart). A sink that can't be read back leaves it unknown (-1): that file isn't checked.
+     */
+    private fun digestTo(pos: Long) {
+        val m = md ?: return
+        if (hashed == pos) return
+        m.reset()
+        hashed = 0
+        if (pos == 0L) return
+        hashed = -1
+        val input = try {
+            sink.openRead()
+        } catch (_: IOException) {
+            null
+        } ?: return
+        var n = 0L
+        input.use {
+            val buf = ByteArray(64 * 1024)
+            while (n < pos) {
+                val r = it.read(buf, 0, minOf(buf.size.toLong(), pos - n).toInt())
+                if (r < 0) return
+                m.update(buf, 0, r)
+                n += r
+            }
+        }
+        hashed = pos
+    }
+
+    /**
+     * (1.22) The whole file is in the sink: true when it's the server's (or there's nothing to check it against: an item
+     * from before 1.40, a sink that can't be read back). False: it wasn't, and it's emptied for one more try.
+     */
+    private fun verified(): Boolean {
+        val m = md ?: return true
+        // A file that was still arriving has no Repr-Digest: its item has the hash (404: the server kept none of it).
+        val want = expected ?: itemSha()?.also { expected = it } ?: return true
+        digestTo(size)
+        if (hashed != size) return true
+        val ok = m.digest().contentEquals(want)
+        hashed = 0
+        if (ok) return true
+        if (++damaged > 1) throw IOException("It arrived damaged twice (its SHA-256 isn't the server's)")
+        sink.open(0).close()
+        return false
+    }
+
+    /**
+     * (1.22) The item's SHA-256 (null: an item from before 1.40). A live download can end a moment before the server has
+     * made the upload an item: while the upload is still there it waits (as Windows 1.33 does; the server removes the one
+     * and adds the other in one step, so with neither the server kept none of it: that 404 goes on, and the file goes).
+     */
+    private fun itemSha(): ByteArray? {
+        repeat(40) {
+            try {
+                return api.item(itemId).sha256?.let(::hexBytes)
+            } catch (e: BeamException) {
+                if (e.status != 404) throw e
+                val arriving = try {
+                    api.uploadStatus(itemId)
+                    true
+                } catch (u: BeamException) {
+                    if (u.status != 404) throw u
+                    false
+                }
+                if (!arriving) return api.item(itemId).sha256?.let(::hexBytes) // an item by now, or that 404 goes on
+                checkStopped()
+                try {
+                    sleep(500)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+        throw IOException("The server is still finishing this file")
+    }
+
     private fun checkStopped() {
         if (cancelled) throw TransferCancelledException()
         if (paused) throw TransferPausedException()
+    }
+
+    companion object {
+        /** (1.22) `Repr-Digest: sha-256=:<base64>:` (RFC 9530) → the 32 bytes, or null. */
+        fun reprDigest(header: String?): ByteArray? {
+            val b64 = Regex("""sha-256=:([A-Za-z0-9+/=]+):""").find(header ?: return null)?.groupValues?.get(1) ?: return null
+            return try {
+                java.util.Base64.getDecoder().decode(b64).takeIf { it.size == 32 }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
+        /** 64 hex digits → the 32 bytes, or null. */
+        fun hexBytes(hex: String): ByteArray? {
+            if (!Regex("^[0-9a-fA-F]{64}$").matches(hex)) return null
+            return ByteArray(32) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        }
     }
 }

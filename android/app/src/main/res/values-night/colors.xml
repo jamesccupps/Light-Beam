@@ -13,6 +13,7 @@
     <color name="mine_ink">#FFFFFF</color>
     <color name="mine_muted">#C9C3FF</color>
     <color name="online">#34D399</color>
+    <color name="warn">#F3B654</color>
     <color name="danger">#FF6B6B</color>
     <color name="drop_scrim">#448D80FF</color>
     <!-- A message picked among several (1.12): over the row, so see-through. -->

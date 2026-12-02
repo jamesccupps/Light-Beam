@@ -345,10 +345,11 @@ class TargetAdapter(
         b.subtitle.text = when {
             s.isAll -> ctx.getString(R.string.broadcast_subtitle)
             s.isNotes -> ctx.getString(R.string.notes_row_empty) // (1.20)
-            else -> Format.presence(s.online, s.lastSeen)
+            else -> s.pcOn ?: Format.presence(s.online, s.lastSeen)
         }
         b.avatar.setImageResource(if (s.isNotes) R.drawable.ic_note else platformIcon(s.platform, s.isAll))
-        b.onlineDot.isVisible = s.online
+        b.onlineDot.isVisible = s.online || s.pcOn != null
+        b.onlineDot.setBackgroundResource(if (s.online) R.drawable.online_dot else R.drawable.pc_on_dot) // (1.22)
         b.check.isVisible = multi
         b.check.isChecked = s.key in selected
         b.row.setOnClickListener { onTap(s) }
@@ -362,7 +363,7 @@ class TargetAdapter(
         private val DIFF = object : DiffUtil.ItemCallback<Conversations.Summary>() {
             override fun areItemsTheSame(a: Conversations.Summary, b: Conversations.Summary) = a.key == b.key
             override fun areContentsTheSame(a: Conversations.Summary, b: Conversations.Summary) =
-                a.name == b.name && a.online == b.online && a.lastSeen == b.lastSeen && a.platform == b.platform
+                a.name == b.name && a.online == b.online && a.lastSeen == b.lastSeen && a.platform == b.platform && a.pcOn == b.pcOn
         }
     }
 }

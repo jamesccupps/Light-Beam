@@ -494,6 +494,30 @@
                         android:focusable="false" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:id="@+id/rowAlertHealth"
+                    style="@style/SettingsRow"
+                    android:visibility="gone">
+
+                    <LinearLayout style="@style/SettingsTexts">
+
+                        <TextView
+                            style="@style/SettingsTitle"
+                            android:text="@string/settings_alert_health" />
+
+                        <TextView
+                            style="@style/SettingsSummary"
+                            android:text="@string/settings_alert_health_desc" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/alertHealth"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="false"
+                        android:focusable="false" />
+                </LinearLayout>
+
                 <TextView
                     style="@style/SettingsSummary"
                     android:layout_width="match_parent"

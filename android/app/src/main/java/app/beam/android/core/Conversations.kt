@@ -54,6 +54,8 @@ object Conversations {
         val note: String? = null,
         /** (1.21) The Weather row's temperature now (where a conversation's time is). */
         val side: String? = null,
+        /** (1.22) The PC is on while its Beam app isn't (Device.pcOnLine): an amber dot and this line, or null. */
+        val pcOn: String? = null,
     ) {
         val isAll get() = key == ALL
         val isNotes get() = key == NOTES
@@ -85,7 +87,7 @@ object Conversations {
         }
         val list = ArrayList<Summary>()
         for (d in devices) {
-            if (d.id != me) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0)
+            if (d.id != me) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0, pcOn = d.pcOnLine())
         }
         for ((k, item) in last) {
             if (k != ALL && k != NOTES && k != me && k !in byId) {

@@ -161,7 +161,8 @@ namespace Beam
             // (1.11) and WebRTC's sender field trial that puts playout delay 0 on every frame (the viewer shows it at once).
             // (1.15) and no lookup of the page's own name (1.3 s of every start).
             o.AdditionalBrowserArguments = "--auto-select-desktop-capture-source=\"" + source + "\" --disable-blink-features=GetDisplayMediaRequiresUserActivation" +
-                " --force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/ " + WebHost.NoLookup(HostName);
+                " --force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/ " + WebHost.NoLookup(HostName) +
+                " --autoplay-policy=no-user-gesture-required"; // (1.36) the PC's sound: its AudioContext runs without a click (it plays nothing here)
             o.Language = "en-US"; // the source names are English
             o.AllowSingleSignOnUsingOSPrimaryAccount = false;
             var env = await CoreWebView2Environment.CreateAsync(null, folder, o);
@@ -185,7 +186,7 @@ namespace Beam
 
         static void WritePage(string dir)
         {
-            foreach (var name in new[] { "rc-host.html", "rc-host.js" })
+            foreach (var name in new[] { "rc-host.html", "rc-host.js", "rc-sound.js" }) // (1.36: the PC's sound, an AudioWorklet)
             {
                 byte[] bytes = Embedded.Resource("Beam.rc." + name);
                 if (bytes == null) throw new FileNotFoundException(name + " isn't embedded in this build");

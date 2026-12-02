@@ -208,7 +208,7 @@ class PhoneNotificationsActivity : BaseActivity() {
         }
         val ready = app.prefs.paired && app.phone.serverReady
         for (d in others) {
-            val summary = listOfNotNull(platformName(d.platform), Format.presence(d.online, d.lastSeen)).joinToString(" · ")
+            val summary = listOfNotNull(platformName(d.platform), Format.presence(d)).joinToString(" · ")
             list.addView(row(d.name, summary, d.phoneNotifications) { if (ready) setShowsOn(d, !d.phoneNotifications) })
         }
     }

@@ -328,7 +328,8 @@ class TransferManager(private val app: BeamApp) {
             stopIfAsked(localId)
             val last = AtomicLong(0)
             val bigChunks = app.repo.state.value.info?.lists("big-chunks") == true
-            val uploader = Uploader(api, source, up.to, maxFailures = maxUploadFailures, size = pictureSize, bigChunks = bigChunks, listener = object : Uploader.Listener {
+            val checksums = app.repo.state.value.info?.lists("sha256") == true // (1.22, server 1.40)
+            val uploader = Uploader(api, source, up.to, maxFailures = maxUploadFailures, size = pictureSize, bigChunks = bigChunks, checksums = checksums, listener = object : Uploader.Listener {
                 override fun onStarted(uploadId: String) {
                     updateUpload(localId) { copy(serverId = uploadId) }
                     saveState() // from now on a restart resumes this session
@@ -623,7 +624,7 @@ class TransferManager(private val app: BeamApp) {
                 updateDownload(item.id) { copy(status = Status.RETRYING, error = "Connection lost, retrying…") }
                 notifyProgress(force = true)
             }
-        })
+        }, checksums = app.repo.state.value.info?.lists("sha256") == true) // (1.22, server 1.40)
         downloaders[item.id] = downloader
         if (task.cancelled) downloader.cancel()
         if (task.paused) downloader.pause()

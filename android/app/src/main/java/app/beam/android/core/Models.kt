@@ -29,20 +29,54 @@ data class Device(
     val trusted: Boolean? = null,
     /** (server 1.27 `appearance`) Its own look (`settings.appearance`), or null: the look for all devices. */
     val look: Look? = null,
+    /** (server 1.42.1) The PC the server runs on. */
+    val host: Boolean = false,
+    /** (server 1.42.1) While [host]'s Beam app is away: the PC is on all the same (`pcOn`), or null. */
+    val pcOn: PcOn? = null,
+    /** (server 1.17) Whether Tailscale sees its machine (`tailscale.online`; null: not said, or its sign-in ran out). */
+    val tailscaleOnline: Boolean? = null,
 ) {
+    /**
+     * (1.22; server 1.42.1, the user: "tailscale showed it online, beam didn't though") The PC is on while its Beam app
+     * isn't: the line in place of "Last seen" (an amber dot, Remote Desktop first, no Wake), or null. As the web's
+     * devices.js `offlineWhy` (its `on` cases): the server's own PC at once when nobody has signed in since it started,
+     * else after a minute (an app restarting); any Windows PC Tailscale still sees once Beam has missed it 4 minutes
+     * (Tailscale notices a machine that lost power or network only after a few).
+     */
+    fun pcOnLine(now: Long = System.currentTimeMillis()): String? {
+        if (online || platform !in WHY_PLATFORMS) return null
+        val p = pcOn
+        if (host && p != null) {
+            if (p.signedIn == false) return "On, nobody signed in"
+            if (now - lastSeen >= 60_000) return "On, Beam not running"
+        }
+        if (platform == "windows" && tailscaleOnline == true && now - lastSeen >= 4 * 60_000) return "PC on, Beam not running"
+        return null
+    }
+
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("platform", platform)
         .put("online", online).put("lastSeen", lastSeen)
         .apply {
             status?.let { put("status", it.toCacheJson()) }
             put("can", can.toJson())
-            tailscaleDns?.let { put("tailscale", JSONObject().put("dns", it)) }
+            if (tailscaleDns != null || tailscaleOnline != null) {
+                put("tailscale", JSONObject().apply { tailscaleDns?.let { put("dns", it) }; tailscaleOnline?.let { put("online", it) } })
+            }
             appVersion?.let { put("appVersion", it) }
             if (phoneNotifications) put("settings", JSONObject().put("phoneNotifications", true))
             backupAt?.let { put("backup", JSONObject().put("at", it)) }
             trusted?.let { put("trusted", it) }
+            if (host) put("host", true)
+            pcOn?.let { put("pcOn", JSONObject().apply { it.since?.let { s -> put("since", s) }; it.signedIn?.let { s -> put("signedIn", s) } }) }
         }
 
+    /** (server 1.42.1) `pcOn`: when Windows last started (ms) and whether anyone has signed in since (null: unknown). */
+    data class PcOn(val since: Long?, val signedIn: Boolean?)
+
     companion object {
+        /** Kinds of device whose offline line can say why (not browsers or the command line, often away). */
+        val WHY_PLATFORMS = setOf("windows", "android", "ios", "mac", "linux")
+
         fun parse(o: JSONObject) = Device(
             id = o.optString("id"),
             name = o.str("name")?.takeIf { it.isNotBlank() } ?: "Unknown device",
@@ -58,6 +92,9 @@ data class Device(
             backupAt = o.optJSONObject("backup")?.optLong("at")?.takeIf { it > 0 },
             trusted = o.optBool("trusted"),
             look = Look.parse(o.optJSONObject("settings")?.optJSONObject("appearance")),
+            host = o.optBoolean("host"),
+            pcOn = o.optJSONObject("pcOn")?.let { p -> PcOn(p.optLong("since").takeIf { it > 0 }, p.optBool("signedIn")) },
+            tailscaleOnline = o.optJSONObject("tailscale")?.let { t -> if (t.optBoolean("expired")) null else t.optBool("online") },
         )
 
         fun parseList(a: JSONArray?): List<Device> =
@@ -211,6 +248,8 @@ data class Item(
     val edited: Long = 0,
     /** (server 1.34) A note ticked off (notes only). */
     val done: Boolean = false,
+    /** (server 1.40 `sha256`) A file's SHA-256 in hex: only from `GET /api/items/{id}` and a finishing upload. */
+    val sha256: String? = null,
 ) {
     val isText get() = kind == "text"
     val isFile get() = kind == "file"
@@ -268,6 +307,7 @@ data class Item(
             reactions = reactionsOf(o.optJSONObject("reactions")),
             edited = o.optLong("edited"),
             done = o.optBoolean("done"),
+            sha256 = o.str("sha256")?.takeIf { Regex("^[0-9a-fA-F]{64}$").matches(it) }?.lowercase(),
         )
 
         /** `{ "👍": ["<device>", …] }` → each emoji with its devices (none left: not there). */

@@ -363,7 +363,7 @@ class ThreadActivity : BaseActivity(), MessageAdapter.Actions {
             key == Conversations.ALL -> getString(R.string.broadcast_subtitle)
             key == Conversations.NOTES -> getString(R.string.notes_subtitle)
             // "Online · 85% battery · 120 GB free" (what the device last reported, server 1.3).
-            device != null -> listOfNotNull(Format.presence(device.online, device.lastSeen), Format.deviceStatus(device.status)).joinToString(" · ")
+            device != null -> listOfNotNull(Format.presence(device), Format.deviceStatus(device.status)).joinToString(" · ")
             else -> getString(R.string.no_longer_registered)
         }
         bindDeviceMenu(device)

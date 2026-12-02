@@ -498,6 +498,14 @@ and (Windows 1.12.4) `clip` (id 3, ordered: clipboard pictures; a side before it
   `{ t: "probe", n, big: true }` for n = 11…16: each swaps the block's page of text in the same paint as the square's
   colour (the answers as above). The viewer's details add "A big change (a window of new text, about N KB): N ms",
   the KB being the picture's bytes it received from the probe until a moment after its frame showed.
+- **The PC's sound (Windows 1.36, the 2026-11-21 audit's RC6; caps `"sound"` in the PC's hello; web viewer 1.43):**
+  `{ t: "sound", on }` from the viewer (Picture → "Sound from <PC>", off by default, kept per PC). The PC reads what its
+  speakers play itself (WASAPI loopback, RcSound.cs: Edge's capture of an auto-selected screen has no audio track) and
+  hands its capture page 20 ms parts of 16-bit stereo; an AudioWorklet (rc-sound.js) plays them into a track on a
+  sendonly transceiver of its own (added once by a renegotiation, then only replaceTrack: null when off). Opus in
+  stereo at up to 128 kbps: the viewer's answer asks for it (`stereo=1;sprop-stereo=1;maxaveragebitrate=128000`;
+  Chromium decodes two channels only when its own answer says so). The viewer plays it in an `<audio>` of its own (the
+  video stays muted); a blocked play() waits for a tap on the picture. Never for kvm; a test instance plays a tone.
 - **The start, step by step (Windows 1.15, web viewer too):** the PC tells, once a session (when its first frame has
   gone out), `{ t: "started", at: { banner, page, offer, answer, connected, checked, capture, picture }, warm }`: ms
   since the request reached it (the banner up; its capture page ready; its offer out; the viewer's answer in;

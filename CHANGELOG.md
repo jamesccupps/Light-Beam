@@ -12,6 +12,20 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.43.0 (2026-12-01): the PC's sound in remote control; the Android app catches up
+
+**Versions:** server 1.43.0 (the web viewer); the Windows app 1.36.0; the Android app 1.22.0; Beam for Linux 1.9.0
+unchanged.
+
+- **The PC's sound in remote control (Windows 1.36, web viewer).** Picture → "Sound from <PC>" (off by default): the
+  PC reads what its speakers play and sends it on the same connection, Opus in stereo at up to 128 kbps.
+- **Android 1.22.** A PC that's on while its Beam app isn't shows an amber dot and "On, nobody signed in" / "On, Beam
+  not running" (Remote Desktop first, no Wake), as the web app does since 1.42.1; Settings → Alerts has the switch for
+  "HW Blackbox finds a problem on a PC"; uploads carry their SHA-256 and downloads are checked against the server's
+  (since server 1.40), each sent or fetched again once when the bytes don't match.
+- **Windows 1.36: the start line in beam.log** says how many windows were open, to find why the capture sometimes takes
+  0.4 s longer.
+
 ## 1.42.2 (2026-12-01): a program's new version; an address check in linear time
 
 **Versions:** server 1.42.2; the Windows app 1.35.2; the Android app 1.21.2 and Beam for Linux 1.9.0 unchanged.

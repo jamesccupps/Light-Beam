@@ -369,7 +369,7 @@ class SettingsActivity : BaseActivity() {
         }
         for (d in others) {
             val notes = listOfNotNull(
-                Format.presence(d.online, d.lastSeen),
+                Format.presence(d),
                 if (d.phoneNotifications) getString(R.string.pc_notifications_shows) else null,
                 app.remote.controlling(d.id).takeIf { it.isNotEmpty() }?.let { s ->
                     getString(R.string.remote_controlled_by, s.joinToString(", ") { DeviceActions.viewerName(this, it.viewer) })
@@ -509,6 +509,7 @@ class SettingsActivity : BaseActivity() {
         Triple(b.rowAlertSetup, b.alertSetup, "setup"),
         Triple(b.rowAlertHardware, b.alertHardware, "hardware"),
         Triple(b.rowAlertDown, b.alertDown, "down"),
+        Triple(b.rowAlertHealth, b.alertHealth, "health"), // (1.22; the server's since 1.39)
     )
 
     /** Changes the server's alert settings (shared by every device) and shows the result. */

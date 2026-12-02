@@ -42,13 +42,19 @@ object DeviceActions {
                 ActionSheet.Entry(R.drawable.ic_ring, activity.getString(R.string.device_ring)) { ring(activity, d, stop = false, anchor) }
             }
         }
-        if (canWake(d)) list += ActionSheet.Entry(R.drawable.ic_power, activity.getString(R.string.device_wake)) { wake(activity, d, anchor) }
+        // (1.22; server 1.42.1) On while its Beam app isn't: Remote Desktop (to sign in there) first, and no Wake.
+        val pcOn = d.pcOnLine() != null
+        val rdp = remoteDesktopIntent(activity, d)
+        if (pcOn && rdp != null) {
+            list += ActionSheet.Entry(R.drawable.ic_desktop, activity.getString(R.string.device_remote_desktop_sign_in)) { activity.startActivity(rdp) }
+        }
+        if (canWake(d) && !pcOn) list += ActionSheet.Entry(R.drawable.ic_power, activity.getString(R.string.device_wake)) { wake(activity, d, anchor) }
         if (app.remote.canControl(d)) {
             list += ActionSheet.Entry(R.drawable.ic_remote_control, activity.getString(R.string.device_control)) {
                 activity.startActivity(RemoteActivity.intent(activity, d.id))
             }
         }
-        remoteDesktopIntent(activity, d)?.let { intent ->
+        if (!pcOn) rdp?.let { intent ->
             list += ActionSheet.Entry(R.drawable.ic_desktop, activity.getString(R.string.device_remote_desktop)) { activity.startActivity(intent) }
         }
         if (canBrowseFiles(app, d)) {

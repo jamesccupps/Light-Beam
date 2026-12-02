@@ -384,7 +384,8 @@ class ConversationAdapter(
         holder.key = s.key
         b.title.text = if (s.isAll) ctx.getString(R.string.all_devices) else if (s.isNotes) ctx.getString(R.string.notes) else s.name
         b.avatar.setImageResource(if (s.isNotes) R.drawable.ic_note else if (s.isAlerts) R.drawable.ic_ring else if (s.isWeather) R.drawable.ic_weather else platformIcon(s.platform, s.isAll))
-        b.onlineDot.isVisible = s.online
+        b.onlineDot.isVisible = s.online || s.pcOn != null
+        b.onlineDot.setBackgroundResource(if (s.online) R.drawable.online_dot else R.drawable.pc_on_dot) // (1.22) amber: on, Beam not
         b.muted.isVisible = s.key in muted
         b.time.text = s.last?.let { Format.relative(it.ts) } ?: (if (s.isAlerts && s.lastSeen > 0) Format.relative(s.lastSeen) else if (s.isWeather) s.side.orEmpty() else "")
         val last = s.last
@@ -393,7 +394,7 @@ class ConversationAdapter(
             s.isWeather -> s.note?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.weather_row_empty)
             last == null && s.isAll -> ctx.getString(R.string.broadcast_subtitle)
             last == null && s.isNotes -> ctx.getString(R.string.notes_row_empty)
-            last == null -> Format.presence(s.online, s.lastSeen)
+            last == null -> s.pcOn ?: Format.presence(s.online, s.lastSeen)
             else -> {
                 val body = if (last.isText) last.text.orEmpty().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
                 else ctx.getString(R.string.file_prefix, last.displayName)
@@ -413,7 +414,7 @@ class ConversationAdapter(
         }
         b.row.contentDescription = listOfNotNull(
             b.title.text,
-            if (s.online) ctx.getString(R.string.online) else null,
+            if (s.online) ctx.getString(R.string.online) else s.pcOn,
             if (s.key in muted) ctx.getString(R.string.muted) else null,
             if (unread) ctx.resources.getQuantityString(R.plurals.unread_count, s.unread, s.unread) else null,
             b.preview.text,

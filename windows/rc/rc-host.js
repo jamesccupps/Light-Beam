@@ -328,6 +328,22 @@
     return out;
   }
 
+  // (1.36) Opus in stereo at up to 128 kbps: the answer's fmtp asks for it (Chromium's sender reads it there), so music
+  // and a film's sound keep both sides.
+  function withStereo(sdp) {
+    const pt = (/^a=rtpmap:(\d+) opus\/48000\/2/mi.exec(sdp) || [])[1];
+    if (!pt) return sdp;
+    const add = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=128000'];
+    const fmtp = new RegExp('^(a=fmtp:' + pt + ' )([^\\r\\n]*)', 'm');
+    if (fmtp.test(sdp)) {
+      return sdp.replace(fmtp, (all, head, rest) => {
+        const have = rest.split(';').map(x => x.trim()).filter(x => x && !/^(stereo|sprop-stereo|maxaveragebitrate)=/.test(x));
+        return head + have.concat(add).join(';');
+      });
+    }
+    return sdp.replace(new RegExp('^(a=rtpmap:' + pt + ' [^\\r\\n]*)(\\r?\\n)', 'm'), (all, line, eol) => line + eol + 'a=fmtp:' + pt + ' ' + add.join(';') + eol);
+  }
+
   // (1.17.7) The answer's own a=candidate lines come out (they go through the rewrite instead), and a=end-of-candidates
   // too, as the viewer does with this page's offers (remote.js rcStripCandidates). The answer to a later offer (a
   // renegotiation: the floor, a codec the viewer picks) carries the viewer's candidates gathered by then, its mDNS name
@@ -401,7 +417,9 @@
     if (m.kind === 'answer') {
       if (pc.signalingState !== 'have-local-offer' || typeof m.sdp !== 'string') return;
       // (1.17.7) Its own candidates only through the rewrite (stripCandidates).
-      const { sdp: answer, candidates: inAnswer } = stripCandidates(m.sdp);
+      const stripped = stripCandidates(m.sdp);
+      const inAnswer = stripped.candidates;
+      const answer = soundTr ? withStereo(stripped.sdp) : stripped.sdp; // (1.36)
       // (1.17) The start bitrate on the first answer only: a later one (a codec switch, an ICE restart) keeps the
       // network's estimate. (1.17.7) The floor on every answer while it's on.
       const params = [];
@@ -558,6 +576,7 @@
     await applyParams(); // the video starts
     if (ch && ch.ctl.readyState === 'open') sendHello();
     if (track && videoOn) watchFirstFrame(); // (else once the capture joins, or the viewer shows)
+    if (soundWant && !sound) setSound({ on: true }).catch(() => {}); // (1.36: asked for before the check)
   }
 
   // (1.15) The first frame out after Beam's check: the start's last step, for Beam's log and the viewer's details. Once
@@ -808,6 +827,76 @@
 
   // ------------------------------------------------------------------ the end
 
+  // ------------------------------------------------------------------ the PC's sound (1.36, the audit's RC6)
+
+  // The app reads what the speakers play (RcSound.cs) once the viewer turned "Sound from the PC" on, and hands it here in
+  // 20 ms parts; the worklet plays them into a track (nothing plays on this PC: it isn't connected to the speakers),
+  // which goes on its own transceiver: added once, by a renegotiation, then only its track changes (null when off).
+  let sound = null; // { ctx, node, track, rate }
+  let soundTr = null;
+  let soundWant = false;
+
+  async function setSound(m) {
+    soundWant = m.on === true;
+    if (kvm || ended || !pc || !verified) return;
+    if (!soundWant) { await stopSound(); return; }
+    if (sound) return;
+    const rate = Number(m.rate) > 0 ? Number(m.rate) : 48000;
+    let ctx = null;
+    try {
+      ctx = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
+      await ctx.audioWorklet.addModule('rc-sound.js');
+      if (!soundWant || ended) { ctx.close().catch(() => {}); return; }
+      const node = new AudioWorkletNode(ctx, 'beam-pcm', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      const dest = ctx.createMediaStreamDestination();
+      dest.channelCount = 2;
+      node.connect(dest);
+      if (ctx.state !== 'running') await ctx.resume().catch(() => {});
+      const track = dest.stream.getAudioTracks()[0];
+      sound = { ctx, node, track, rate };
+      if (!soundTr) {
+        soundTr = pc.addTransceiver(track, { direction: 'sendonly', streams: [outStream] });
+        await renegotiate('the PC\'s sound on: its own track');
+      } else {
+        await soundTr.sender.replaceTrack(track);
+      }
+      try {
+        const p = soundTr.sender.getParameters();
+        if (p.encodings && p.encodings[0]) { p.encodings[0].maxBitrate = 128000; await soundTr.sender.setParameters(p); }
+      } catch (e) { }
+      log('the PC\'s sound goes to the viewer (' + rate + ' Hz, ' + ctx.state + ')');
+    } catch (e) {
+      log('the PC\'s sound: ' + (e && e.name));
+      if (ctx) ctx.close().catch(() => {});
+      sound = null;
+      post({ t: 'sound-failed', why: (e && e.name) || 'error' });
+    }
+  }
+
+  async function stopSound() {
+    const s = sound;
+    sound = null;
+    if (soundTr) { try { await soundTr.sender.replaceTrack(null); } catch (e) { } }
+    if (s) {
+      try { s.track.stop(); } catch (e) { }
+      s.ctx.close().catch(() => {});
+    }
+  }
+
+  function onPcm(m) {
+    if (!sound || ended || typeof m.d !== 'string') return;
+    if (Number(m.rate) > 0 && Number(m.rate) !== sound.rate) { // (the PC's output changed to another rate)
+      const rate = Number(m.rate);
+      stopSound().then(() => setSound({ on: true, rate }));
+      return;
+    }
+    const bin = atob(m.d);
+    const buf = new ArrayBuffer(bin.length & ~1);
+    const b = new Uint8Array(buf);
+    for (let i = 0; i < b.length; i++) b[i] = bin.charCodeAt(i);
+    sound.node.port.postMessage(buf, [buf]);
+  }
+
   function end(reason) {
     if (ended) return;
     sendCtl({ t: 'bye', reason: reason || 'stopped' });
@@ -818,6 +907,7 @@
     clearTimeout(firstFrameTimer);
     clearInterval(statsTimer);
     if (stream) stream.getTracks().forEach(t => t.stop()); // the capture stops now
+    stopSound(); // (1.36)
     setTimeout(() => { try { if (pc) pc.close(); } catch (e) { } pc = null; }, 200); // time for the bye to go out
   }
 
@@ -849,6 +939,8 @@
         break;
       case 'recapture': recapture(); break;
       case 'still': sendStill(m); break; // (1.29, the audit's RC2)
+      case 'sound': setSound(m).catch(err => log('sound: ' + (err && err.name))); break; // (1.36, RC6)
+      case 'pcm': onPcm(m); break;
       case 'end': end(m.reason); break;
     }
   });

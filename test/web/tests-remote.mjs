@@ -606,6 +606,32 @@ export default function register(test) {
     eq(page.errors, [], 'no page errors');
   }, { requires: FEATURE, timeout: 90000 });
 
+  test('remote control 1.43: Picture → “Sound from …” (a PC that says `sound`): off by default, kept per PC, asked of the PC; answers ask for stereo Opus; the track plays in an <audio> of its own', async ctx => {
+    const pc = await fakePc(ctx, { caps: ['settings', 'video', 'sound'] });
+    const page = await viewer(ctx, pc.id);
+    await live(page, pc);
+    await sleep(500);
+    eq(await pc.js(`fakePc.rec.ctl.some(m => m.t === 'sound')`), false, 'off by default: nothing asked of the PC');
+    await page.evaluate('rcShowSettings(); true');
+    await page.waitFor(`document.querySelector('#genDlg')?.textContent.includes('Sound from ')`, 3000, 'the switch is in Picture');
+    await page.evaluate(`$('#genDlg').close('ok'); rcSetPic('sound', true); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'sound' && m.on === true)`, 5000, 'on: asked of the PC');
+    eq(await page.evaluate('rc.pic.sound'), true, 'kept with the PC’s picture settings');
+    // Every answer asks for stereo Opus at up to 128 kbps (Chromium decodes two channels only when its own answer says so).
+    const sdp = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n';
+    const out = await page.evaluate(`rcStereo(${JSON.stringify(sdp)})`);
+    assert(out.includes('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n'), `stereo asked for (${JSON.stringify(out)})`);
+    const video = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 AV1/90000\r\n';
+    eq(await page.evaluate(`rcStereo(${JSON.stringify(video)})`), video, 'no Opus: unchanged');
+    // The PC's track plays in an element of its own, unmuted while the switch is on, muted when it's off.
+    await page.evaluate(`(() => { const c = new AudioContext(); const o = c.createOscillator(), d = c.createMediaStreamDestination(); o.connect(d); o.start(); rcSoundTrack({ track: d.stream.getAudioTracks()[0], receiver: {} }); return true; })()`);
+    await page.waitFor(`rcUi.audio.srcObject?.getAudioTracks().length === 1 && !rcUi.audio.muted && rcUi.video.muted`, 3000, 'it plays (the video stays muted)');
+    await page.evaluate(`rcSetPic('sound', false); true`);
+    await pc.page.waitFor(`fakePc.rec.ctl.some(m => m.t === 'sound' && m.on === false)`, 5000, 'off: asked of the PC');
+    eq(await page.evaluate('rcUi.audio.muted'), true, 'muted again');
+    eq(page.errors, [], 'no page errors');
+  }, { requires: FEATURE, timeout: 90000 });
+
   test('remote control 1.8: the picture’s settings (applied at once, kept per PC), fitting the PC to this screen (input waits, then maps to its new size; off puts it back), no frames while hidden, frames shown as they come', async ctx => {
     const pc = await fakePc(ctx, { caps: ['fit', 'fit-scale', 'settings', 'video'] });
     const page = await viewer(ctx, pc.id);

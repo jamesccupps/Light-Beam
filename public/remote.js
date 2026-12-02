@@ -244,7 +244,12 @@ function rcBuild() {
   const keys = el('div', { class: 'rc-keys', hidden: true });
   const root = el('div', { id: 'remote', class: 'rc' }, bar, el('div', { class: 'rc-body' }, stage, fx, cursor, details, notice, overlay, help), keys, sink);
   document.body.prepend(root);
-  Object.assign(rcUi, { root, bar, name, chip, tools, stage, video, canvas, still, cursor, fx, notice, overlay, help, card, sink, keys, details });
+  // (1.43, Windows 1.36: the audit's RC6) The PC's sound, on its own (the video element stays muted).
+  const audio = el('audio', { autoplay: true, hidden: true, 'aria-hidden': 'true' });
+  audio.muted = true;
+  root.append(audio);
+  stage.addEventListener('pointerdown', () => { if (rc.soundBlocked) rcPlaySound(); }); // (a browser that wanted a click)
+  Object.assign(rcUi, { root, bar, name, chip, tools, stage, video, canvas, still, cursor, fx, notice, overlay, help, card, sink, keys, details, audio });
   rcBindInput();
   rcBuildKeyStrip();
   rcRender();
@@ -501,6 +506,8 @@ function rcClosePeer() {
   rcStillDone(); // (1.37)
   rc.statsPrev = null;
   if (rcUi.video) rcUi.video.srcObject = null;
+  if (rcUi.audio) rcUi.audio.srcObject = null; // (1.43)
+  rc.soundSent = null;
 }
 
 function rcPostEnd(id, reason = 'stopped', { keepalive = false, detail = '' } = {}) {
@@ -689,6 +696,7 @@ function rcCreatePeer() {
   const mine = () => rc.pc === pc;
   pc.ontrack = e => {
     if (!mine()) return;
+    if (e.track.kind === 'audio') { rcSoundTrack(e); return; } // (1.43: the PC's sound, when asked for)
     // (1.8) Frames are shown as they come, with no buffer held back for smoothness: what the Windows app's viewer does
     // with its playout-delay setting, for browsers and the phone too.
     try { e.receiver.jitterBufferTarget = 0; } catch {}
@@ -746,8 +754,11 @@ async function rcOnOffer(sdp) {
     // (its own, and those that came first; candidates of an older offer are dropped)
     const mine = c => typeof c.usernameFragment !== 'string' || !rc.ufrag || c.usernameFragment === rc.ufrag;
     for (const c of [...candidates, ...rc.pending.splice(0).filter(mine)]) rcAddRemote(c);
-    const answer = await pc.createAnswer();
+    const made = await pc.createAnswer();
     if (!current()) return;
+    // (1.43) The PC's sound decoded in stereo: Chromium decodes Opus as two channels only when this side's own answer
+    // asks for it (tried 2026-12-01: without it a left-only tone came out on both sides). Nothing else changes.
+    const answer = { type: 'answer', sdp: rcStereo(made.sdp) };
     await pc.setLocalDescription(answer);
     if (!current()) return;
     await rcSignal('answer', { sdp: answer.sdp });
@@ -1328,6 +1339,48 @@ function rcMeasuredText() {
 const RC_CURSORS = new Set(['default', 'text', 'wait', 'crosshair', 'nwse-resize', 'nesw-resize', 'ew-resize', 'ns-resize', 'move', 'not-allowed', 'pointer', 'progress', 'help']);
 const rcPointerHere = () => rc.pic.pointer !== false && !rcPhone() && rc.caps.includes('cursor');
 
+// (1.43, Windows 1.36: the audit's RC6) The PC's sound: asked for while Picture → "Sound from …" is on (off by default);
+// the PC reads what its speakers play and sends it as an audio track on the connection, which plays here.
+function rcSendSound() {
+  if (!rc.verified || !rc.hostHello || !rc.caps.includes('sound')) return;
+  const on = rc.pic.sound === true;
+  if (rc.soundSent == null && !on) rc.soundSent = false; // (off from the start: nothing to say; the PC starts with it off)
+  else if (rc.soundSent !== on && rcSend('ctl', { t: 'sound', on })) rc.soundSent = on;
+  rcPlaySound();
+}
+
+function rcSoundTrack(e) {
+  try { e.receiver.jitterBufferTarget = 0; } catch {}
+  rcUi.audio.srcObject = new MediaStream([e.track]);
+  rcPlaySound();
+}
+
+function rcPlaySound() {
+  const a = rcUi.audio;
+  if (!a) return;
+  const on = rc.pic.sound === true && rc.caps.includes('sound');
+  a.muted = !on;
+  if (!on) { a.pause(); rc.soundBlocked = false; return; }
+  if (!a.srcObject) return;
+  a.play().then(() => { rc.soundBlocked = false; }, () => {
+    if (rc.soundBlocked) return;
+    rc.soundBlocked = true; // (the browser wants a click on this page first: the next tap on the picture)
+    if (typeof toast === 'function') toast('Tap the picture to hear the sound.', { ms: 5000 });
+  });
+}
+
+// (1.43) An answer whose Opus asks for stereo at up to 128 kbps (the PC's sound: music and films keep both sides).
+function rcStereo(sdp) {
+  const pt = (/^a=rtpmap:(\d+) opus\/48000\/2/mi.exec(sdp) || [])[1];
+  if (!pt) return sdp;
+  const add = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=128000'];
+  const fmtp = new RegExp(`^(a=fmtp:${pt} )([^\r\n]*)`, 'm');
+  if (fmtp.test(sdp)) {
+    return sdp.replace(fmtp, (all, head, rest) => head + rest.split(';').map(x => x.trim()).filter(x => x && !/^(stereo|sprop-stereo|maxaveragebitrate)=/.test(x)).concat(add).join(';'));
+  }
+  return sdp.replace(new RegExp(`^(a=rtpmap:${pt} [^\r\n]*)(\r?\n)`, 'm'), (all, line, eol) => `${line}${eol}a=fmtp:${pt} ${add.join(';')}${eol}`);
+}
+
 function rcSendPointer() {
   if (!rc.verified || !rc.hostHello || !rc.caps.includes('cursor') || rcPhone()) return rcApplyCursor();
   rcSend('ctl', { t: 'pointer', here: rcPointerHere() });
@@ -1456,6 +1509,8 @@ function rcOnCtl(data) {
       rc.cursorCss = null; // (a new connection: the PC says again which pointer shows)
       rc.cursorHidden = false;
       rcSendPointer();
+      rc.soundSent = null;
+      rcSendSound(); // (1.43)
       rcVideo(!document.hidden);
       break;
     case 'stats':
@@ -2931,6 +2986,7 @@ function rcSetPic(key, value) {
   if (key === 'fitPc' || key === 'fitScale') rcSendFit();
   else if (key === 'pointer') rcSendPointer();
   else if (key === 'fast') rcFastStart(rc.track); // (1.17: this page's own)
+  else if (key === 'sound') rcSendSound(); // (1.43)
   else if (key !== 'details') rcSendPic();
   rcRenderBar();
   rcRenderDetails();
@@ -3028,6 +3084,8 @@ function rcShowSettings() {
       { hint: `Your pointer moves at once, in ${n}’s shape (arrow, text, hand…), and ${n} hides its own while you control it. Turn this off while someone is watching ${n}’s own screen.` }),
     typeof MediaStreamTrackProcessor === 'function' && !rcPhone() && toggle('Show each frame as it arrives', rc.pic.fast !== false, v => rcSetPic('fast', v),
       { hint: 'Beam draws the picture itself, without the browser’s own wait to show a video frame: less delay. Turn it off if the picture tears or stutters here.' }),
+    rc.caps.includes('sound') && toggle(`Sound from ${n}`, rc.pic.sound === true, v => rcSetPic('sound', v),
+      { hint: `What ${n}’s speakers play, here as well (it keeps playing there). Up to 128 kbps more while it plays; nothing while it’s quiet.` }),
     toggle('Show details', rc.pic.details, v => rcSetPic('details', v), { hint: 'Picture size, frames, data rate, codec, delay and losses, over the picture.' }),
     rc.caps.includes('probe') && field('Delay', el('div', {},
       el('button', { class: 'btn', type: 'button', disabled: Boolean(rc.measuring), onclick: () => { $('#genDlg').close('ok'); rcMeasure(); } }, 'Measure the delay'),

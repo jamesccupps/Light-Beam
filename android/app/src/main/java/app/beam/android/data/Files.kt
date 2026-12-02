@@ -218,6 +218,9 @@ class MediaStoreSink(private val ctx: Context, private val item: Item) : Downloa
         return out
     }
 
+    /** (1.22) What's stored so far, to check it against the server's SHA-256. */
+    override fun openRead(): java.io.InputStream? = uri?.let { resolver.openInputStream(it) }
+
     /** Makes the finished file visible under its final name; returns its Uri and name. */
     fun publish(): Pair<Uri, String> {
         val u = ensure()

@@ -510,8 +510,10 @@ class BeamApi(
 
     fun uploadStatus(id: String): UploadInfo = UploadInfo.parse(json(request(url("/api/uploads/$id")).get().build()))
 
-    fun putChunk(id: String, offset: Long, body: RequestBody, holder: CallHolder): ChunkResult {
-        val req = request(url("/api/uploads/$id", "offset" to offset.toString())).put(body).build()
+    /** [sha256] (1.22, server 1.40): the whole file's, on the PUT that finishes it (another one's bytes → 422 `checksum`). */
+    fun putChunk(id: String, offset: Long, body: RequestBody, holder: CallHolder, sha256: String? = null): ChunkResult {
+        val u = if (sha256 != null) url("/api/uploads/$id", "offset" to offset.toString(), "sha256" to sha256) else url("/api/uploads/$id", "offset" to offset.toString())
+        val req = request(u).put(body).build()
         val o = json(req, holder)
         val item = o.optJSONObject("item")?.let(Item::parse)
         return ChunkResult(o.optLong("offset", if (item != null) item.size else offset), o.optBoolean("done"), item)

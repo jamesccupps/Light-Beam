@@ -356,6 +356,7 @@
     <string name="device_stop_ringing">Stop ringing</string>
     <string name="device_wake">Wake</string>
     <string name="device_remote_desktop">Remote Desktop</string>
+    <string name="device_remote_desktop_sign_in">Remote Desktop (to sign in there)</string>
     <string name="remote_desktop_needs_app">Remote Desktop needs Microsoft\'s Windows App on this phone (free in the Play Store).</string>
     <string name="device_control">Control</string>
     <string name="remote_needs_server">Controlling a PC needs Beam server 1.6.</string>
@@ -418,6 +419,8 @@
     <string name="settings_alert_hardware_desc">Its processor at 80 °C or more, or a power supply too weak for it</string>
     <string name="settings_alert_down">The Beam server was down</string>
     <string name="settings_alert_down_desc">Once it\'s back: for how long, and why when it can tell</string>
+    <string name="settings_alert_health">HW Blackbox finds a problem on a PC</string>
+    <string name="settings_alert_health_desc">A new “Problem” in its findings, where a PC runs HW Blackbox (Device info shows them all)</string>
     <string name="settings_alerts_note">Alerts come to every device, on the Alerts notification channel. Offline alerts are set per device, in its menu below.</string>
     <string name="download">Download</string>
     <string name="download_now">Download now</string>
