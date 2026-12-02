@@ -584,7 +584,9 @@ async function filesChecks() {
   // 4. A .zip whose entry would land outside its folder: refused, nothing written outside.
   const evil = zipStored([{ name: '../outside.txt', data: Buffer.from('no') }]);
   const d4 = (await sendBatch(4, 'drop', [{ name: 'Evil.zip', bytes: evil, dir: true }], at)).done;
-  const outside = [path.join(drop, 'outside.txt'), dir('cfg/Remote files/outside.txt')].concat(fs.readdirSync(dir('cfg/Remote files')).map(x => path.join(dir('cfg/Remote files'), x, 'outside.txt')));
+  let batches = [];
+  try { batches = fs.readdirSync(dir('cfg/Remote files')); } catch { /* none made */ }
+  const outside = [path.join(drop, 'outside.txt'), dir('cfg/Remote files/outside.txt')].concat(batches.map(x => path.join(dir('cfg/Remote files'), x, 'outside.txt')));
   check(!!d4 && d4.ok === false && outside.every(f => !fs.existsSync(f)), `files: a .zip reaching outside its folder is refused, nothing written (${JSON.stringify(d4)})`);
   // 5. Dropped on an app (not a folder): on the clipboard, the viewer told why.
   rc('dropat:clipboard');
@@ -643,6 +645,8 @@ async function filesChecks() {
   if (sidF) await call(VIEWER(), 'POST', `/api/rc/sessions/${sidF}/end`, { reason: 'stopped' });
   await endViewer();
   check(!!(await waitLog(/Test Phone stopped controlling this PC/, from, 10000)), 'files: the session ended (Disconnect, as the viewer does)');
+  fs.rmSync(dir('cfg/clipboard-in-files.txt'), { force: true }); // (the sections after read the test clipboard as before)
+  rc('dropat:');
 }
 
 // ---------------------------------------------------------------- the run
@@ -1191,7 +1195,7 @@ try {
   const stopped = await viewerEvents.wait('rc-end', d => d.id === sid, 8000);
   check(!!stopped && stopped.reason === 'stopped', 'the banner\'s Stop ends it: the viewer hears rc-end stopped');
   check(!!(await waitCtl('bye', t1, 3000)), '...and a bye on ctl first');
-  check(!!(await waitLog(/Test Phone stopped controlling this PC after \d+ s \(the banner's Stop\)/, from, 5000)), 'beam.log: who, how long, how it ended');
+  check(!!(await waitLog(/Test Phone stopped controlling this PC after \d+ (s|min) \(the banner's Stop\)/, from, 5000)), 'beam.log: who, how long, how it ended');
   check(!!(await waitLog(/this PC's pointer is back to normal \(the session ended\)/, from, 3000)), 'its pointer is back to normal (1.12.6)');
   check(!!(await waitLog(/the shared screen back to 2560×1440 at 150% \(the session ended\)$/, from, 5000)) && !readConfig().rcDisplayRestore, 'the fitted screen is put back when the session ends (1.8)');
   check(!!(await waitLog(/capture stopped; capture host kept warm for the next session/, from, 5000)), 'the capture stopped at once (1.17: its host kept warm, as this PC allows remote control)');
@@ -1200,8 +1204,11 @@ try {
   await endViewer();
   console.log(`  that session ran ${Math.round((Date.now() - t0) / 1000)} s`);
 
+  await filesChecks(); // (1.37: here, while the phone may still control this PC; section 11 removes it)
+
   // 8. The banner ignores clicks for 500 ms; the kill switch ends it.
   from = logLines().length;
+  const netNow = (readConfig().rcNet || {})[viewerId]; // (the files section's session kept its own since section 7)
   rc('guard');
   t0 = Date.now();
   r = await startSession();
@@ -1221,7 +1228,7 @@ try {
   {
     const start = await waitLog(/the first picture starts at (\d+) kbps \(this viewer had (\d+) kbps last time\)/, from, 15000);
     const [, kbps, had] = (start && start.match(/starts at (\d+) kbps \(this viewer had (\d+) kbps/)) || [];
-    check(!!start && Number(had) === netKept && Number(kbps) === Math.max(300, Math.min(Math.round(netKept * 0.8), 8000)),
+    check(!!start && Number(had) === netNow && Number(kbps) === Math.max(300, Math.min(Math.round(netNow * 0.8), 8000)),
       `...its first picture starts from what this viewer had last time (1.17: ${start ? start.replace(/.*starts at /, '') : 'no'})`);
   }
   const sid2 = live.id;
@@ -1337,8 +1344,6 @@ try {
   if (byWindow && /failed/.test(byWindow)) console.log('  note: the viewer page hung up on its own peer check (remote.js, an unresolved peer-reflexive address)');
   await quitLaptop();
   check(laptopExit !== undefined, 'the second instance quit');
-
-  await filesChecks(); // (1.37)
 
   // 13. Afterwards: nothing captured runs, the log is content-free, and the token never sits in a URL on disk.
   const cfgEnd = readConfig();
