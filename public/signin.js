@@ -568,7 +568,7 @@ function showNextApproval() {
   if (!approving) { if (dlg.open) dlg.close(); return; }
   const r = approving;
   const move = r.purpose === 'move';
-  $('#approveTitle').textContent = move ? 'Copy all of Beam to a new server?' : 'Sign in a new device?';
+  $('#approveTitle').textContent = move ? 'Copy all of Beam to a new server?' : r.work ? 'Add a work PC?' : 'Sign in a new device?';
   $('#approveName').textContent = r.name || 'A new device';
   $('#approveWhere').textContent = [r.where, PLATFORM_NAME[r.platform]].filter(Boolean).join(' · ') || 'Unknown';
   const ts = r.tailscale || {};
@@ -584,7 +584,8 @@ function showNextApproval() {
   $('#approveType').value = move && r.typed ? r.typed : '';
   $('#approveWarn').textContent = move
     ? 'This asks for a full copy of your Beam (every message, file and sign-in) for a new server. Only approve it if you are moving Beam yourself right now: type the code the new server shows.'
-    : `Only approve if it's your device and the code matches what it shows. It will be able to see and send everything.${r.remember === false ? ' It will be signed in for one session only.' : ''}`;
+    : r.work ? 'Its Tailscale machine is a work PC’s: it’s added as a work PC, sees nothing of yours, and you control it from here. Only approve if the code matches what it shows.' // (1.46)
+      : `Only approve if it's your device and the code matches what it shows. It will be able to see and send everything.${r.remember === false ? ' It will be signed in for one session only.' : ''}`;
   $('#approveBtn').disabled = true;
   approveGuard = setTimeout(() => { approveGuard = 0; syncApproveButton(); }, 1000);
   updateApprovalQueueNote();

@@ -146,7 +146,7 @@ fun View.padForSystemBars(top: Boolean = false, bottom: Boolean = false, ime: Bo
 fun platformIcon(platform: String?, isAll: Boolean = false): Int = when {
     isAll -> R.drawable.ic_devices
     platform == "android" || platform == "ios" -> R.drawable.ic_phone
-    platform == "windows" || platform == "linux" -> R.drawable.ic_desktop
+    platform == "windows" || platform == "linux" || platform == "work" -> R.drawable.ic_desktop
     platform == "mac" -> R.drawable.ic_laptop
     platform == "cli" -> R.drawable.ic_terminal
     platform == "web" -> R.drawable.ic_globe

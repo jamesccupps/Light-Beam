@@ -963,6 +963,47 @@ export default function register(test) {
     eq(page.errors, [], 'no page errors');
   });
 
+  test('Work PCs (1.46): making a PC a work PC (Device info), it leaves the conversations and Settings → Devices for Settings → Work PCs and the Work PCs row (how many online); Add work PCs makes an enrollment key and shows the agent’s install command once; a work agent’s Device info has Restart or shut down…', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('work-pcs') && me.trusted === true`, 8000, 'the server offers it');
+    const desk = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Front Desk', 'windows', ctx.nextIp(), '1.37.0');
+    await desk.me();
+    await page.waitFor(`conversationOrder().includes('${desk.id}')`, 8000, 'a conversation first');
+    // Device info: the switch, through its confirmation
+    await page.evaluate(`openDeviceInfo(deviceById('${desk.id}'))`);
+    await page.waitFor(`[...document.querySelectorAll('#genBody .switch-row, #genBody label')].some(x => /^Work PC/.test(x.textContent))`, 8000, 'the Work PC switch');
+    await page.evaluate(`[...document.querySelectorAll('#genBody input[type=checkbox]')].find(b => /^Work PC/.test(b.closest('label, .switch-row')?.textContent || '')).click()`);
+    await page.waitFor(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Make it a work PC')`, 8000, 'its confirmation');
+    await page.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make it a work PC').click()`);
+    await page.waitFor(`deviceById('${desk.id}')?.work === true`, 8000, 'a work PC now');
+    await page.waitFor(`!conversationOrder().includes('${desk.id}')`, 8000, 'no conversation');
+    await page.waitFor(`$('.work-row') !== null`, 8000, 'the Work PCs row');
+    const row = await page.evaluate(`$('.work-row').textContent`);
+    assert(/Work PCs/.test(row) && /\d\/1/.test(row), `the row: ${row}`);
+    // Settings → Devices points to it; Settings → Work PCs lists it
+    await page.evaluate(`openSettings('devices')`);
+    await page.waitFor(`/1 work PC/.test($('#settingsBody').textContent)`, 8000, 'Devices says where it went');
+    eq(await page.evaluate(`[...document.querySelectorAll('#settingsBody .dev-item strong')].some(s => s.textContent === 'Front Desk')`), false, 'not in Devices');
+    await page.evaluate(`openSettings('work')`);
+    await page.waitFor(`[...document.querySelectorAll('#settingsBody .dev-item strong')].some(s => s.textContent === 'Front Desk') && /Enrollment keys/.test($('#settingsBody').textContent)`, 8000, 'Work PCs lists it');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-pcs.png`);
+    // Add work PCs: a key, shown once, with the install command
+    await page.evaluate(`openAddWork()`);
+    await page.waitFor(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Make the key')`, 8000, 'the dialog');
+    await page.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make the key').click()`);
+    await page.waitFor(`/BeamWork\\.exe install --server \\S+ --key be_/.test(document.querySelector('dialog[open] textarea')?.value || '')`, 8000, 'the command with the key');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-key.png`);
+    await page.evaluate(`$('#genDlg').close()`);
+    await page.evaluate(`openSettings('work')`);
+    await page.waitFor(`/For 6 PCs, 0 used/.test($('#settingsBody').textContent)`, 8000, 'the key listed (never its secret)');
+    // A work agent (platform work, can.power): Device info offers Restart or shut down…
+    await page.evaluate(`(() => { const d = deviceById('${desk.id}'); d.platform = 'work'; d.online = true; d.can = { ...(d.can || {}), power: true }; openDeviceInfo(d); })()`);
+    await page.waitFor(`[...document.querySelectorAll('#genFoot button')].some(b => /Restart or shut down/.test(b.textContent))`, 8000, 'the power button');
+    await page.evaluate(`[...document.querySelectorAll('#genFoot button')].find(b => /Restart or shut down/.test(b.textContent)).click()`);
+    await page.waitFor(`[...document.querySelectorAll('dialog[open] select option')].some(o => o.textContent === 'Lock the screen')`, 8000, 'its choices');
+    eq(page.errors, [], 'no page errors');
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

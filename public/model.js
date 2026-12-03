@@ -154,8 +154,9 @@ const canSendTo = conv => conv === 'all' || (conv === 'notes' ? notesOn() : Bool
 // Every conversation to list: All devices, each other device, and removed devices that still have history.
 function conversationOrder() {
   const map = index();
-  const ids = new Set(devices.map(d => d.id).filter(id => id !== me.id));
-  for (const conv of map.keys()) if (!isFixedConv(conv) && conv !== me.id && map.get(conv).length) ids.add(conv);
+  // (1.46) A work PC has no conversation: it's under Work PCs.
+  const ids = new Set(devices.filter(d => !d.work).map(d => d.id).filter(id => id !== me.id));
+  for (const conv of map.keys()) if (!isFixedConv(conv) && conv !== me.id && map.get(conv).length && !deviceById(conv)?.work) ids.add(conv);
   const last = conv => (map.get(conv) || []).at(-1)?.ts || 0;
   // (1.34.0) Notes right under All devices (and the Phone and Alerts rows placed after it)
   return ['all', ...(notesOn() || map.get('notes')?.length ? ['notes'] : []), ...[...ids].sort((a, b) =>

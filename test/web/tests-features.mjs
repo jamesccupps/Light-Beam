@@ -440,7 +440,8 @@ export default function register(test) {
     await search('password');
     await page.waitFor(`$('#settingsDlg').classList.contains('searching') && $('#set-security') !== null`, 3000, 'results');
     eq(await page.evaluate(`[...$$('#settingsBody .set-page')].map(p => p.id)`), ['set-security'], 'only Security has a password');
-    await search('battery');
+    // (1.46) "battery is low": since 1.45 the health switch says "a phone’s battery is hot", so "battery" alone finds two
+    await search('battery is low');
     await page.waitFor(`$('#set-alerts') !== null && [...$$('#set-alerts label.check')].filter(l => !l.closest('[hidden]')).length === 1`, 3000, 'Alerts: just the battery switch');
     await search('zzzz nothing');
     await page.waitFor(`/No settings match/.test($('#settingsBody').textContent)`, 3000, 'nothing found');

@@ -802,6 +802,14 @@ html.files-mode .shared-stage img { max-height: 70vh; }
 .avatar.alerts { background: var(--accent-soft); color: var(--accent); }
 /* (1.36) the Weather row: LocalCast's weather now (where a conversation's time is), its warnings in the warning colour */
 .avatar.weather { background: var(--accent-soft); color: var(--accent); }
+/* (1.46) work PCs: their row, and a work PC's own page (nothing else of the app shows there) */
+.avatar.work { background: var(--accent-soft); color: var(--accent); }
+.work-row .conv-preview.warn { color: var(--warn); }
+.work-pc body > :not(#workPage):not(script) { display: none !important; }
+.work-page { max-width: 32rem; margin: 18vh auto 0; padding: 0 1.25rem; text-align: center; color: var(--text); }
+.work-page h1 { font-size: 1.5rem; margin-bottom: 0.75rem; }
+.work-add .num { width: 5rem; }
+.work-cmd { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 0.8125rem; resize: none; padding: 0.5rem; border-radius: 8px; }
 .weather-row .conv-time.weather-now { font-size: 0.9375rem; font-weight: 650; color: var(--text); }
 .weather-row .conv-preview.warn { color: var(--warn); }
 .weather-row .conv-name, .weather-row .conv-preview { unicode-bidi: isolate; }

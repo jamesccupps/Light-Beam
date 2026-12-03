@@ -21,7 +21,7 @@ function onAppsEvent() {
   if (appsState && $('#settingsDlg').open) loadApps();
 }
 
-const appPcs = () => devices.filter(d => d.platform === 'windows' && !d.temporary);
+const appPcs = () => devices.filter(d => d.platform === 'windows' && !d.temporary && !d.work); // (1.46: the work agent installs its own way)
 
 function sectionApps() {
   if (!appsState) { loadApps(); return card(null, cardInfo('Loading…')); }

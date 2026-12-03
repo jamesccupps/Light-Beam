@@ -23,6 +23,9 @@ dist/
 windows/bin/
 # (made by windows\build.cmd: the public half of the update-signing key; the key itself lives outside the project)
 windows/obj/
+# (1.46) the work agent, built by work-agent/build.cmd (dist/ has the signed BeamWork.exe)
+work-agent/bin/
+work-agent/obj/
 android/.gradle/
 android/.kotlin/
 android/build/

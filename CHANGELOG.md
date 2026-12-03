@@ -12,6 +12,25 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.46.0 (2026-12-03): work PCs and Beam's work agent
+
+**Versions:** server 1.46.0; the work agent 1.0.0 (new, `BeamWork.exe`); the Windows app 1.37.0, the Android app
+1.25.0 (work PCs out of the conversations), Beam for Linux 1.9.0.
+
+- **Work PCs:** PCs you look after that see nothing of your Beam. A sign-in from a machine tagged `tag:work` in
+  Tailscale, made with a work enrollment key or a work pairing link, approved as a work PC, or a PC you make one in its
+  Device info, is a work PC's: only its own reports and answers (403 `work` for everything else), only itself in the
+  devices list, only what's sent to it alone, never trusted, never controls; no automatic sign-in from its machine; files
+  back only to a device that asked for them. Settings → Work PCs: the PCs, **Add work PCs…** (enrollment keys: reusable,
+  expiring, `tag:work` machines only unless made for any), Tailscale's tag. A Work PCs row under All devices.
+- **Beam's work agent** (`work-agent/`, platform `work`): a Windows service (LocalSystem) installed with
+  `BeamWork.exe install --server … --key …` (by hand or through ESET PROTECT). Control through the VNC relay at the
+  sign-in and lock screens and over UAC prompts (an RFB server of its own following the input desktop; Ctrl+Alt+Del
+  through SendSAS), restart / shut down / sign out / lock (`POST /api/devices/{id}/power`), commands as SYSTEM or as the
+  signed-in user, its log, status (Windows, hardware, storage, network cards, Remote Desktop, start time), updates
+  signed over `beam-work-update`.
+- USING.md: "Work PCs", with the Tailscale rules and the ESET steps.
+
 ## 1.45.0 (2026-12-02): a phone's health
 
 **Versions:** server 1.45.0; the Android app 1.24.0; the Windows app 1.37.0 and Beam for Linux 1.9.0 unchanged.

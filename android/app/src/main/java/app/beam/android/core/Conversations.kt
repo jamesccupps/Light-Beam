@@ -87,7 +87,8 @@ object Conversations {
         }
         val list = ArrayList<Summary>()
         for (d in devices) {
-            if (d.id != me) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0, pcOn = d.pcOnLine())
+            // (1.25) a work PC has no conversation (Settings → Devices has it)
+            if (d.id != me && !d.work) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0, pcOn = d.pcOnLine())
         }
         for ((k, item) in last) {
             if (k != ALL && k != NOTES && k != me && k !in byId) {

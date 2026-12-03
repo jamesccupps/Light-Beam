@@ -145,6 +145,59 @@
   measures how fast Beam's own way is, both ways, about 3 seconds each (64 MB at most each): this device's in its own
   page, and a PC's when its Beam app is asked from another device.
 
+**Work PCs** (Beam 1.46, its work agent 1.0)
+
+PCs at work that you look after but don't share your Beam with: a security desk, a front desk, a server. They run
+**Beam's work agent** instead of the Beam app: a Windows service that starts with Windows, whether or not anyone signs
+in. A work PC sees nothing of your Beam (no devices, no messages, no alerts, no settings) and controls nothing; you
+control and look after it from your own devices, in **Settings → Work PCs** (and the **Work PCs** row under All devices,
+with how many are online). Each one's Device info has:
+
+- **Control**, also at the sign-in and lock screens and over UAC prompts, with a **Ctrl+Alt+Del** button. It's shown in
+  the VNC viewer (Linux computers use the same one): a lighter picture than your own PCs' video, made for helping, not
+  for watching video.
+- **Restart or shut down…**: restart, shut down, sign out whoever is at the screen, lock it, or cancel a restart that's
+  waiting. A restart or shutdown can wait (1 minute to an hour) with a note: whoever is there sees Windows' own notice
+  with the time left.
+- **Run a command**: PowerShell or Command Prompt, **as SYSTEM** (full rights) or **as the signed-in user**.
+- **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs.
+- Its agent updates itself from your Beam, signed like the Windows app's updates.
+
+**Adding work PCs.** Each one needs Tailscale and the work agent:
+
+1. **Tailscale, tagged.** In Tailscale's admin console, make an auth key with the tag `tag:work` (Settings → Keys →
+   Generate auth key: reusable for several PCs, Tags: `tag:work`; the tag must be in your policy's `tagOwners` first,
+   below). A machine signed in with it belongs to the tag, not to you: Beam's automatic sign-in never works there, its
+   key doesn't expire, and the rules below let it reach only Beam. On each PC: install Tailscale, then
+   `tailscale up --unattended=true --auth-key=<the key>` as an administrator. A PC already on your Tailscale as you:
+   its machine's menu in the admin console → **Edit ACL tags…** → `tag:work`.
+2. **The agent.** In Beam: Settings → Work PCs → **Add work PCs…**: how many PCs and for how many days. Beam shows a
+   key (once) and the command. Download `BeamWork.exe` from `<your Beam>/download/work` and, on each PC as an
+   administrator, run `BeamWork.exe install --server <your Beam's address> --key <the key>`. The PC shows up under
+   Work PCs a few seconds later. The key only works from a `tag:work` machine (unless you made it for any machine).
+3. **Through ESET PROTECT** (or another tool that runs commands as SYSTEM), the same two steps as tasks: Software
+   Install with Tailscale's MSI (`TS_UNATTENDEDMODE=always`), then Run Command tasks for `tailscale up …` and for
+   `BeamWork.exe install …` (with BeamWork.exe put on the PC first, e.g. from a share, or downloaded by the command).
+
+One of your own PCs can become a work PC too: its Device info → **Work PC**. `BeamWork.exe uninstall` takes the agent
+off a PC (remove the PC in Beam too).
+
+**Tailscale's rules for work PCs.** Beam can only keep Beam to itself; a machine on your Tailscale can otherwise reach
+your other machines' ports (Remote Desktop, file shares, your own programs' pages). In the admin console's Access
+controls, add the tag and give work PCs only Beam (keep everything else your policy has, such as `nodeAttrs` for
+Funnel). If your policy is still Tailscale's default (everyone reaches everything), its access rule becomes these two:
+
+```jsonc
+"tagOwners": { "tag:work": ["autogroup:admin"] },
+"hosts": { "beam": "<the Tailscale address of the PC Beam runs on>" },
+"grants": [
+  // you: every machine, work PCs included (control, Remote Desktop), as before
+  { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+  // work PCs: only Beam
+  { "src": ["tag:work"], "dst": ["beam"], "ip": ["tcp:443"] }
+]
+```
+
 **Speed and battery**
 
 - **Quiet in the background:** while Beam isn't on screen, your phone and PCs get what matters at once: messages for

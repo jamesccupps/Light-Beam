@@ -35,6 +35,8 @@ data class Device(
     val pcOn: PcOn? = null,
     /** (server 1.17) Whether Tailscale sees its machine (`tailscale.online`; null: not said, or its sign-in ran out). */
     val tailscaleOnline: Boolean? = null,
+    /** (server 1.46 `work-pcs`) A work PC: it sees nothing of this Beam; no conversation, never a send target. */
+    val work: Boolean = false,
 ) {
     /**
      * (1.22; server 1.42.1, the user: "tailscale showed it online, beam didn't though") The PC is on while its Beam app
@@ -67,6 +69,7 @@ data class Device(
             backupAt?.let { put("backup", JSONObject().put("at", it)) }
             trusted?.let { put("trusted", it) }
             if (host) put("host", true)
+            if (work) put("work", true)
             pcOn?.let { put("pcOn", JSONObject().apply { it.since?.let { s -> put("since", s) }; it.signedIn?.let { s -> put("signedIn", s) } }) }
         }
 
@@ -95,6 +98,7 @@ data class Device(
             host = o.optBoolean("host"),
             pcOn = o.optJSONObject("pcOn")?.let { p -> PcOn(p.optLong("since").takeIf { it > 0 }, p.optBool("signedIn")) },
             tailscaleOnline = o.optJSONObject("tailscale")?.let { t -> if (t.optBoolean("expired")) null else t.optBool("online") },
+            work = o.optBoolean("work"),
         )
 
         fun parseList(a: JSONArray?): List<Device> =

@@ -129,6 +129,8 @@ function deviceActions(d) {
   if (canBrowseShared(d)) acts.push({ label: 'Shared folders', icon: 'folder', action: () => openSharedFolders(d) });
   // (1.32) a command on it (Beam for Windows 1.25+, "Allow commands too" on there): commands.js
   if (canRunCommandsOn(d)) acts.push({ label: 'Run a command', icon: 'terminal', action: () => openCommands(d) });
+  // (1.46) a work PC's agent: restart, shut down, sign out, lock (work.js)
+  if (can.power && d.online && typeof openPower === 'function') acts.push({ label: 'Restart or shut down…', icon: 'power', action: () => openPower(d) });
   return acts;
 }
 
@@ -276,6 +278,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
     Number.isFinite(s.temperature) && ['Temperature', `${s.temperature} °C (its processor)`, tooHot(s)],
     power && ['Power', power.text, power.low],
     speed && ['Speed', speed.text, speed.low],
+    d.work && ['Work PC', 'Sees nothing of your Beam: you control it and look after it from here'], // (1.46)
     ['System', s.os || PLATFORM_NAME[d.platform] || d.platform],
     s.model && ['Hardware', s.model],
     // (1.20) whether Windows' own startup list has its Beam app
@@ -301,7 +304,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   const other = d.id !== me.id;
   const rc = rcDeviceRows(d);
   const body = [facts,
-    card(null, trustToggle(d), alertsSupported() && offlineAlertToggle(d),
+    card(null, trustToggle(d), typeof workToggle === 'function' && workToggle(d), alertsSupported() && offlineAlertToggle(d), // (1.46)
       other && phoneFeature() && phoneShowable(d) && switchRow('Show phone notifications', phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box))),
     rc.length > 0 && el('div', { class: 'dev-rc' }, ...rc),
     hwbSection(d),
@@ -625,7 +628,7 @@ async function setAlerts(fields) {
 // Device info, and in Settings → Devices while it isn't approved (`row`). Shown on such a device for the others (a Linux
 // computer can be approved, but never controls others).
 function trustToggle(d, row = false) {
-  if (!serverHas('trust') || !me.trusted || d.id === me.id || typeof d.trusted !== 'boolean') return null;
+  if (!serverHas('trust') || !me.trusted || d.id === me.id || typeof d.trusted !== 'boolean' || d.work) return null; // (1.46: a work PC never is)
   // (2026-11-05, the review's H1) more than one sign-in of its own: say so, approving lets each of them
   const many = !d.trusted && d.signIns > 1 ? ` It has ${d.signIns} sign-ins; approving lets each of them. Expected only one? Sign it out and sign it in again.` : '';
   const hint = (d.platform === 'linux'
@@ -713,7 +716,7 @@ function openRemote(d) {
     hostCall('openRemote', { device: d.id }).catch(err => toast(err.message || 'The Beam app couldn’t open the remote screen.', { error: true }));
     return;
   }
-  window.open(`${BASE.href}#${d.platform === 'linux' ? 'vnc' : 'remote'}=${encodeURIComponent(d.id)}`, '_blank', 'noopener');
+  window.open(`${BASE.href}#${d.platform === 'linux' || d.platform === 'work' ? 'vnc' : 'remote'}=${encodeURIComponent(d.id)}`, '_blank', 'noopener'); // (1.46: a work PC too)
 }
 
 function onRcSessions(d) {

@@ -1,0 +1,310 @@
+// The work agent's connection to Beam: its sign-in (the enrollment key, once), the event stream, its status every few
+// minutes, and what Beam asks of it (commands, power, its log, updates).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Net;
+using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32;
+
+namespace BeamWork
+{
+    sealed class ApiException : Exception
+    {
+        public readonly int Status;
+        public readonly string Reason;
+        public ApiException(int status, string message, string reason) : base(message) { Status = status; Reason = reason; }
+    }
+
+    sealed class Api
+    {
+        readonly Config cfg;
+        readonly HttpClient http;
+
+        public Api(Config cfg)
+        {
+            this.cfg = cfg;
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            http = new HttpClient(new HttpClientHandler { UseCookies = false, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate });
+            http.Timeout = Timeout.InfiniteTimeSpan;
+        }
+
+        // Who this is, on every request (and the relay's WebSocket).
+        public List<KeyValuePair<string, string>> Headers()
+        {
+            var h = new List<KeyValuePair<string, string>>();
+            if (!string.IsNullOrEmpty(cfg.Token)) h.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + cfg.Token));
+            h.Add(new KeyValuePair<string, string>("X-Beam-Device-Id", cfg.DeviceId));
+            h.Add(new KeyValuePair<string, string>("X-Beam-Device", Uri.EscapeDataString(cfg.Name ?? Environment.MachineName)));
+            h.Add(new KeyValuePair<string, string>("X-Beam-Platform", "work"));
+            h.Add(new KeyValuePair<string, string>("X-Beam-App-Version", Version.Text));
+            if (!string.IsNullOrEmpty(cfg.DeviceKey)) h.Add(new KeyValuePair<string, string>("X-Beam-Device-Key", cfg.DeviceKey));
+            if (!string.IsNullOrEmpty(cfg.Profile)) h.Add(new KeyValuePair<string, string>("X-Beam-Profile", cfg.Profile));
+            return h;
+        }
+
+        HttpRequestMessage Make(HttpMethod method, string path, object body)
+        {
+            var req = new HttpRequestMessage(method, cfg.Server.TrimEnd('/') + path);
+            foreach (var h in Headers()) req.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            if (body != null) req.Content = new StringContent(body as string ?? Json.Stringify(body), Encoding.UTF8, "application/json");
+            return req;
+        }
+
+        public async Task<string> Call(HttpMethod method, string path, object body, int seconds, CancellationToken ct)
+        {
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                cts.CancelAfter(TimeSpan.FromSeconds(seconds));
+                using (var res = await http.SendAsync(Make(method, path, body), HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false))
+                {
+                    string text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!res.IsSuccessStatusCode)
+                    {
+                        var d = Json.ParseObjectQuiet(text);
+                        throw new ApiException((int)res.StatusCode, Json.Str(d, "error") ?? res.ReasonPhrase, Json.Str(d, "reason"));
+                    }
+                    return text;
+                }
+            }
+        }
+
+        public Task<HttpResponseMessage> Open(string path, CancellationToken ct)
+        {
+            return http.SendAsync(Make(HttpMethod.Get, path, null), HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+
+        // A file from Beam into `dest` (an update).
+        public async Task Download(string path, string dest, CancellationToken ct)
+        {
+            using (var res = await Open(path, ct).ConfigureAwait(false))
+            {
+                if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode, res.ReasonPhrase, null);
+                using (var src = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using (var file = File.Create(dest)) await src.CopyToAsync(file, 81920, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    sealed class Agent
+    {
+        public static bool Foreground; // `console`: also printed
+        public static bool TestMode { get { return Environment.GetEnvironmentVariable("BEAMWORK_TEST") == "1"; } }
+
+        public readonly Config Cfg;
+        public readonly Api Api;
+        public readonly Commands Commands;
+        readonly CancellationTokenSource stop = new CancellationTokenSource();
+        Task loop;
+        string serverId;
+        DateTime lastStatus = DateTime.MinValue, lastUpdateCheck = DateTime.MinValue;
+
+        public Agent(Config cfg, bool foreground)
+        {
+            Foreground = foreground;
+            Cfg = cfg;
+            Api = new Api(cfg);
+            Commands = new Commands(this);
+        }
+
+        public static int RunConsole()
+        {
+            var a = new Agent(Config.Load(), true);
+            a.Start();
+            Console.CancelKeyPress += (s, e) => { e.Cancel = true; a.Stop("Ctrl+C"); };
+            try { a.loop.Wait(); } catch { }
+            return 0;
+        }
+
+        public void Start()
+        {
+            if (string.IsNullOrEmpty(Cfg.Server) || string.IsNullOrEmpty(Cfg.DeviceId))
+            {
+                Log.Write("Not set up: run BeamWork.exe install --server <Beam's address> --key <enrollment key>");
+                loop = Task.FromResult(0);
+                return;
+            }
+            Log.Write("Beam's work agent " + Version.Text + " starts (" + Cfg.Name + ", " + Cfg.Server + (TestMode ? ", test mode: no power actions" : "") + ")");
+            loop = Task.Run(() => Run());
+        }
+
+        public void Stop(string why)
+        {
+            Log.Write("Stopping (" + why + ")");
+            stop.Cancel();
+            Commands.StopAll("the agent is stopping");
+            try { if (loop != null) loop.Wait(5000); } catch { }
+        }
+
+        async Task Run()
+        {
+            int wait = 2000;
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(Cfg.Token)) await Enroll().ConfigureAwait(false);
+                    await Stream().ConfigureAwait(false);
+                    wait = 2000;
+                }
+                catch (ApiException ex)
+                {
+                    if (ex.Status == 401)
+                    {
+                        // Signed out from Beam (removed there): the key may sign it in again, if it's still good.
+                        Log.Write("Beam signed this PC out (" + ex.Message + ")");
+                        Cfg.Token = null;
+                        Cfg.Save();
+                        if (string.IsNullOrEmpty(Cfg.EnrollKey)) wait = 300000;
+                    }
+                    else Log.Write("Beam can't be reached: " + Describe(ex));
+                }
+                catch (Exception ex)
+                {
+                    if (stop.IsCancellationRequested) break;
+                    Log.Write("Beam can't be reached: " + Describe(ex));
+                }
+                try { await Task.Delay(wait, stop.Token).ConfigureAwait(false); } catch { break; }
+                wait = Math.Min(wait * 2, 60000);
+            }
+        }
+
+        public static string Describe(Exception ex)
+        {
+            var api = ex as ApiException;
+            if (api != null) return api.Status + " " + api.Message;
+            while (ex.InnerException != null) ex = ex.InnerException;
+            return ex.Message;
+        }
+
+        // The enrollment key, once: Beam gives this PC its own sign-in (a work PC's), and the key is forgotten.
+        async Task Enroll()
+        {
+            if (string.IsNullOrEmpty(Cfg.EnrollKey)) throw new InvalidOperationException("no sign-in and no enrollment key: install again with a new key");
+            var body = new Dictionary<string, object>();
+            body["secret"] = Cfg.EnrollKey;
+            body["client"] = "app";
+            body["deviceId"] = Cfg.DeviceId;
+            string text;
+            try { text = await Api.Call(HttpMethod.Post, "/api/login", body, 30, stop.Token).ConfigureAwait(false); }
+            catch (ApiException ex)
+            {
+                if (ex.Status == 403 || ex.Status == 401) { Log.Write("Beam refused the enrollment key: " + ex.Message); Cfg.EnrollKey = null; Cfg.Save(); }
+                throw;
+            }
+            var d = Json.ParseObject(text);
+            string token = Json.Str(d, "key");
+            if (string.IsNullOrEmpty(token)) throw new InvalidOperationException("Beam's answer had no sign-in");
+            Cfg.Token = token;
+            Cfg.EnrollKey = null;
+            string you = Json.Str(d, "you");
+            if (!string.IsNullOrEmpty(you)) Cfg.DeviceId = you;
+            Cfg.Save();
+            Log.Write("Signed in to Beam as a work PC (" + Cfg.Name + ")");
+        }
+
+        // The event stream: what Beam asks of this PC. Reconnects (Run) when it drops or goes quiet.
+        async Task Stream()
+        {
+            using (var res = await Api.Open("/api/events", stop.Token).ConfigureAwait(false))
+            {
+                if ((int)res.StatusCode == 401) throw new ApiException(401, "signed out", null);
+                if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode, res.ReasonPhrase, null);
+                using (var s = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using (var r = new StreamReader(s, Encoding.UTF8))
+                {
+                    string ev = null;
+                    var data = new StringBuilder();
+                    var quiet = TimeSpan.FromSeconds(120);
+                    using (stop.Token.Register(() => { try { s.Dispose(); } catch { } }))
+                    {
+                        for (;;)
+                        {
+                            var read = r.ReadLineAsync();
+                            if (await Task.WhenAny(read, Task.Delay(quiet, stop.Token)).ConfigureAwait(false) != read) { Log.Write("The connection to Beam went quiet: reconnecting"); return; }
+                            string line = read.Result;
+                            if (line == null) return;
+                            if (line.Length == 0)
+                            {
+                                if (ev != null) Dispatch(ev, data.ToString());
+                                ev = null;
+                                data.Clear();
+                            }
+                            else if (line.StartsWith("event: ", StringComparison.Ordinal)) ev = line.Substring(7);
+                            else if (line.StartsWith("data: ", StringComparison.Ordinal)) data.Append(line.Substring(6));
+                            if (DateTime.UtcNow - lastStatus > TimeSpan.FromMinutes(5)) SendStatus();
+                            if (DateTime.UtcNow - lastUpdateCheck > TimeSpan.FromHours(6)) CheckUpdate();
+                        }
+                    }
+                }
+            }
+        }
+
+        void Dispatch(string ev, string data)
+        {
+            Dictionary<string, object> d = null;
+            try { d = Json.ParseObject(data); } catch { }
+            switch (ev)
+            {
+                case "hello":
+                    string id = Json.Str(d, "serverId");
+                    if (serverId != id) Log.Write("Connected to Beam " + Json.Str(d, "version"));
+                    serverId = id;
+                    lastStatus = DateTime.MinValue;
+                    SendStatus();
+                    CheckUpdate();
+                    break;
+                case "command-run": case "command-stop": Commands.OnEvent(ev, d); break;
+                case "rc-request": Screen.OnRequest(this, d); break;
+                case "rc-end": Screen.OnEnd(d); break;
+                case "power": Power.OnEvent(this, d); break;
+                case "log-request": SendLog(d); break;
+                case "app-update": CheckUpdate(); break;
+            }
+        }
+
+        // ---- status: what Beam shows about this PC (Device info), every 5 minutes and on connecting
+
+        void SendStatus()
+        {
+            lastStatus = DateTime.UtcNow;
+            Task.Run(async () =>
+            {
+                try { await Api.Call(HttpMethod.Put, "/api/devices/me/status", Status.Read(), 30, stop.Token).ConfigureAwait(false); }
+                catch (Exception ex) { Log.Write("Couldn't send the status: " + Describe(ex)); }
+            });
+        }
+
+        // ---- its log, when one of his devices asks (a PC's log from anywhere)
+
+        void SendLog(Dictionary<string, object> d)
+        {
+            string id = Json.Str(d, "id");
+            if (string.IsNullOrEmpty(id)) return;
+            Task.Run(async () =>
+            {
+                var body = new Dictionary<string, object>();
+                body["id"] = id;
+                body["name"] = "agent.log";
+                body["text"] = Log.Tail(512 * 1024);
+                try { await Api.Call(HttpMethod.Post, "/api/devices/me/log", body, 60, stop.Token).ConfigureAwait(false); }
+                catch (Exception ex) { Log.Write("Couldn't send the log: " + Describe(ex)); }
+            });
+        }
+
+        // ---- updates: a newer BeamWork.exe from Beam, signed with the update key, takes this one's place
+
+        void CheckUpdate()
+        {
+            lastUpdateCheck = DateTime.UtcNow;
+            Task.Run(async () => { try { await Update.Check(this, stop.Token).ConfigureAwait(false); } catch (Exception ex) { Log.Write("Update check: " + Describe(ex)); } });
+        }
+    }
+
+}

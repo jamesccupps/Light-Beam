@@ -17,6 +17,7 @@ const SETTINGS_PAGES = [
   { id: 'control', title: 'Control & sharing', icon: 'screen', group: 'here', when: () => hasControlPage() },
   { id: 'help', title: 'Shortcuts', icon: 'keyboard', group: 'here' },
   { id: 'devices', title: 'Devices', icon: 'phone', group: 'all' },
+  { id: 'work', title: 'Work PCs', icon: 'server', group: 'all', when: () => workFeature() }, // (1.46: work.js)
   { id: 'apps', title: 'Apps', icon: 'download', group: 'all', when: () => serverHas('apps') }, // (1.21: apps.js)
   { id: 'alerts', title: 'Alerts', icon: 'alert', group: 'all', when: () => alertsSupported() },
   { id: 'connections', title: 'Connections', icon: 'globe', group: 'all', when: () => serverHas('connections') }, // (1.17)
@@ -25,7 +26,7 @@ const SETTINGS_PAGES = [
 ];
 const SETTINGS_GROUPS = { here: () => (HOST ? 'This PC' : 'This device'), all: () => 'All devices', beam: () => 'Your Beam' };
 const SETTINGS_OLD = { device: 'general', pc: 'general' }; // the sections before the remake (the tray's Settings asks for 'pc')
-const DEVICE_PAGES = new Set(['devices', 'notifications', 'alerts']); // pages that list the devices
+const DEVICE_PAGES = new Set(['devices', 'notifications', 'alerts', 'work']); // pages that list the devices
 const visiblePages = () => SETTINGS_PAGES.filter(p => !p.when || p.when());
 const settingsNarrow = () => matchMedia('(max-width: 760px)').matches;
 const settingsShowsDevices = () => Boolean(settingsQuery.trim()) || DEVICE_PAGES.has(settingsSection);
@@ -150,7 +151,7 @@ function renderSettingsNav(pages, searching) {
 const PAGE_BUILDERS = {
   general: () => pageGeneral(), look: () => pageLook(), receiving: () => pageReceiving(), sending: () => pageSending(), notifications: () => pageNotifications(),
   control: () => pageControl(), help: () => pageHelp(), devices: () => pageDevices(), apps: () => sectionApps(), alerts: () => sectionAlerts(),
-  connections: () => sectionConnections(), security: () => sectionSecurity(), server: () => sectionServer(),
+  connections: () => sectionConnections(), security: () => sectionSecurity(), server: () => sectionServer(), work: () => pageWork(),
 };
 
 function settingsPageNode(p, { search = false } = {}) {
@@ -502,7 +503,7 @@ function pageNotifications() {
         { hint: 'From the apps picked on your phone (Beam there: Settings → Notifications on your PCs). Reply, act on or dismiss them from here. Kept in memory only.' })));
   }
   // (1.5) the phone's notifications on the other devices: any device may switch it for any
-  const others = phoneFeature() ? devices.filter(d => d.id !== me.id && phoneShowable(d)).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)) : [];
+  const others = phoneFeature() ? devices.filter(d => d.id !== me.id && !d.work && phoneShowable(d)).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)) : [];
   if (others.length) {
     parts.push(card('Phone notifications on your other devices',
       ...others.map(d => switchRow(d.name, phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box)))));
@@ -548,12 +549,14 @@ function pageHelp() {
 // Here only what needs you: a device waiting to be approved, a session controlling a PC.
 
 function pageDevices() {
-  const others = devices.filter(d => d.id !== me.id).sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
+  const others = devices.filter(d => d.id !== me.id && !d.work).sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
+  const work = devices.filter(d => d.work).length; // (1.46) they're on their own page
   return [
     el('div', { class: 'set-intro-row' },
       intro('Click a device for everything about it: ring it, wake it, control it, its history, sign it out.'),
       smallBtn('Add a device…', () => openPairDialog(), { ic: 'qr' })),
     others.length ? listCard(null, others.map(deviceItem), { class: 'set-rows set-list dev-list' }) : card(null, cardInfo('No other devices yet. Use “Add a device”.')),
+    work > 0 && card(null, el('p', { class: 'set-row set-info small muted' }, `${work} work PC${work === 1 ? '' : 's'}: `, el('button', { class: 'linkish', type: 'button', onclick: () => showSettingsPage('work') }, 'Work PCs'))),
   ];
 }
 

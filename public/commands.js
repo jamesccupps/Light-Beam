@@ -47,6 +47,10 @@ function openCommands(d, { page = false } = {}) {
   const shell = el('select', { id: 'cmdShell', class: 'cmd-shell', 'aria-label': 'Shell' },
     el('option', { value: 'powershell' }, 'PowerShell'), el('option', { value: 'cmd' }, 'Command Prompt'));
   shell.value = store.get('beam.commands.shell') === 'cmd' ? 'cmd' : 'powershell';
+  // (1.46) a work PC (Beam's work agent): as SYSTEM, or as whoever is signed in at its screen
+  const work = d.platform === 'work';
+  const asWho = work && el('select', { id: 'cmdAs', class: 'cmd-shell', 'aria-label': 'Run as' },
+    el('option', { value: 'system' }, 'As SYSTEM'), el('option', { value: 'user' }, 'As the signed-in user'));
   const text = el('textarea', { id: 'cmdText', class: 'cmd-text', rows: '3', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', 'aria-label': 'Command' });
   const placeholder = () => {
     text.placeholder = shell.value === 'cmd' ? 'ipconfig /all' : 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 5';
@@ -67,8 +71,9 @@ function openCommands(d, { page = false } = {}) {
     className: 'cmd-dlg',
     wide: true,
     body: [
-      el('p', { class: 'muted small cmd-who' }, `It runs on ${d.name} as its signed-in user, never as administrator. What it prints shows here.`),
-      el('div', { class: 'cmd-input' }, el('div', { class: 'cmd-bar' }, shell, run, stop), text),
+      el('p', { class: 'muted small cmd-who' }, work ? `It runs on ${d.name} through Beam’s work agent: as SYSTEM (full rights), or as whoever is signed in at its screen. What it prints shows here.`
+        : `It runs on ${d.name} as its signed-in user, never as administrator. What it prints shows here.`),
+      el('div', { class: 'cmd-input' }, el('div', { class: 'cmd-bar' }, shell, asWho, run, stop), text),
       el('div', { class: 'cmd-status-row' }, el('span', { id: 'cmdStatus', class: 'cmd-status muted small', role: 'status', 'aria-live': 'polite' }), el('span', { class: 'cmd-tools' }, copy, clear)),
       el('pre', { id: 'cmdOut', class: 'logs cmd-out', tabindex: '0', 'aria-label': 'Output', hidden: true }),
       el('div', { id: 'cmdRecent', class: 'cmd-recent' }),
@@ -171,7 +176,8 @@ async function cmdRun() {
   clearInterval(cmdView.ticker);
   cmdView.ticker = setInterval(() => cmdTick(run), 1000);
   try {
-    const res = await api(`api/devices/${encodeURIComponent(d.id)}/commands`, { ...jsonBody({ shell, command }), signal: run.ctrl.signal });
+    const as = d.platform === 'work' && $('#cmdAs')?.value === 'user' ? 'user' : null; // (1.46)
+    const res = await api(`api/devices/${encodeURIComponent(d.id)}/commands`, { ...jsonBody({ shell, command, ...(as && { as }) }), signal: run.ctrl.signal });
     await cmdRead(run, res);
   } catch (err) {
     if (run.left) return;

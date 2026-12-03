@@ -356,6 +356,7 @@ async function sync(reason = '') {
 
 function applyMe(m) {
   if (!m) return;
+  if (m.work === true && typeof showWorkPage === 'function') showWorkPage(); // (1.46) a work PC: nothing to see
   if (!HOST && m.you && m.you !== me.id && DEVICE_ID.test(m.you)) adoptIdentity(m.you);
   if (m.machine?.name && learnMachineName(m.machine.name)) api('api/me').catch(() => {}); // tell the server the new name
   if (m.read && mergeReadMarks(m.read)) renderSidebar();

@@ -195,7 +195,7 @@ class PhoneNotificationsActivity : BaseActivity() {
 
     private fun otherDevices(): List<Device> {
         val s = app.repo.state.value
-        return s.devices.filter { it.id != s.me && it.id != app.prefs.deviceId }.sortedWith(compareByDescending<Device> { it.platform == "windows" }.thenBy { it.name.lowercase() })
+        return s.devices.filter { it.id != s.me && it.id != app.prefs.deviceId && !it.work }.sortedWith(compareByDescending<Device> { it.platform == "windows" }.thenBy { it.name.lowercase() })
     }
 
     private fun bindShowOn() {

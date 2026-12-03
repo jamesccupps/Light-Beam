@@ -25,7 +25,7 @@ const ENDED = {
   failed: () => [`${vnc.name || 'The computer'} couldn’t share its screen`, ''],
   lease: () => ['The connection was lost', ''],
   server: () => ['Beam restarted', ''],
-  offline: () => [`${vnc.name || 'That computer'} isn’t connected to Beam`, 'Check that it’s on and its Beam for Linux is running.'],
+  offline: () => [`${vnc.name || 'That computer'} isn’t connected to Beam`, vnc.work ? 'Check that it’s on and its work agent (the BeamWork service) is running.' : 'Check that it’s on and its Beam for Linux is running.'],
   'signed-out': () => ['This device was signed out', ''],
   error: () => ['Something went wrong', ''],
 };
@@ -84,7 +84,8 @@ async function connect() {
     if (!d) return ended({ reason: 'error', text: 'Beam doesn’t know that device (it may have been removed).' });
     vnc.name = cleanName(d.name) || 'The computer';
     document.title = `${vnc.name} · Beam`;
-    if (d.platform !== 'linux') { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`); return; } // (a PC: its own viewer)
+    if (d.platform !== 'linux' && d.platform !== 'work') { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`); return; } // (a PC: its own viewer; 1.46: a work PC's agent speaks VNC)
+    vnc.work = d.platform === 'work';
     openEvents();
     setState('connecting', `Asking ${vnc.name}…`);
     const s = await apiJson('api/rc/sessions', jsonBody({ device: vnc.id, kind: 'vnc' }));
@@ -270,7 +271,9 @@ function renderTools() {
   if (live) {
     tools.push(btn(vnc.fit ? 'Fit' : '1:1', vnc.fit ? 'zoom-out' : 'zoom-in', toggleFit, { title: vnc.fit ? 'Fit to the window (click for 1:1)' : 'One to one (click to fit)' }));
     tools.push(btn(vnc.fast ? 'Fast' : 'Sharp', 'gear', togglePicture, { title: vnc.fast ? 'Fast: less data per change, a softer picture (click for Sharp)' : 'Sharp: the best picture (click for Fast, with less data per change across the internet)' }));
-    tools.push(btn('Paste there', 'clip', pasteToPi, { title: `Put what was copied here on ${vnc.name}’s clipboard` }));
+    // (1.46) a work PC: Ctrl+Alt+Del (its agent hands it to Windows: the sign-in screen, Task Manager…); no clipboard yet
+    if (vnc.work) tools.push(btn('Ctrl+Alt+Del', 'keyboard', () => vnc.rfb?.sendCtrlAltDel(), { title: `Ctrl+Alt+Del on ${vnc.name}` }));
+    else tools.push(btn('Paste there', 'clip', pasteToPi, { title: `Put what was copied here on ${vnc.name}’s clipboard` }));
     if (vnc.piClip) tools.push(btn('Copy', 'copy', copyFromPi, { cls: 'attn', title: `Copy what was copied on ${vnc.name}` }));
     if (document.fullscreenEnabled) tools.push(btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', document.fullscreenElement ? 'shrink' : 'expand', toggleFullscreen));
   }

@@ -160,7 +160,7 @@ const SETTING_DEFAULTS = { movedTo: '', publicUrl: '', tailscaleSignIn: true, re
 const ENV_OWNERS = (env.BEAM_TAILSCALE_OWNERS || '').split(',').map(normalizeLogin).filter(Boolean);
 
 // (1.22) beam-linux.js: Beam for Linux (the command-line client made by linux/build.mjs, signed like Beam.exe)
-const APPS = { windows: 'Beam.exe', android: 'beam.apk', linux: 'beam-linux.js' };
+const APPS = { windows: 'Beam.exe', android: 'beam.apk', linux: 'beam-linux.js', work: 'BeamWork.exe' }; // (1.46: the work agent)
 
 const MIME = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
@@ -1126,9 +1126,11 @@ function keyMatches(candidate) {
   return crypto.timingSafeEqual(sha256raw(candidate), sha256raw(KEY));
 }
 
-function newTokenRecord({ device = null, via, session = false, scope = null, origin = null, platform = null, keyHash = null, claimed = false, trusted = false }) {
+function newTokenRecord({ device = null, via, session = false, scope = null, origin = null, platform = null, keyHash = null, claimed = false, trusted = false, work = false }) {
   // (1.25) trusted: made on purpose (see isTrusted); every sign-in made from 1.25 on says so either way
-  const record = { device, created: now(), lastUsed: now(), via, user: 'owner', role: 'owner', trusted: Boolean(trusted) };
+  // (1.46) work: a work PC's sign-in, never trusted (see workOf)
+  const record = { device, created: now(), lastUsed: now(), via, user: 'owner', role: 'owner', trusted: Boolean(trusted) && !work };
+  if (work) record.work = true;
   if (session) record.session = true;
   if (scope) record.scope = scope;
   if (origin && origin !== via) record.origin = origin;
@@ -1230,8 +1232,9 @@ function claimableId(id, keyHash, how, trusted = true, own = false) {
 // a Tailscale sign-in that took over an existing device); a token used with the key becomes key-bound.
 function deviceKeySeen(auth, device, keyHash, req, url) {
   if (!device.keyHash) {
-    const own = auth.via === 'master' || (auth.via === 'token' && tokenPlatform(auth.token) === 'windows' && !auth.token.claimed);
-    if (!own || explicitPlatform(req, url) !== 'windows' || device.platform !== 'windows') return;
+    const keyed = ['windows', 'work'].includes(device.platform) ? device.platform : null; // (1.46: the work agent too)
+    const own = auth.via === 'master' || (auth.via === 'token' && tokenPlatform(auth.token) === keyed && !auth.token.claimed);
+    if (!keyed || !own || explicitPlatform(req, url) !== keyed) return;
     device.keyHash = keyHash;
     persistDevices();
     log.info(`${device.name}'s Beam app proves itself with its device key from now on`);
@@ -1311,7 +1314,7 @@ function redeemPairing(hash, req) {
   const raw = claimableId(rawDeviceIdOf(req, new URL(req.url, 'http://beam')), key, 'pairing link', trusted);
   tokenStore.tokens[hash] = newTokenRecord({
     device: raw ? resolveAlias(raw) : null, via: 'pairing', platform: explicitPlatform(req, new URL(req.url, 'http://beam')) || 'other',
-    keyHash: raw && key && devices[resolveAlias(raw)]?.keyHash === key ? key : null, trusted,
+    keyHash: raw && key && devices[resolveAlias(raw)]?.keyHash === key ? key : null, trusted, work: pairing.work === true,
   });
   indexTokens();
   persistTokens();
@@ -1499,7 +1502,7 @@ function deviceNameOf(req, url) {
 }
 
 // Beam apps; a browser on the same machine as one of these is linked to it.
-const APP_PLATFORMS = new Set(['windows', 'android', 'ios', 'mac', 'linux', 'cli']);
+const APP_PLATFORMS = new Set(['windows', 'android', 'ios', 'mac', 'linux', 'cli', 'work']); // (1.46: work, Beam's work agent)
 // Apps a person installs; only these count for "the app was reinstalled" (never the CLI, which can run anywhere).
 const GUI_PLATFORMS = new Set(['windows', 'android', 'ios', 'mac', 'linux']);
 
@@ -1760,6 +1763,7 @@ function deviceList() {
         id: d.id, name: d.name, platform: d.platform, online: isOnline(d.id), lastSeen: d.lastSeen, user: d.user || 'owner',
         ...(d.id === host && { host: true, ...(!isOnline(d.id) && { pcOn: ownPcOn(d) }) }), // (1.42.1) Beam's server runs on it
         ...(d.appVersion && { appVersion: d.appVersion }),
+        ...(d.work && { work: true }), // (1.46)
         signedIn: signedIn.has(d.id), ...(d.temporary && { temporary: true }), trusted: trusted.has(`${d.id}|${d.platform}`),
         ...(signIns.get(d.id) > 1 && { signIns: signIns.get(d.id) }),
         ...(d.status && { status: publicStatus(d.status) }),
@@ -1836,7 +1840,9 @@ function resolveTargets(raw, self = null) {
   return [...ids];
 }
 
-function targetsFromRequest(req, url, bodyTo) {
+const targetsFromRequest = (req, url, bodyTo) => checkWorkTargets(req, url, rawTargetsFromRequest(req, url, bodyTo)); // (1.46)
+
+function rawTargetsFromRequest(req, url, bodyTo) {
   if (bodyTo !== undefined && bodyTo !== null) return resolveTargets(bodyTo, deviceIdOf(req, url));
   const header = req.headers['x-beam-to'];
   if (header) {
@@ -1845,6 +1851,261 @@ function targetsFromRequest(req, url, bodyTo) {
     return resolveTargets(value, deviceIdOf(req, url));
   }
   return resolveTargets(url.searchParams.get('to') || '', deviceIdOf(req, url));
+}
+
+// ---------------------------------------------------------------- work PCs (1.46)
+
+// (Beam 1.46, the user: "a beam for work part of this app, for computers like the security desktop and things like that,
+// where I don't want them to be able to message or see my computers and everything but I still want to be able to
+// monitor the computers and remote in from any of them if needed and all those other good remote features"; his picks:
+// they control nothing; then: a separate work-only app (the work agent, a system service) controlled from his current
+// Beam; plan Beam-dev\plan\work-pcs-1203.md.)
+// A work PC is controlled, watched and helped like any PC, but its own sign-ins see nothing of Beam: no device but itself,
+// no messages, no alerts, no settings; they control nothing; they are never trusted. What makes one: the device's `work`; a sign-in marked `work`
+// (a work pairing link, an approval as a work PC, the enrollment key, a link from a work sign-in); or its Tailscale
+// machine: one tagged settings.workTag (tag:work) or a work device's. Every request from such a machine is a work one,
+// whatever it signs in with (a browser there too), so the people at the PC can't get round it with another sign-in.
+const WORK_TAG_DEFAULT = 'tag:work';
+const workTag = () => (typeof settings.workTag === 'string' && /^tag:[a-z0-9-]{1,50}$/i.test(settings.workTag) ? settings.workTag.toLowerCase() : WORK_TAG_DEFAULT);
+const WORK_REFUSED = 'This is a work PC: Beam here only keeps it reachable for remote help';
+const WORK_SIGN_IN = 'This is a work PC: it signs in to Beam with the work enrollment key, a work pairing link or an approval';
+const WORK_GRANT_MS = 10 * 60e3; // how long a work PC may send files to a device that asked it for some
+
+function isWorkDevice(id) {
+  return Boolean(id && devices[resolveAlias(id)]?.work);
+}
+
+// The Tailscale machines of work PCs (tsIndex keys and addresses), worked out again only when the tailnet list or a
+// device's `work` changed.
+let workRev = 0;
+let workKeys = { at: -1, rev: -1, keys: new Set() };
+function workMachineKeys() {
+  if (workKeys.at === tsIndexAt && workKeys.rev === workRev) return workKeys.keys;
+  const keys = new Set();
+  const tag = workTag();
+  for (const [, e] of tsIndex) if (!e.self && e.tags?.includes(tag)) keys.add(e.key);
+  for (const d of Object.values(devices)) {
+    if (!d.work) continue;
+    if (d.machine && d.machine !== 'host') keys.add(d.machine); // where it last asked from (touchDevice)
+    for (const ip of d.tsNode?.ips || []) {
+      const e = tsIndex.get(ip);
+      if (e?.self) continue;
+      keys.add(ip);
+      if (e) keys.add(e.key);
+    }
+  }
+  workKeys = { at: tsIndexAt, rev: workRev, keys };
+  return keys;
+}
+
+// Is the request from a work PC's machine? Never the server's own.
+function workMachine(req) {
+  const m = machineOf(req);
+  return Boolean(m && m !== 'host' && workMachineKeys().has(m));
+}
+
+const machineTagged = d => [d?.machine, ...(d?.tsNode?.ips || [])].some(ip => ip && ip !== 'host' && tsIndex.get(ip)?.tags?.includes(workTag()));
+
+// Is this request a work PC's (handle decides once, before the routes)?
+const workOf = (req, auth, id) => Boolean(auth.token?.work || isWorkDevice(id) || isWorkDevice(auth.deviceId) || workMachine(req));
+
+// A work request's sign-in becomes a work one for good (never trusted again).
+function holdWorkSignIn(auth) {
+  if (auth.via !== 'token' || (auth.token.work && !auth.token.trusted)) return;
+  auth.token.work = true;
+  auth.token.trusted = false;
+  persistTokens();
+}
+
+// Its device becomes a work PC, unless the device also has sign-ins that aren't work ones (then only this one is held).
+function flagWorkDevice(auth, id) {
+  const d = id && devices[id];
+  if (!d || d.work) return;
+  const others = Object.values(tokenStore.tokens).some(t => t !== auth.token && !t.work && !t.scope && t.device && resolveAlias(t.device) === id && !tokenExpired(t));
+  if (!others) setWork(d, true, 'its sign-in is a work PC’s');
+}
+
+function setWork(d, on, by) {
+  if (on) d.work = { since: now(), by };
+  else delete d.work;
+  workRev++;
+  persistDevices();
+  log.info(`${d.name} is ${on ? 'a work PC now' : 'one of your devices again'} (${by})`);
+  broadcastDevices();
+}
+
+// What a work PC's sign-in may use: its own reports and answers, being controlled, its updates, the files it's sent
+// (remote control's Files → Send) and sends back (to a device that asked).
+const WORK_ROUTES = new Set([
+  'getMe', 'info', 'getDevices', 'putStatus', 'putDeviceSettings', 'putDeviceBackup', 'getDeviceBackups',
+  'getHistorySince', 'postHistory', 'postDeviceLog', 'postCollect', 'postCommandOutput', 'postDeviceFiles', 'reportApps',
+  'listApps', 'getAppFile', 'listRemoteControl', 'signalRemoteControl', 'leaseRemoteControl', 'endRemoteControl',
+  'speedDown', 'speedUp', 'speedResult', 'listItems', 'ackSome', 'getItem', 'getItemText', 'ackItem', 'getThumb', 'putThumb',
+  'postText', 'postFile', 'getFile', 'createUpload', 'getUpload', 'putChunk', 'cancelUpload', 'events', 'pokeStream',
+  'getUpdates', 'downloadApp',
+]);
+// Of those, the ones about one item (its id first in the path) or one upload: only its own.
+const WORK_ITEM_ROUTES = new Set(['getItem', 'getItemText', 'ackItem', 'getThumb', 'putThumb', 'getFile']);
+const WORK_UPLOAD_ROUTES = new Set(['getUpload', 'putChunk', 'cancelUpload']);
+const workConcerns = (x, id) => Boolean(x && (x.from === id || (Array.isArray(x.to) && x.to.includes(id))));
+
+// Files from a work PC go only to a device that asked it for them: the viewer of a session with it (Files → Get), a
+// shared folders copy, a collect. Files to a work PC go to it alone (it has no chat).
+const workGrants = new Map(); // "<work PC>><device>" -> until
+function grantWork(workId, toId) {
+  if (!isWorkDevice(workId) || !toId || isWorkDevice(toId)) return;
+  workGrants.set(`${workId}>${toId}`, now() + WORK_GRANT_MS);
+  if (workGrants.size > 500) for (const [k, until] of workGrants) if (until < now()) workGrants.delete(k);
+}
+function workMaySendTo(workId, toId) {
+  if ((workGrants.get(`${workId}>${toId}`) || 0) > now()) return true;
+  for (const x of rcSessions.values()) if (x.host === workId && x.viewer === toId) return true;
+  return false;
+}
+function checkWorkTargets(req, url, to) {
+  const auth = authOf(req);
+  if (auth?.work) {
+    const me = deviceIdOf(req, url);
+    if (to.length !== 1 || !workMaySendTo(me, to[0])) throw httpError(403, 'A work PC sends files only to a device that asked it for them', { reason: 'work' });
+    return to;
+  }
+  if (to.length > 1 && to.some(isWorkDevice)) throw httpError(400, 'Send to a work PC on its own (it has no chat: files reach it through remote control)', { reason: 'work' });
+  return to;
+}
+
+// What a work PC's stream hears of an event (null: nothing). `targeted`: sent to its device on purpose (sendTo).
+const WORK_HEARS = new Set(['app-update', 'refresh', 'moved']);
+function workView(c, event, data, targeted) {
+  if (event === 'devices') return { ...data, devices: (data.devices || []).filter(d => d.id === c.deviceId) };
+  if (event === 'rc-sessions') return { ...data, sessions: (data.sessions || []).filter(s => s.host === c.deviceId) };
+  if (event === 'item' || event === 'upload') return workConcerns(data, c.deviceId) ? data : null;
+  if (event === 'update' || event === 'upload-done' || event === 'upload-cancelled') return workConcerns(findItem(data.id) || uploads.get(data.id), c.deviceId) ? data : null;
+  if (event === 'ring') return data.device === c.deviceId ? data : null;
+  if (/^(notification|inbox|login-request|alert)/.test(event)) return null;
+  return targeted || WORK_HEARS.has(event) ? data : null;
+}
+
+// /api/info for a work PC: what its app needs, nothing about the owner or the server's other business.
+async function workInfo(res) {
+  const apps = Object.fromEntries(Object.entries(APPS).map(([k, f]) => [k, fs.existsSync(path.join(DIST_DIR, f))]));
+  send(res, 200, {
+    version: VERSION, api: API_VERSION, serverId: SERVER_ID, features: FEATURES, maxUpload: MAX_UPLOAD, chunkSize: CHUNK_SIZE,
+    maxChunkSize: MAX_CHUNK, publicUrl: (await publicBase()) || null, urls: knownUrls(), moving: isFrozen(), apps,
+    settings: { appearance: appearanceOf(settings.appearance) }, work: true,
+  });
+}
+
+// ---- making and unmaking work PCs, the enrollment key
+
+// PUT /api/devices/{id}/work { work: true|false } (a trusted sign-in): a PC becomes a work PC, or one of yours again.
+async function putDeviceWork(req, res, [id], url) {
+  const auth = authOf(req);
+  if (!isTrusted(auth)) throw notTrusted('make a PC a work PC');
+  const body = await readJson(req);
+  if (typeof body.work !== 'boolean') throw httpError(400, 'Expected {"work": true|false}');
+  const d = targetDevice(id);
+  const me = resolveAlias(deviceIdOf(req, url) || '');
+  if (d.id === me) throw httpError(400, 'Not this device: make it a work PC from another of your devices');
+  if (body.work && d.id === ownPc()?.id) throw httpError(400, 'Beam’s server runs on this PC: it can’t be a work PC');
+  if (!body.work && machineTagged(d)) throw httpError(409, `${d.name}’s Tailscale machine has ${workTag()}: take the tag off in Tailscale first`, { reason: 'tagged' });
+  if (body.work !== Boolean(d.work)) {
+    for (const t of Object.values(tokenStore.tokens)) {
+      if (!t.device || resolveAlias(t.device) !== d.id) continue;
+      if (body.work) { t.work = true; t.trusted = false; } else delete t.work;
+    }
+    persistTokens();
+    for (const c of clients) if (c.deviceId === d.id) { c.work = body.work; if (body.work) c.trusted = false; }
+    if (body.work) for (const x of [...rcSessions.values()]) if (x.viewer === d.id) endRcSession(x, 'revoked', me);
+    setWork(d, body.work, nameOf(me) || 'a device');
+  }
+  send(res, 200, { work: body.work });
+}
+
+// The enrollment key (for installing many work PCs at once, through ESET): reusable for `max` PCs until it expires, only
+// from a machine tagged tag:work (unless made for any), a work sign-in each time. Kept hashed; shown once.
+function enrollSecret(secret, req) {
+  if (typeof secret !== 'string' || !secret.startsWith('be_')) return null;
+  const hash = sha256hex(secret);
+  const e = (settings.workEnroll || []).find(x => x.hash === hash);
+  if (!e) return null;
+  if (e.expires < now()) return { refused: 'This work enrollment key has run out: make a new one in Settings → Work PCs' };
+  if (e.used >= e.max) return { refused: 'This work enrollment key has been used for as many PCs as it was made for' };
+  if (!e.anyMachine && !workMachine(req)) return { refused: `This work enrollment key only works on a Tailscale machine tagged ${workTag()}` };
+  e.used++;
+  persistSettings();
+  return { via: 'enroll', work: true, trusted: false };
+}
+const publicEnroll = e => ({ id: e.id, created: e.created, expires: e.expires, used: e.used, max: e.max, anyMachine: Boolean(e.anyMachine), by: e.by || null });
+
+function requireWorkOwner(req, url, what) {
+  const auth = authOf(req);
+  if (auth.session) throw httpError(403, `A sign-in for this browser session only can’t ${what}`, { reason: 'temporary' });
+  if (!isTrusted(auth)) throw notTrusted(what);
+}
+
+// GET /api/work: the tag and the enrollment keys (never their secrets).
+function getWork(req, res, _m, url) {
+  requireWorkOwner(req, url, 'look after work PCs');
+  send(res, 200, { tag: workTag(), enroll: (settings.workEnroll || []).filter(e => e.expires > now()).map(publicEnroll) });
+}
+
+// POST /api/work/enroll { days?: 1-30 (7), max?: 1-100 (10), anyMachine?: bool } → { key, … }, shown this once.
+async function postWorkEnroll(req, res, _m, url) {
+  requireWorkOwner(req, url, 'make a work enrollment key');
+  const body = await readJson(req, { optional: true });
+  const days = body.days === undefined ? 7 : Number(body.days);
+  const max = body.max === undefined ? 10 : Number(body.max);
+  if (!Number.isInteger(days) || days < 1 || days > 30) throw httpError(400, 'days must be 1 to 30');
+  if (!Number.isInteger(max) || max < 1 || max > 100) throw httpError(400, 'max must be 1 to 100');
+  if (body.anyMachine !== undefined && typeof body.anyMachine !== 'boolean') throw httpError(400, 'anyMachine must be true or false');
+  const key = randomSecret('be_', 24);
+  const list = (settings.workEnroll || []).filter(e => e.expires > now()).slice(-19);
+  const e = { id: crypto.randomBytes(4).toString('hex'), hash: sha256hex(key), created: now(), expires: now() + days * 86400e3, used: 0, max, ...(body.anyMachine && { anyMachine: true }), by: nameOf(deviceIdOf(req, url)) || null };
+  settings.workEnroll = [...list, e];
+  persistSettings();
+  log.info(`${e.by || 'A device'} made a work enrollment key (${max} PC${max === 1 ? '' : 's'}, ${days} day${days === 1 ? '' : 's'}${e.anyMachine ? ', any machine' : `, ${workTag()} machines only`})`);
+  send(res, 201, { key, ...publicEnroll(e) });
+}
+
+// DELETE /api/work/enroll/{id}: that key stops working (the PCs it added stay).
+function deleteWorkEnroll(req, res, [id], url) {
+  requireWorkOwner(req, url, 'remove a work enrollment key');
+  const before = (settings.workEnroll || []).length;
+  settings.workEnroll = (settings.workEnroll || []).filter(e => e.id !== id);
+  if (settings.workEnroll.length !== before) {
+    persistSettings();
+    log.info(`${nameOf(deviceIdOf(req, url)) || 'A device'} removed a work enrollment key`);
+  }
+  send(res, 204);
+}
+
+// ---------------------------------------------------------------- power (1.46, the work agent)
+// The user (2026-12-03): "remote restart … all of those IT IT things". POST /api/devices/{id}/power { action: restart |
+// shutdown | signout | lock | cancel, delay?: seconds (0-3600, 60), message? } from a trusted, lasting sign-in, to a work
+// PC whose agent is connected: the `power` event to its own streams only. Restart and shut down show whoever is at the PC
+// Windows' own notice with the time left (cancel takes it back).
+const POWER_ACTIONS = { restart: 'restart', shutdown: 'shut down', signout: 'sign out', lock: 'lock', cancel: 'cancel the restart or shutdown of' };
+const powerLimit = new Limiter(20, 60_000); // per asking device
+async function powerDevice(req, res, [id], url) {
+  const auth = authOf(req);
+  if (auth.session) throw httpError(403, 'A sign-in for this browser session only can’t restart or shut down a PC', { reason: 'temporary' });
+  if (!isTrusted(auth)) throw notTrusted('restart or shut down a PC');
+  const body = await readJson(req);
+  const action = String(body.action || '');
+  if (!Object.hasOwn(POWER_ACTIONS, action)) throw httpError(400, 'action must be restart, shutdown, signout, lock or cancel');
+  const delay = body.delay === undefined ? 60 : Number(body.delay);
+  if (!Number.isInteger(delay) || delay < 0 || delay > 3600) throw httpError(400, 'delay must be 0 to 3600 seconds');
+  if (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 400)) throw httpError(400, 'message must be text, at most 400 characters');
+  const pc = targetDevice(id);
+  if (pc.platform !== 'work') throw httpError(409, `${pc.name} isn’t a work PC with Beam’s work agent`, { reason: 'not-work' });
+  if (!pc.rcMachine || !appOnline(pc.id)) throw httpError(409, `${pc.name}’s work agent isn’t connected right now`, { reason: 'offline' });
+  const me = resolveAlias(deviceIdOf(req, url) || '');
+  if (powerLimit.blocked(me)) throw httpError(429, 'Too many; try again in a minute');
+  powerLimit.hit(me);
+  const data = { id: crypto.randomBytes(8).toString('hex'), action, delay, by: nameOf(me) || 'one of your devices', ...(body.message && { message: statusText(body.message).slice(0, 400) }) };
+  sendToPc(pc.id, 'power', data);
+  log.info(`${whoName(me)} asked ${pc.name} to ${POWER_ACTIONS[action]}${action === 'restart' || action === 'shutdown' ? ` in ${delay} s` : ''}`);
+  send(res, 202, { action, delay });
 }
 
 // ---------------------------------------------------------------- owners (Tailscale sign-in)
@@ -2726,7 +2987,8 @@ function capabilitiesOf(device, ts = tailscaleOf(device)) {
   return {
     ring: (device.platform === 'android' || device.platform === 'windows') && versionAtLeast(device.appVersion, RING_MIN_VERSION),
     wake: Boolean(device.status?.macs?.length),
-    remoteDesktop: device.platform === 'windows' && device.status?.remoteDesktop === true && Boolean(ts?.dns || ts?.ip),
+    remoteDesktop: (device.platform === 'windows' || device.platform === 'work') && device.status?.remoteDesktop === true && Boolean(ts?.dns || ts?.ip),
+    ...(device.platform === 'work' && { power: Boolean(device.rcMachine) && isOnline(device.id) }), // (1.46) the work agent: restart, shut down, sign out, lock
     remoteControl: rcAllowed(device) && device.status?.locked !== true,
     log: canSendLog(device), // (1.20) its Beam app sends its log when asked
     apps: canInstallApps(device), // (1.21) its Beam app installs Beam's apps (once allowed there)
@@ -2780,6 +3042,7 @@ async function putStatus(req, res, _m, url) {
   device.status = status;
   if (first) log.info(`${device.name} reports its status: ${describeStatus(status)}`);
   if (changes.remoteControl === true && !device.rcMachine) await rcBind(device, req, url);
+  else if (device.platform === 'work' && !device.rcMachine) await rcBind(device, req, url); // (1.46) the work agent: from its first report
   if (changes.remoteControl !== undefined) rcSwitchReported(device, allowed);
   if (changes.commands !== undefined && (changes.commands === true) !== commandsWere) { // (1.32)
     log.info(`${device.name} ${changes.commands === true ? 'runs commands from the devices that may control it now' : 'no longer runs commands'}`);
@@ -3164,7 +3427,7 @@ function offlineReason(device) {
   const state = tsStateOf(tailscaleOf(device)?.ip);
   if (!state) return '';
   if (state.expired) return ': its Tailscale sign-in has run out';
-  if (state.online) return device.platform === 'windows' ? ': the PC is still on Tailscale, so Beam itself isn\'t running there' : ': it\'s still on Tailscale, so Beam itself isn\'t connected';
+  if (state.online) return device.platform === 'windows' || device.platform === 'work' ? ': the PC is still on Tailscale, so Beam itself isn\'t running there' : ': it\'s still on Tailscale, so Beam itself isn\'t connected';
   return ': Tailscale can\'t reach it either (off, asleep or without internet)';
 }
 
@@ -3846,7 +4109,7 @@ const LOG_MAX_BYTES = 1024 * 1024;
 const LOG_ANSWER_MS = FAST_TIMEOUTS ? 4000 : 30_000;
 const logAsks = new Map(); // request id -> { target, done(log) }
 
-const canSendLog = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, LOG_APP_MIN))
+const canSendLog = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, LOG_APP_MIN)) || d?.platform === 'work' // (1.46)
   || (d?.platform === 'linux' && Boolean(d.appVersion)); // (1.22) Beam for Linux, from its first version
 
 // POST /api/devices/{id}/log: { name, text, size, at }, or 409 when it can't (too old, offline, didn't answer in time).
@@ -3992,6 +4255,7 @@ async function askCollect(req, res, [id], url) {
   collectLimit.hit(me);
   const askId = crypto.randomBytes(8).toString('hex');
   const by = { id: me, name: nameOf(me) || deviceNameOf(req, url) || 'A device' };
+  grantWork(target.id, me); // (1.46) a work PC may send what it pulls back to the asker
   const got = await new Promise(resolve => {
     const timer = setTimeout(() => resolve(null), COLLECT_ANSWER_MS + (params.sample || 0) * 1000); // (1.42: a sample's own seconds too)
     collectAsks.set(askId, { target: target.id, done: a => { clearTimeout(timer); resolve(a); } });
@@ -4057,10 +4321,12 @@ const cmdStats = { started: 0, refused: 0, ended: 0, stopped: 0, lost: 0 };
 let cmdPinger = null;
 
 const commandsApp = d => d?.platform === 'windows' && versionAtLeast(d.appVersion, CMD_APP_MIN);
-const canRunCommands = d => commandsApp(d) && rcAllowed(d) && d.status?.commands === true;
+// (1.46) The work agent takes commands whenever it's tied to its machine (it's the user's own IT agent: no switch at the PC).
+const canRunCommands = d => (d?.platform === 'work' ? Boolean(d.rcMachine) && !d.rcDisable : commandsApp(d) && rcAllowed(d)) && d.status?.commands === true;
 const cmdOpen = run => run.state !== 'ended';
 
 function commandsOff(pc) {
+  if (pc.platform === 'work') return `${pc.name}’s work agent isn’t ready for commands yet (it hasn’t reported from its machine)`; // (1.46)
   if (pc.platform !== 'windows') return `${pc.name} can’t run commands (only PCs with the Beam app for Windows can)`;
   if (!commandsApp(pc)) return `${pc.name} needs the Beam app ${CMD_APP_MIN} or later to run commands`;
   if (!rcAllowed(pc)) return `Remote control is off on ${pc.name}: commands go only to the devices that may control it (both are turned on at that PC)`;
@@ -4251,6 +4517,7 @@ async function runCommand(req, res, [id], url) {
   cmdStats.started++;
   const request = {
     id: runId, from: me, by: nameOf(me), at: run.at, shell: body.shell, command,
+    ...(pc.platform === 'work' && body.as === 'user' && { as: 'user' }), // (1.46) the work agent: as SYSTEM unless asked for the user at the screen
     viewer: { ip: tailscale.isTailscaleIp(ip) ? ip : you.ip4 || you.ip6, ip4: you.ip4, ip6: you.ip6, node: you.node, user: you.user, platform: viewer.platform || null },
   };
   cmdWatch(run, req, res, 0);
@@ -4717,6 +4984,7 @@ async function askDeviceFiles(req, res, [id], url) {
 // (sent as a .zip of what's shown in it). → { sending, skipped: [{ n, why }] }.
 async function askDeviceFilesCopy(req, res, [id], url) {
   const body = await filesBody(req, ['share', 'path', 'names']);
+  grantWork(targetDevice(id).id, resolveAlias(deviceIdOf(req, url) || '')); // (1.46) a work PC may send these back
   const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path);
   const names = sharesLib.namesOf(body.names);
   const { target, by, got } = await askFiles(req, url, id, 'files-copy', { share, path, names });
@@ -5311,8 +5579,14 @@ function sendTo(ids, event, data, { trustedOnly = false } = {}) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const c of clients) {
     if (!c.deviceId || !ids.has(c.deviceId) || c.res.writableEnded || c.res.destroyed || (trustedOnly && !c.trusted)) continue;
+    let m = msg;
+    if (c.work) { // (1.46)
+      const v = workView(c, event, data, true);
+      if (v === null) continue;
+      if (v !== data) m = `event: ${event}\ndata: ${JSON.stringify(v)}\n\n`;
+    }
     c.events++;
-    writeTo(c, msg);
+    writeTo(c, m);
   }
 }
 
@@ -5631,6 +5905,7 @@ async function answerPhoneRequest(req, res, [id], url) {
 async function putDeviceSettings(req, res, [id], url) {
   const target = id ? targetDevice(id) : devices[deviceIdOf(req, url)];
   if (!target) throw httpError(400, 'X-Beam-Device-Id is required');
+  if (authOf(req).work && target.id !== resolveAlias(deviceIdOf(req, url) || '')) throw httpError(403, WORK_REFUSED, { reason: 'work' }); // (1.46)
   const body = await readJson(req);
   const unknown = Object.keys(body).filter(k => k !== 'phoneNotifications' && k !== 'appearance');
   if (unknown.length) throw httpError(400, `Unknown device setting: ${unknown.join(', ')}`);
@@ -5714,6 +5989,7 @@ async function putDeviceBackup(req, res, _m, url) {
 function getDeviceBackups(req, res, [id], url) {
   if (authOf(req).session) throw httpError(403, 'A sign-in for this browser session only can’t read backups');
   const target = id ? targetDevice(id) : devices[deviceIdOf(req, url)];
+  if (authOf(req).work && target && target.id !== resolveAlias(deviceIdOf(req, url) || '')) throw httpError(403, WORK_REFUSED, { reason: 'work' }); // (1.46)
   if (!target) throw httpError(400, 'X-Beam-Device-Id is required');
   send(res, 200, { device: target.id, name: target.name, backups: target.backups || [] });
 }
@@ -5771,7 +6047,7 @@ const rcStats = { started: 0, refused: 0, ended: {} };
 
 // What the PC allows: the Beam app for Windows 1.6+ (or, 1.23, Beam for Linux 1.2+) with "Allow remote control" on, tied
 // to its machine, and not turned off from another device since (a disable that hasn't reached it yet).
-const rcAllowed = d => (d.platform === 'windows' ? versionAtLeast(d.appVersion, RC_MIN_VERSION) : d.platform === 'linux' && versionAtLeast(d.appVersion, RC_LINUX_MIN_VERSION))
+const rcAllowed = d => (d.platform === 'windows' ? versionAtLeast(d.appVersion, RC_MIN_VERSION) : d.platform === 'work' || (d.platform === 'linux' && versionAtLeast(d.appVersion, RC_LINUX_MIN_VERSION))) // (1.46: the work agent)
   && d.status?.remoteControl === true && !d.rcDisable && Boolean(d.rcMachine);
 
 // Every /api/rc route: a device signed in for good (a session-only sign-in on a borrowed computer can't).
@@ -5794,7 +6070,7 @@ function rcCaller(req, url) {
 // a browser signed in by Tailscale identity or because a Beam app runs on the same machine (any Windows account on
 // that machine gets those), nor the CLI. And a Beam app's own requests (bearer) say which Windows account they come
 // from (X-Beam-Profile). (1.23) Beam for Linux's sign-in counts like the Android app's.
-const RC_APP_PLATFORMS = new Set(['windows', 'android', 'linux']);
+const RC_APP_PLATFORMS = new Set(['windows', 'android', 'linux', 'work']);
 const RC_EXPLICIT = new Set(['password', 'pairing', 'login-request', 'key', 'migration']);
 
 function rcSignInOk(auth) {
@@ -5815,7 +6091,7 @@ function rcIneligible(req, url) {
 
 // The PC is its Beam app for Windows: the master key, or a sign-in made for Windows. (1.23) A Linux computer is its Beam
 // for Linux: a sign-in made for it (not an automatic one, as for Android).
-const rcPcSignIn = auth => auth?.via === 'master' || (auth?.via === 'token' && ((tokenPlatform(auth.token) === 'windows' && keyBound(auth.token))
+const rcPcSignIn = auth => auth?.via === 'master' || (auth?.via === 'token' && (((tokenPlatform(auth.token) === 'windows' || tokenPlatform(auth.token) === 'work') && keyBound(auth.token))
   || (tokenPlatform(auth.token) === 'linux' && tokenOrigin(auth.token) !== 'autopair')));
 
 const RC_INELIGIBLE = {
@@ -5824,6 +6100,7 @@ const RC_INELIGIBLE = {
   // (1.25, security review R-1)
   trusted: 'This device can’t control PCs until it’s approved: in Beam on your phone or one of your PCs, open Settings → Devices and let it (“Can control PCs and install apps”)',
   linux: 'A computer with Beam for Linux can be controlled, but it doesn’t control other devices',
+  work: 'A work PC can be controlled, but it doesn’t control other devices', // (1.46)
 };
 
 // (1.25) Who may start a session (the viewer): a trusted sign-in, of the Windows app (key-bound), the Android app or a
@@ -5833,6 +6110,7 @@ const RC_INELIGIBLE = {
 const RC_VIEWER_PLATFORMS = new Set(['windows', 'android', 'web']);
 function rcViewerIneligible(req, url, me) {
   const auth = authOf(req);
+  if (auth?.work) return 'work'; // (1.46) the user: work PCs control nothing
   if (devices[me]?.platform === 'linux') return 'linux';
   if (auth?.via !== 'master') {
     const platform = tokenPlatform(auth?.token);
@@ -5920,7 +6198,7 @@ async function rcBind(device, req, url) {
   if (!why) {
     const at = await tailnetIdentity(machine);
     if (!at) why = 'not through Tailscale';
-    else if (!rcOwnerOk(at.user)) why = `from the Tailscale account ${at.user}, which isn't one of this Beam's owners`;
+    else if (!rcOwnerOk(at.user) && !device.work) why = `from the Tailscale account ${at.user}, which isn't one of this Beam's owners`; // (1.46: a work PC's machine is tagged)
     else if (!device.rcMachine) {
       device.rcMachine = { machine, profile, node: at.stableId || null, at: now() };
       log.info(`${device.name}'s remote control is tied to its Beam app on ${at.node || 'its machine'} (${machine === 'host' ? 'this server' : machine})`);
@@ -6100,6 +6378,10 @@ function rcRefused(me, pc, reason, message, status = 409) {
 }
 
 function rcNotAllowed(pc) {
+  if (pc.platform === 'work') { // (1.46) the work agent
+    if (pc.rcDisable) return `Remote control of ${pc.name} was turned off from one of your devices`;
+    return `${pc.name}’s work agent isn’t connected, or hasn’t reported from its machine yet`;
+  }
   if (pc.platform === 'linux') { // (1.23)
     if (!versionAtLeast(pc.appVersion, RC_LINUX_MIN_VERSION)) return `${pc.name} needs Beam for Linux ${RC_LINUX_MIN_VERSION} or later to be controlled`;
     if (pc.status?.remoteControl === true && !pc.rcDisable && !pc.rcMachine) return `${pc.name}'s remote control isn't tied to its Beam for Linux on a Tailscale machine yet`;
@@ -6157,8 +6439,8 @@ async function startRemoteControl(req, res, _m, url) {
     if (pc.id === me) throw rcRefused(me, pc, 'self', "A device can't control itself");
     // (1.23) A Linux computer shares its screen through VNC: the PCs' viewer (the Windows app's viewer window always
     // opens it) moves over to the VNC one when it hears this.
-    if (pc.platform === 'linux' && kind !== 'vnc') throw httpError(409, `${pc.name} shares its screen through VNC`, { reason: 'vnc' });
-    if (kind === 'vnc' && pc.platform !== 'linux') throw httpError(400, 'kind vnc is for computers with Beam for Linux');
+    if ((pc.platform === 'linux' || pc.platform === 'work') && kind !== 'vnc') throw httpError(409, `${pc.name} shares its screen through VNC`, { reason: 'vnc' }); // (1.46: work too)
+    if (kind === 'vnc' && pc.platform !== 'linux' && pc.platform !== 'work') throw httpError(400, 'kind vnc is for computers with Beam for Linux and work PCs');
     if (!rcAllowed(pc)) throw rcRefused(me, pc, 'not-allowed', rcNotAllowed(pc));
     if (kind === 'kvm' && !versionAtLeast(pc.appVersion, RC_KVM_MIN_VERSION)) {
       throw rcRefused(me, pc, 'old-app', `${pc.name} needs the Beam app ${RC_KVM_MIN_VERSION} or later to take another device's keyboard and mouse`);
@@ -6190,7 +6472,7 @@ async function startRemoteControl(req, res, _m, url) {
   if (!you) throw rcRefused(me, pc, 'no-tailscale', 'This device has no Tailscale address the server knows: connect to Beam through Tailscale');
   if (!rcOwnerOk(you.user)) throw rcRefused(me, pc, 'not-owner', `This device's Tailscale account (${you.user}) isn't one of this Beam's owners`, 403);
   if (!host) throw rcRefused(me, pc, 'no-tailscale', `${pc.name} has no Tailscale address the server knows`);
-  if (!rcOwnerOk(host.user)) throw rcRefused(me, pc, 'not-owner', `${pc.name}'s Tailscale account (${host.user}) isn't one of this Beam's owners`);
+  if (!rcOwnerOk(host.user) && !pc.work) throw rcRefused(me, pc, 'not-owner', `${pc.name}'s Tailscale account (${host.user}) isn't one of this Beam's owners`); // (1.46: a work PC's is tagged)
   // The same viewer again (it reloaded) makes way; a kvm session makes way for someone viewing the PC (busy: its app
   // asks again later).
   if (running) endRcSession(running, running.kind === 'kvm' && kind === 'view' ? 'busy' : 'stopped', me);
@@ -6576,9 +6858,15 @@ function broadcast(event, data, urgent = null, only = null) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const c of clients) {
     if (c.res.writableEnded || c.res.destroyed || (only && !only(c))) continue;
+    let m = msg;
+    if (c.work) { // (1.46)
+      const v = workView(c, event, data, false);
+      if (v === null) continue;
+      if (v !== data) m = `event: ${event}\ndata: ${JSON.stringify(v)}\n\n`;
+    }
     c.events++;
-    if (c.mode === 'background' && !(urgent ? urgent(c) : urgentFor(c, event, data))) hold(c, event, data, msg);
-    else writeTo(c, msg);
+    if (c.mode === 'background' && !(urgent ? urgent(c) : urgentFor(c, event, data))) hold(c, event, data, m);
+    else writeTo(c, m);
   }
 }
 
@@ -7204,11 +7492,13 @@ function getMe(req, res, _m, url) {
     ok: true, you, api: API_VERSION, read: (you && readMarks[you]) || {},
     auth: { via: auth.via, user: auth.user, role: auth.role, ...(auth.session && { session: true }), trusted: isTrusted(auth) }, // (1.25)
     machine: name ? { name } : null,
+    ...(auth.work && { work: true }), // (1.46) a work PC's sign-in
   });
 }
 
 function getDevices(req, res, _m, url) {
-  send(res, 200, { devices: deviceList(), you: deviceIdOf(req, url) });
+  const you = deviceIdOf(req, url);
+  send(res, 200, { devices: authOf(req).work ? deviceList().filter(d => d.id === you) : deviceList(), you }); // (1.46: a work PC sees itself)
 }
 
 // (1.25, security review R-2) Another device is removed (and its machine kept from signing back in by itself) only by a
@@ -7266,6 +7556,11 @@ async function putDeviceTrust(req, res, [id], url) {
 // changed after that cursor (items created or changed, ids deleted) or, when that can't be told exactly, the full
 // list with delta: false.
 function listItems(req, res, _m, url) {
+  if (authOf(req).work) { // (1.46) only what was sent to it or by it; always the whole (short) list
+    const me = deviceIdOf(req, url);
+    const own = items.filter(i => workConcerns(i, me)).map(i => jsonOf(listedJson, i, summary));
+    return sendJson(res, 200, `{"items":[${own.join(',')}],"cursor":"${syncCursor()}"${url.searchParams.get('since') === null ? '' : ',"deleted":[],"delta":false'}}`);
+  }
   const since = url.searchParams.get('since');
   const rev = since === null ? -1 : cursorRev(since);
   if (rev < 0) {
@@ -7318,6 +7613,7 @@ async function ackSome(req, res, params, url) {
   for (const id of new Set(ids)) {
     const item = findItem(id);
     if (!item) continue;
+    if (authOf(req).work && !workConcerns(item, deviceId)) continue; // (1.46)
     if (markDelivered(item, deviceId, { quiet: ids.length > 1 })) fresh++;
     delivered[id] = item.delivered || {};
   }
@@ -7394,7 +7690,7 @@ async function forwardItem(req, res, [id], url) {
   const source = findItem(id);
   if (!source) return send(res, 404, { error: 'Not found' });
   const body = await readJson(req);
-  const to = resolveTargets(body.to, deviceIdOf(req, url));
+  const to = checkWorkTargets(req, url, resolveTargets(body.to, deviceIdOf(req, url))); // (1.46)
   const copy = { id: newId(), kind: source.kind, forwardedFrom: source.id };
   // (1.30.2, the review's Low) the same file under a second name counts once (storageUsed): the original's own root
   const shares = linked => { if (linked) copy.sharesFile = source.sharesFile && findItem(source.sharesFile) ? source.sharesFile : source.id; };
@@ -8324,14 +8620,15 @@ async function getUpdates(req, res, _m, url) {
 // only when it starts, every 6 hours and when told: three PCs that reconnected 2 s after a restart's "app-update"
 // broadcast missed it (1.7.1's deploy). Android checks by itself; not repeated there.
 async function offerUpdateOnConnect(client, req, url) {
-  if (platformOf(req, url) !== 'windows') return;
+  const app = platformOf(req, url) === 'work' ? 'work' : 'windows'; // (1.46: the work agent too)
+  if (platformOf(req, url) !== app) return;
   const version = appVersionOf(req, url);
   if (!version) return;
   try {
     const updates = await appUpdates();
     noticeWindowsBuild(updates);
     const mine = offersFor(client.deviceId, updates); // (1.19)
-    const offered = mine.windows?.version;
+    const offered = mine[app]?.version;
     if (!offered || offered === version || !versionAtLeast(offered, version) || client.res.writableEnded) return;
     writeTo(client, `event: app-update\ndata: ${JSON.stringify(mine)}\n\n`);
   } catch {}
@@ -8577,7 +8874,8 @@ async function latest(req, res, _m, url) {
   item ? send(res, 200, await fullItem(item)) : send(res, 404, { error: 'Nothing yet' });
 }
 
-const isFor = (item, deviceId) => (!item.to || item.to.length === 0 || item.to.includes(deviceId)) && item.from !== deviceId;
+// (1.46) "Every device" (no `to`) never includes a work PC: it gets only what is sent to it.
+const isFor = (item, deviceId) => (!item.to || item.to.length === 0 ? !isWorkDevice(deviceId) : item.to.includes(deviceId)) && item.from !== deviceId;
 
 // GET /api/events[?mode=background|foreground][&ping=<seconds>]: the event stream (see "live updates").
 function events(req, res, _m, url) {
@@ -8604,6 +8902,7 @@ function events(req, res, _m, url) {
     temporary: Boolean(auth.session) || Boolean(devices[deviceId]?.temporary), machine, profile,
     credKey: rcCredKey(auth, machine, profile), rcOk: !rcIneligible(req, url), rcPc: rcPcSignIn(auth), rcKey: windowsKeyShown(auth, req),
     trusted: isTrusted(auth), // (1.25: the phone's notifications go only to these; PUT …/trust changes it while open)
+    work: Boolean(auth.work), // (1.46: a work PC's: workView decides what it hears)
   };
   setStreamTimers(client);
   clients.add(client);
@@ -8640,6 +8939,7 @@ function events(req, res, _m, url) {
 }
 
 async function info(req, res) {
+  if (authOf(req)?.work) return workInfo(res); // (1.46)
   const apps = Object.fromEntries(Object.entries(APPS).map(([k, f]) => [k, fs.existsSync(path.join(DIST_DIR, f))]));
   const disk = await diskInfo();
   const fileItems = items.filter(i => i.kind === 'file');
@@ -8703,6 +9003,8 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
+  'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
+  'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
   'collect', // (1.41.0: POST /api/devices/{id}/collect (events, folders, files, file, processes, services, system: read only), the `collect-request` event, POST /api/devices/me/collect, status `collect`, `can.collect`; 1.42.0: pull, counters, processes' sample, file's grep/since/after/gunzip)
   'sha256', // (1.40.0: file items' sha256 (GET /api/items/{id}; GET /api/file's Repr-Digest); an upload takes the sender's (`sha256` at the start, a PUT's or POST /api/file's ?sha256=) and refuses a damaged one: 422 code checksum, upload-cancelled `damaged`)
@@ -8712,13 +9014,13 @@ const FEATURES = [
 // A pairing link for another device: a single-use token that becomes that device's own token (15 minutes). (1.25)
 // trusted: whether the sign-in it makes is (that of the sign-in that made the link; at the server itself, yes).
 // (2026-11-05) At most 20 a device (the oldest go).
-function createPairing(byDevice, trusted = true) {
+function createPairing(byDevice, trusted = true, work = false) {
   const token = randomSecret('bp_', 24);
   if (byDevice) {
     const mine = Object.entries(tokenStore.pairing).filter(([, r]) => r.by === byDevice).sort((a, b) => a[1].created - b[1].created);
     for (const [h] of mine.slice(0, Math.max(0, mine.length - 19))) delete tokenStore.pairing[h];
   }
-  tokenStore.pairing[sha256hex(token)] = { created: now(), expires: now() + PAIRING_TTL, by: byDevice || null, user: 'owner', role: 'owner', trusted: Boolean(trusted) };
+  tokenStore.pairing[sha256hex(token)] = { created: now(), expires: now() + PAIRING_TTL, by: byDevice || null, user: 'owner', role: 'owner', trusted: Boolean(trusted), ...(work && { work: true }) };
   persistTokens();
   return token;
 }
@@ -8745,7 +9047,10 @@ async function pairInfo(req, res, _m, url) {
   requireLasting(req, url, 'add a device');
   // (1.25, security review R-1) The device it adds is as trusted as this one: a link made by an automatic sign-in
   // makes another (Beam for Linux's window, say), never a way round it.
-  const key = createPairing(deviceIdOf(req, url), isTrusted(authOf(req)));
+  // (1.46) ?work=1: a link that adds a work PC (only a trusted sign-in makes one)
+  const work = url.searchParams.get('work') === '1';
+  if (work && !isTrusted(authOf(req))) throw notTrusted('add a work PC');
+  const key = createPairing(deviceIdOf(req, url), isTrusted(authOf(req)), work);
   const lanUrl = lanBase();
   const publicUrl = (await publicBase()) || null;
   const base = publicUrl || lanUrl;
@@ -8963,6 +9268,7 @@ async function login(req, res) {
   let via = null;
   let origin = null;
   let trusted = false; // (1.25) the password and the master key are; a link or a handoff is as trusted as what it came from
+  let work = false; // (1.46) a work PC's sign-in: its link, a work link, the enrollment key
   let platform = signInPlatform(req, url, body);
   let device = typeof body.deviceId === 'string' && DEVICE_ID.test(body.deviceId) ? body.deviceId : rawDeviceIdOf(req, url);
   // A valid link, device token or master key (an app's web view signing in with its own token, say) is no password
@@ -8978,9 +9284,12 @@ async function login(req, res) {
   } else {
     let key = secret;
     try { key = new URL(secret).searchParams.get('key') || secret; } catch {}
-    const linked = linkSecret(key);
+    const enrolled = enrollSecret(key, req); // (1.46)
+    if (enrolled?.refused) return send(res, 403, { error: enrolled.refused, reason: 'work' });
+    const linked = enrolled || linkSecret(key);
     if (linked) {
       via = linked.via;
+      work = linked.work === true;
       origin = linked.origin || null;
       trusted = linked.trusted === true;
       if (linked.platform) platform = linked.platform;
@@ -9008,8 +9317,9 @@ async function login(req, res) {
   }
   const key = deviceKeyOf(req);
   device = claimableId(device ? resolveAlias(device) : null, key, via === 'password' ? 'password' : 'link or key', trusted);
-  const token = issueToken({ device: device ? resolveAlias(device) : null, via, session: !remember, origin, platform, keyHash: device && key && devices[resolveAlias(device)]?.keyHash === key ? key : null, trusted });
-  log.info(`Signed in ${device ? `"${nameOf(resolveAlias(device))}"` : 'a new device'} with ${via === 'password' ? 'the password' : via === 'handoff' ? 'a move handoff' : 'a link or key'} from ${describeWhereSync(req)}${remember ? '' : ' (this session only)'}`);
+  if (workMachine(req)) work = true; // (1.46) every sign-in from a work PC's machine is a work one
+  const token = issueToken({ work, device: device ? resolveAlias(device) : null, via, session: !remember, origin, platform, keyHash: device && key && devices[resolveAlias(device)]?.keyHash === key ? key : null, trusted });
+  log.info(`Signed in ${device ? `"${nameOf(resolveAlias(device))}"` : 'a new device'}${work ? ' as a work PC' : ''} with ${via === 'password' ? 'the password' : via === 'handoff' ? 'a move handoff' : via === 'enroll' ? 'the work enrollment key' : 'a link or key'} from ${describeWhereSync(req)}${remember ? '' : ' (this session only)'}`);
   withdrawRequestsOf(device && resolveAlias(device));
   if (client === 'app') return send(res, 200, { key: token, server: (await publicBase()) || originOf(req), ...(device && { you: resolveAlias(device) }) });
   send(res, 204, '', { 'Set-Cookie': authCookie(req, token, { session: !remember }) });
@@ -9025,12 +9335,12 @@ function linkSecret(secret, { pairingOnly = false } = {}) {
   if (pairing && pairing.expires > now()) {
     delete tokenStore.pairing[hash];
     persistTokens();
-    return { via: 'pairing', trusted: pairing.trusted === true }; // (1.25: as its maker)
+    return { via: 'pairing', trusted: pairing.trusted === true, work: pairing.work === true }; // (1.25: as its maker; 1.46: a work PC's link)
   }
   if (pairingOnly) return null;
   const token = tokenStore.tokens[hash];
   if (token && !tokenExpired(token) && !token.scope) {
-    return { via: 'link', device: token.device && resolveAlias(token.device), origin: tokenOrigin(token), platform: tokenPlatform(token), trusted: token.trusted === true, session: Boolean(token.session) };
+    return { via: 'link', device: token.device && resolveAlias(token.device), origin: tokenOrigin(token), platform: tokenPlatform(token), trusted: token.trusted === true, session: Boolean(token.session), work: token.work === true };
   }
   return null;
 }
@@ -9091,7 +9401,7 @@ function newCode() {
 
 const publicLoginRequest = r => ({
   id: r.id, code: formatCode(r.code), name: r.name, platform: r.platform, where: r.where, createdAt: r.created, expiresAt: r.expires,
-  deviceId: r.deviceId || null, tailscale: r.tailscale || null, purpose: r.purpose, remember: r.remember,
+  deviceId: r.deviceId || null, tailscale: r.tailscale || null, purpose: r.purpose, remember: r.remember, ...(r.work && { work: true }),
 });
 
 function settleLoginRequest(r, status, by) {
@@ -9140,6 +9450,7 @@ async function createLoginRequest(req, res) {
     platform: validPlatform(body.platform) || 'web',
     deviceId: typeof body.deviceId === 'string' && DEVICE_ID.test(body.deviceId) ? body.deviceId : null,
     keyHash: deviceKeyOf(req), // the device key the requester showed, if any
+    work: purpose !== 'move' && workMachine(req), // (1.46) from a work PC's machine: approved only as one
     remember: body.remember !== false,
     purpose,
     ip,
@@ -9219,8 +9530,11 @@ function listLoginRequests(req, res, _m, url) {
 
 async function answerLoginRequest(req, res, [action], url) {
   requireLasting(req, url, action === 'approve' ? 'approve a sign-in' : 'turn down a sign-in'); // (2026-11-05: deny too)
-  const { code } = await readJson(req);
+  const body = await readJson(req);
+  const { code } = body;
   const r = findLoginRequest(code);
+  if (body.work !== undefined && typeof body.work !== 'boolean') throw httpError(400, 'work must be true or false');
+  const work = r.purpose !== 'move' && (r.work || body.work === true); // (1.46) approved as a work PC
   const by = nameOf(deviceIdOf(req, url)) || deviceNameOf(req, url) || 'a signed-in device';
   // (1.25, security review R-1) The sign-in it makes is as trusted as the approver, and a move (a full copy of Beam, its
   // key included) only a trusted device approves: anything that reaches Beam can ask for one and knows its code.
@@ -9236,10 +9550,11 @@ async function answerLoginRequest(req, res, [action], url) {
       scope: r.purpose === 'move' ? 'move' : null,
       platform: r.platform || 'web',
       trusted,
+      work,
     });
   }
   settleLoginRequest(r, action === 'approve' ? 'approved' : 'denied', by);
-  log.info(`Sign-in request from "${r.name}" (${r.where}) ${r.status} by ${by}${r.purpose === 'move' ? ' [move: full copy]' : ''}`);
+  log.info(`Sign-in request from "${r.name}" (${r.where}) ${r.status} by ${by}${r.purpose === 'move' ? ' [move: full copy]' : ''}${action === 'approve' && work ? ' as a work PC' : ''}`);
   send(res, 200, { status: r.status, name: r.name });
 }
 
@@ -9255,6 +9570,7 @@ async function autoPair(req, res) {
     log.warn(`Refused an automatic sign-in at an address that isn't this Beam's (${statusText(requestHost(req)).slice(0, 80)}) from ${describeWhereSync(req)}`);
     return send(res, 403, { error: 'Automatic sign-in only works at this Beam’s own address', reason: 'host' });
   }
+  if (workMachine(req)) return send(res, 403, { error: WORK_SIGN_IN, reason: 'work' }); // (1.46)
   const url = new URL(req.url, 'http://beam');
   const client = body.client === 'app' ? 'app' : 'web';
   let via = null;
@@ -10179,6 +10495,11 @@ const routes = [
   ['POST', '/api/rc/disable', disableRemoteControl],
   ['DELETE', `/api/devices/${DEV}`, forgetDevice],
   ['PUT', `/api/devices/${DEV}/trust`, putDeviceTrust], // (1.25)
+  ['PUT', `/api/devices/${DEV}/work`, putDeviceWork], // (1.46) work PCs
+  ['POST', `/api/devices/${DEV}/power`, powerDevice], // (1.46) the work agent
+  ['GET', '/api/work', getWork],
+  ['POST', '/api/work/enroll', postWorkEnroll],
+  ['DELETE', '/api/work/enroll/([a-f0-9]{8})', deleteWorkEnroll],
   ['POST', `/api/devices/${DEV}/ring`, ringDevice],
   ['POST', `/api/devices/${DEV}/wake`, wakeDevice],
   ['GET', `/api/devices/${DEV}/remote-desktop\\.rdp`, remoteDesktopFile],
@@ -10235,7 +10556,7 @@ const routes = [
   ['DELETE', '/api/move', deleteMove],
   ['GET', '/api/admin/export', exportApi],
   ['POST', '/api/admin/shutdown', adminShutdown],
-  ['GET', '/download/(windows|android|linux)', downloadApp],
+  ['GET', '/download/(windows|android|linux|work)', downloadApp],
 ].map(([method, pattern, handler]) => ({ method, re: new RegExp(`^${pattern}$`), handler, name: handler.name }));
 
 // A token from an approved move may only export and move.
@@ -10487,6 +10808,15 @@ async function handle(req, res) {
       persistTokens();
     }
   }
+  // (1.46) A work PC's request: never trusted, never the master key, only WORK_ROUTES (checked below).
+  if (workOf(req, auth, deviceIdOf(req, url))) {
+    if (auth.via === 'master') {
+      req.routeName = 'work';
+      return send(res, 403, { error: WORK_REFUSED, reason: 'work' });
+    }
+    auth.work = true;
+    holdWorkSignIn(auth);
+  }
   const deviceKey = deviceKeyOf(req);
   if (auth.via === 'token' && !auth.token.device) {
     const raw = claimableId(rawDeviceIdOf(req, url), deviceKey, 'first use', auth.token.trusted === true);
@@ -10506,6 +10836,7 @@ async function handle(req, res) {
   if (auth.source === 'bearer' && deviceKey && device) deviceKeySeen(auth, device, deviceKey, req, url);
   const you = device?.id || deviceIdOf(req, url);
   if (you && raw && you !== raw) res.setHeader('X-Beam-You', you);
+  if (auth.work) flagWorkDevice(auth, you); // (1.46)
   if (auth.via === 'master' && you) offerDeviceToken(req, res, auth, you);
   withdrawRequestsOf(you);
   learnOwner(req, you, auth);
@@ -10519,6 +10850,11 @@ async function handle(req, res) {
     pathMatched = true;
     if (route.method === method) {
       req.routeName = route.name;
+      if (auth.work) { // (1.46)
+        if (!WORK_ROUTES.has(route.name)) return send(res, 403, { error: WORK_REFUSED, reason: 'work' });
+        if (WORK_ITEM_ROUTES.has(route.name) && !workConcerns(findItem(m[1]), you)) return send(res, 404, { error: 'Not found' });
+        if (WORK_UPLOAD_ROUTES.has(route.name) && uploads.get(m[1])?.from !== you) return send(res, 404, { error: 'Not found' });
+      }
       return route.handler(req, res, m.slice(1), url);
     }
   }

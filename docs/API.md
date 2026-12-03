@@ -1654,6 +1654,51 @@ viewer. Unlike a PC's, nothing goes directly between the two devices. Everything
   computer's) and Copy (what was copied on the computer), full screen, Disconnect. `#remote=<id>` for a Linux computer
   moves to it.
 
+### Work PCs and the work agent (1.46)
+Features `work-pcs` and `work-agent`. A **work PC** is looked after from the owner's devices but sees nothing of Beam.
+- **What makes a request a work PC's** (decided before any route): its sign-in is a work one (`work` on the token: made
+  with an enrollment key, a work pairing link, an approval as a work PC, a link from a work sign-in), its device is a work
+  PC (`devices[id].work`), or it comes from a work machine: a Tailscale machine tagged `tag:work` (settings `workTag`), or
+  the machine a work device last used. Never the server's own. Such a request is never trusted (the token's `trusted`
+  goes false for good), the master key is refused, and only these routes answer (else `403 { "reason": "work" }`):
+  `GET /api/me` (`work: true`), `GET /api/info` (only what an app needs: version, api, features, sizes, addresses, apps,
+  `settings.appearance`, `work: true`), `GET /api/devices` (itself only), status, its own settings and backups, history,
+  its log, collect / command / shared-folder answers, apps' reports and files, the rc PC routes (list, signal, lease,
+  end), speed tests, items (only those sent to it alone, or by it), uploads, `GET /api/events`, poke, updates, downloads.
+  A device becomes a work PC at its first work request unless it also has sign-ins that aren't work ones.
+- **Items:** no `to` ("every device") never reaches a work PC (lists, `item` events, `isFor`). A work PC is sent to only
+  alone (`to` with it and another: `400 { "reason": "work" }`). A work PC sends only to one device that asked it in the
+  last 10 minutes (a session's viewer, a shared-folders copy, a collect), else `403 { "reason": "work" }`.
+- **Its stream** hears: events for its own device, `devices` (itself), `rc-sessions` (its own), items and uploads to or
+  from it, `app-update`, `refresh`, `moved`. Never alerts, sign-in requests, the phone's notifications, the inbox,
+  settings, sites.
+- **It controls nothing:** `POST /api/rc/sessions` and commands from a work sign-in: not among its routes; the viewer check
+  says `work`.
+- `PUT /api/devices/{id}/work { "work": true|false }` (trusted): make a PC a work PC (its sign-ins become work ones, its
+  sessions as a viewer end) or one of yours again (`409 { "reason": "tagged" }` while its machine has the tag). Not the
+  device asking, not the server's own PC. Devices list: `work: true`.
+- `GET /api/pair?work=1` (trusted): a pairing link that adds a work PC. Sign-in requests from a work machine say
+  `work: true` and are approved only as one; `POST /api/login-requests/approve { "code", "work": true }` approves any
+  as a work PC.
+- **Enrollment keys** (trusted, lasting): `GET /api/work` → `{ "tag", "enroll": [{ "id", "created", "expires", "used",
+  "max", "anyMachine", "by" }] }`; `POST /api/work/enroll { "days"?: 1-30 (7), "max"?: 1-100 (10), "anyMachine"?: bool }`
+  → `201 { "key": "be_…", …the same fields }` (the key only here; kept hashed); `DELETE /api/work/enroll/{id}` → `204`.
+  `POST /api/login { "secret": "be_…", "client": "app" }` with the device's headers signs in a work PC while the key
+  has uses left and hasn't run out, from a `tag:work` machine unless it was made for any (`403 { "reason": "work" }`
+  says why not).
+- **The work agent** (`work-agent/`, `BeamWork.exe`, a Windows service): platform `work`, its device key and
+  `X-Beam-Profile` like the Windows app's (key-bound: it may be the PC). Its status: `os`, `model`, `storage`, `battery`,
+  `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`; tied to its machine (`rcMachine`) at its
+  first report (a tagged machine's account isn't checked against the owners). `can.power`, `can.commands` (no switch
+  at the PC), `can.log`, `can.remoteDesktop`, `can.remoteControl` (kind `vnc`, as for a Linux computer: the agent's own
+  RFB server, also at the sign-in and lock screens). `/download/work`; `GET /api/updates` has `work` (signed over
+  `beam-work-update\n<version>\n<sha256>\n<size>`); it's told at connect when a newer one is there.
+- **Commands** on a work PC: `POST /api/devices/{id}/commands { "shell", "command", "as"?: "user" }`: as SYSTEM, or as
+  whoever is signed in at the screen (`command-run` carries `as`).
+- `POST /api/devices/{id}/power { "action": "restart"|"shutdown"|"signout"|"lock"|"cancel", "delay"?: 0-3600 (60),
+  "message"?: ≤400 }` (trusted, lasting; a connected work agent) → `202`; the agent hears `power { id, action, delay,
+  by, message? }` (restart and shut down through Windows' shutdown.exe with its notice; cancel = `/a`).
+
 ### Settings (v3)
 | Method & path | Result |
 |---|---|

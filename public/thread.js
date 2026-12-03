@@ -169,6 +169,7 @@ function renderSidebar() {
     if (conv === 'all') { // pinned under All devices (1.33: and Alerts; 1.36: and Weather)
       cursor = placeInboxRow(list, placePhoneRow(list, cursor));
       if (typeof placeWeatherRow === 'function') cursor = placeWeatherRow(list, cursor);
+      if (typeof placeWorkRow === 'function') cursor = placeWorkRow(list, cursor); // (1.46)
     }
   }
   // First start with nothing saved: say the devices are on their way instead of showing "All devices" alone.
@@ -422,7 +423,7 @@ function linkify(node, text) {
 }
 
 function tick(item) {
-  const others = devices.filter(d => d.id !== me.id);
+  const others = devices.filter(d => d.id !== me.id && !d.work); // (1.46: "every device" never reaches a work PC)
   const targets = item.to.length ? item.to : others.map(d => d.id);
   const got = Object.keys(item.delivered || {}).filter(id => id !== me.id);
   if (!got.length) return el('span', { class: 'tick', title: 'Waiting for the other device to pick it up' }, icon('check'), 'Sent');
