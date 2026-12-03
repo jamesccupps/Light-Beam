@@ -261,6 +261,8 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   const key = keyExpiryLine(d.tailscale);
   const up = d.online && historyCache.get(d.id)?.data?.up;
   if (!refresh || !historyCache.has(d.id)) loadHistory(d.id); // (1.18) on every open; a refresh keeps what's there
+  // (1.45) a phone's health: on every open, and again when it reports something newer than what's shown
+  if (s.phone && (!refresh || !phoneCache.has(d.id) || (phoneCache.get(d.id).data?.at || 0) < (s.phone.at || 0))) loadPhone(d.id);
   const power = piPowerLine(s.throttled); // (1.22)
   const speed = piSpeedLine(s.throttled);
   const rows = [
@@ -303,6 +305,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
       other && phoneFeature() && phoneShowable(d) && switchRow('Show phone notifications', phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box))),
     rc.length > 0 && el('div', { class: 'dev-rc' }, ...rc),
     hwbSection(d),
+    phoneSection(d),
     historySection(d),
     other && el('div', { class: 'dev-end' }, el('button', { class: 'btn small-btn ghost danger', type: 'button', onclick: () => removeDevice(d) }, serverHas('tokens') ? 'Sign out…' : 'Forget…'))].filter(Boolean);
   if (refresh) {
@@ -361,6 +364,164 @@ function hwbSection(d) {
     allFine && note(allFine),
     rows.length > 0 && el('ul', { class: 'alert-list history-list' }, ...rows),
     open);
+}
+
+// ---------------------------------------------------------------- a phone's health (1.45, Android 1.24)
+// The user, 2026-12-02: "monitor my phone like we do with hwblackbox ... what's taking all the battery and all the device
+// info and network and everything". The phone's Beam app sends status `phone` (at most every 5 minutes, when it's awake
+// anyway); the server keeps a sample of each for 48 hours and says what's worth a look (GET /api/devices/{id}/phone).
+// Which app uses the battery only Android knows (its Settings → Battery → Battery usage); with Usage access on, the
+// phone says how long each app was used today and what it sent and got.
+
+const phoneCache = new Map(); // device id -> { data, error, loading }
+const PHONE_PLUG = { ac: 'a charger', usb: 'USB', wireless: 'a wireless pad', dock: 'a dock' };
+const PHONE_HEAT = { none: 'Normal', light: 'Warm (light)', moderate: 'Hot: Android slows it a little', severe: 'Hot: Android slows it down', critical: 'Very hot: Android slows it a lot', emergency: 'Very hot: Android may close apps', shutdown: 'Very hot: about to shut down' };
+const PHONE_BATTERY_HEALTH = { good: 'Good', overheat: 'Overheating', dead: 'Dead', 'over-voltage': 'Too much voltage', cold: 'Too cold', failure: 'Failing', unknown: 'Not said' };
+const cToFDeg = c => Math.round(c * 9 / 5 + 32);
+const wifiWord = rssi => (rssi >= -55 ? 'excellent' : rssi >= -65 ? 'good' : rssi >= -72 ? 'fair' : rssi >= -80 ? 'weak' : 'very weak');
+const wifiBand = mhz => (mhz >= 5925 ? '6 GHz' : mhz >= 4900 ? '5 GHz' : mhz >= 2400 ? '2.4 GHz' : '');
+const hoursText = h => (h >= 10 ? `${Math.round(h)} h` : h >= 1 ? `${Math.floor(h)} h ${Math.round((h % 1) * 60)} min` : `${Math.max(1, Math.round(h * 60))} min`);
+
+async function loadPhone(id) {
+  if (!serverHas('phone-health')) return;
+  const c = phoneCache.get(id) || {};
+  if (c.loading) return;
+  phoneCache.set(id, { ...c, loading: true });
+  try {
+    phoneCache.set(id, { data: await apiJson(`api/devices/${encodeURIComponent(id)}/phone`) });
+  } catch (err) {
+    phoneCache.set(id, { ...c, loading: false, error: friendlyError(err) });
+  }
+  refreshDeviceInfo();
+}
+
+// The rate now (%/hour, + charging): the latest stretch of the same charging state, its last hour (20 minutes at least).
+function phoneRate(samples) {
+  const last = samples[samples.length - 1];
+  if (!last || !Number.isFinite(last.l)) return null;
+  let i = samples.length - 1;
+  while (i > 0 && samples[i - 1].c === last.c && last.at - samples[i - 1].at <= 3600e3) i--;
+  const first = samples[i];
+  const hours = (last.at - first.at) / 3600e3;
+  if (hours < 1 / 3 || !Number.isFinite(first.l)) return null;
+  return { perHour: (last.l - first.l) / hours, charging: last.c === 1, level: last.l };
+}
+
+// Going down with the screen on and off, over the samples (each stretch between two samples, by its start).
+function phoneDrains(samples) {
+  const acc = { on: [0, 0], off: [0, 0] };
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1], b = samples[i];
+    const hours = (b.at - a.at) / 3600e3;
+    if (a.c !== 0 || b.c !== 0 || hours <= 0 || hours > 1 || !Number.isFinite(a.l) || !Number.isFinite(b.l)) continue;
+    const k = a.s === 1 ? 'on' : 'off';
+    acc[k][0] += a.l - b.l;
+    acc[k][1] += hours;
+  }
+  const rate = ([drop, hours]) => (hours >= 0.5 ? Math.max(0, drop / hours) : null);
+  return { on: rate(acc.on), off: rate(acc.off), onHours: acc.on[1], offHours: acc.off[1] };
+}
+
+// The last 24 hours (or since its first sample, 2 hours at least): the battery's level, charging shaded, the screen on
+// marked along the bottom.
+function phoneChart(samples) {
+  const end = Date.now();
+  const pts = samples.filter(x => x.at >= end - 24 * 3600e3 && Number.isFinite(x.l));
+  if (pts.length < 2) return null;
+  const start = Math.min(end - 2 * 3600e3, Math.max(end - 24 * 3600e3, pts[0].at));
+  const W = 480, H = 120, top = 6, base = 100, bar = 110;
+  const X = at => Math.round(((at - start) / (end - start)) * W * 10) / 10;
+  const Y = l => Math.round((top + (1 - l / 100) * (base - top)) * 10) / 10;
+  const svgEl = (tag, attrs) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'phone-chart-svg', role: 'img', 'aria-label': `The battery over the last 24 hours: ${pts[0].l}% to ${pts[pts.length - 1].l}%` });
+  for (const l of [0, 50, 100]) svg.append(svgEl('line', { x1: 0, x2: W, y1: Y(l), y2: Y(l), class: 'grid' }));
+  for (const l of [100, 0]) { const label = svgEl('text', { x: 2, y: l ? Y(l) + 10 : Y(l) - 3, class: 'axis' }); label.textContent = `${l}%`; svg.append(label); }
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b.at - a.at > 3 * 3600e3) continue; // (a gap: the phone's app wasn't reporting)
+    if (a.c === 1) svg.append(svgEl('rect', { x: X(a.at), y: top, width: Math.max(0.5, X(b.at) - X(a.at)), height: base - top, class: 'charging' }));
+    if (a.s === 1) svg.append(svgEl('rect', { x: X(a.at), y: bar, width: Math.max(0.5, X(b.at) - X(a.at)), height: 6, class: 'screen' }));
+  }
+  let d = '';
+  for (let i = 0; i < pts.length; i++) d += `${i && pts[i].at - pts[i - 1].at <= 3 * 3600e3 ? 'L' : 'M'}${X(pts[i].at)},${Y(pts[i].l)}`;
+  svg.append(svgEl('path', { d, class: 'level' }));
+  return el('div', { class: 'phone-chart' }, svg,
+    el('div', { class: 'phone-chart-legend muted small' }, el('span', {}, start <= end - 24 * 3600e3 + 60e3 ? '24 h ago' : historyWhen(start)),
+      el('span', { class: 'key charging' }, 'charging'), el('span', { class: 'key screen' }, 'screen on'), el('span', {}, 'now')));
+}
+
+function phoneSection(d) {
+  const ph = d.status?.phone;
+  if (!ph) return null;
+  const c = phoneCache.get(d.id);
+  const samples = c?.data?.samples || [];
+  const findings = c?.data?.findings || [];
+  const b = ph.battery || {};
+  const rate = phoneRate(samples);
+  const drains = phoneDrains(samples);
+  const power = Number.isFinite(b.voltageMv) && Number.isFinite(b.currentMa) ? b.voltageMv * b.currentMa / 1e6 : null;
+  const rows = [];
+  if (Number.isFinite(b.level)) {
+    const how = b.charging ? `charging${b.plug && PHONE_PLUG[b.plug] ? ` from ${PHONE_PLUG[b.plug]}` : ''}` : 'on battery';
+    const watts = power !== null && Math.abs(power) >= 0.05 ? ` · ${Math.abs(power).toFixed(1)} W ${power >= 0 ? 'in' : 'out'}` : '';
+    rows.push(['Battery', `${Math.round(b.level)}%, ${how}${watts}`, b.charging && power !== null && power < 0]);
+  }
+  if (rate) {
+    const r = rate.perHour;
+    if (rate.charging && r > 0.2) rows.push(['Charging', `${r.toFixed(1)}% an hour${rate.level < 100 ? ` (full in about ${hoursText((100 - rate.level) / r)})` : ''}`]);
+    else if (rate.charging) rows.push(['Charging', `Not going up (${r.toFixed(1)}% an hour)`, true]);
+    else if (r < -0.2) rows.push(['Going down', `${(-r).toFixed(1)}% an hour (about ${hoursText(rate.level / -r)} left at this rate)`, -r >= 10]);
+  }
+  if (drains.on !== null || drains.off !== null) {
+    rows.push(['Screen on / off', [drains.on !== null && `${drains.on.toFixed(1)}% an hour on`, drains.off !== null && `${drains.off.toFixed(1)}% an hour off`].filter(Boolean).join(' · ')
+      + ` (the last ${Math.round(drains.onHours + drains.offHours)} h on battery)`, drains.off !== null && drains.off >= 3]);
+  }
+  if (Number.isFinite(b.tempC)) rows.push(['Battery temperature', `${b.tempC} °C (${cToFDeg(b.tempC)} °F)`, b.tempC >= 40]);
+  if (b.health || Number.isFinite(b.cycles) || Number.isFinite(b.fullMah)) {
+    rows.push(['Battery health', [b.health && PHONE_BATTERY_HEALTH[b.health], Number.isFinite(b.cycles) && `${b.cycles} charge cycles`, Number.isFinite(b.fullMah) && b.fullMah > 0 && `about ${b.fullMah.toLocaleString()} mAh when full`].filter(Boolean).join(' · '),
+      b.health && !['good', 'unknown'].includes(b.health)]);
+  }
+  if (ph.thermal) rows.push(['Heat', PHONE_HEAT[ph.thermal] || ph.thermal, !['none', 'light'].includes(ph.thermal)]);
+  const modes = [ph.saver && 'Battery saver on', ph.idle && 'resting (Doze)', typeof ph.screen === 'boolean' && (ph.screen ? 'screen on' : 'screen off')].filter(Boolean);
+  if (modes.length) rows.push(['Now', modes.join(' · ')]);
+  const n = ph.net;
+  if (n) {
+    let text = n.type === 'wifi' ? 'Wi-Fi' : n.type === 'cellular' ? 'Mobile data' : n.type === 'ethernet' ? 'Ethernet' : n.type === 'vpn' ? 'VPN' : 'No network';
+    if (n.type === 'wifi' && n.wifi) {
+      const w = n.wifi;
+      text += [Number.isFinite(w.rssi) && `, ${w.rssi} dBm (${wifiWord(w.rssi)})`, Number.isFinite(w.freqMhz) && wifiBand(w.freqMhz) && `, ${wifiBand(w.freqMhz)}`,
+        w.std && `, Wi-Fi ${({ n: '4', ac: '5', ax: '6', be: '7' })[w.std] || w.std}`, Number.isFinite(w.linkMbps) && w.linkMbps > 0 && `, ${w.linkMbps} Mbps link`].filter(Boolean).join('');
+    }
+    if (n.type === 'cellular' && Number.isFinite(n.cell?.level)) text += `, ${n.cell.level} of 4 bars`;
+    if (n.metered) text += ' · metered';
+    rows.push(['Network', text, n.type === 'wifi' && Number.isFinite(n.wifi?.rssi) && n.wifi.rssi <= -78]);
+  }
+  if (ph.memory) rows.push(['Memory', `${formatSize(ph.memory.avail)} free of ${formatSize(ph.memory.total)}${ph.memory.low ? ' (low: Android is closing apps)' : ''}`, ph.memory.low]);
+  if (ph.android) {
+    const age = ph.android.patch ? Math.floor((Date.now() - Date.parse(`${ph.android.patch}T00:00:00Z`)) / 86400e3) : null;
+    rows.push(['Android', `${ph.android.release}${ph.android.patch ? ` · security update ${ph.android.patch}${age > 45 ? ` (${Math.round(age / 30)} months old)` : ''}` : ''}`, age > 90]);
+  }
+  if (ph.data && (Number.isFinite(ph.data.rx) || Number.isFinite(ph.data.tx))) {
+    const mobile = (ph.data.mobileRx || 0) + (ph.data.mobileTx || 0);
+    rows.push(['Data since it started', `${formatSize(ph.data.rx || 0)} down, ${formatSize(ph.data.tx || 0)} up${mobile ? ` (mobile ${formatSize(mobile)})` : ''}`]);
+  }
+  if (Number.isFinite(ph.at)) rows.push(['Read', timeAgo(ph.at)]);
+  const facts = el('dl', { class: 'facts' }, ...rows.flatMap(([k, v, low]) => [el('dt', {}, k), el('dd', { class: low ? 'low' : null }, v)]));
+  const found = findings.map(f => el('li', { class: f.level === 'bad' ? 'warn-row bad-row' : 'warn-row' }, icon('alert'),
+    el('span', { class: 'alert-text history-text' }, el('span', {}, f.title), f.summary && el('span', { class: 'muted small' }, f.summary)),
+    el('span', { class: 'muted small' }, f.level === 'bad' ? 'Problem' : 'Warning')));
+  const apps = Array.isArray(ph.apps) && ph.apps.length ? ph.apps.map(a => el('li', {}, icon('phone'),
+    el('span', { class: 'alert-text history-text' }, el('span', {}, a.name), (a.rx || a.tx) ? el('span', { class: 'muted small' }, `${formatSize((a.rx || 0) + (a.tx || 0))} of data`) : null),
+    el('span', { class: 'muted small' }, a.fgMin >= 1 ? hoursText(a.fgMin / 60) : 'under a minute'))) : null;
+  return el('div', { class: 'history phone-health' },
+    el('h4', {}, 'Phone health'),
+    facts,
+    phoneChart(samples) || note(c?.error ? `Beam couldn’t get its history: ${c.error}` : c?.data ? 'The chart fills in as the phone reports (every 5 minutes or so, while its Beam app runs).' : 'Loading…'),
+    found.length > 0 && el('ul', { class: 'alert-list history-list' }, ...found),
+    apps && el('h4', {}, 'Apps used today'),
+    apps && el('ul', { class: 'alert-list history-list' }, ...apps),
+    !apps && ph.usage === 'off' && note('How long each app was used, and its data: turn on Usage access for Beam (in the phone’s Beam: Settings → Phone health).'),
+    note('Which app uses the battery only Android knows: the phone’s Settings → Battery → Battery usage.'));
 }
 
 // ---------------------------------------------------------------- history (1.18)
@@ -515,7 +676,8 @@ function sectionAlerts() {
       typeof a.tailscaleKey === 'boolean' && switchRow('A Tailscale sign-in is running out', a.tailscaleKey, v => setAlerts({ tailscaleKey: v }), { hint: 'Two weeks and three days before, for your devices and this server.' }), // (1.17)
       typeof a.powerLoss === 'boolean' && switchRow('A PC lost power or crashed', a.powerLoss, v => setAlerts({ powerLoss: v }), { hint: 'When it’s back on after a power loss, a freeze, a blue screen or being forced off.' }), // (1.18)
       typeof a.setup === 'boolean' && switchRow('Something in Beam’s setup is wrong', a.setup, v => setAlerts({ setup: v }), { hint: 'The setup check (Settings → Server) looks every 6 hours: servers starting with Windows, Tailscale, backups, every PC up to date and starting with Windows.' }), // (1.20)
-      typeof a.health === 'boolean' && switchRow('HW Blackbox finds a problem on a PC', a.health, v => setAlerts({ health: v }), { hint: 'A new “Problem” in its findings (Device info shows them all), where a PC runs HW Blackbox. The same one alerts again once it has been gone 6 hours.' }), // (1.39)
+      typeof a.health === 'boolean' && switchRow(serverHas('phone-health') ? 'A device’s health: HW Blackbox finds a problem on a PC, or a phone’s battery is hot or won’t charge' : 'HW Blackbox finds a problem on a PC', a.health, v => setAlerts({ health: v }),
+        { hint: `A new “Problem” in its findings (Device info shows them all), where a PC runs HW Blackbox${serverHas('phone-health') ? ', or in a phone’s health (Beam for Android 1.24)' : ''}. The same one alerts again once it has been gone 6 hours.` }), // (1.39; 1.45 phones)
       typeof a.hardware === 'boolean' && switchRow('A Raspberry Pi is too hot or short of power', a.hardware, v => setAlerts({ hardware: v }), { hint: 'Its processor at 80 °C or more, or a power supply too weak for it (Beam for Linux says).' }), // (1.22)
       typeof a.down === 'boolean' && switchRow('The Beam server was down', a.down, v => setAlerts({ down: v }), { hint: 'Once it’s back: for how long, and why when it can tell (an update of Node.js, the computer restarting).' })), // (1.27.2)
     others.length > 0 && card('A device goes offline',

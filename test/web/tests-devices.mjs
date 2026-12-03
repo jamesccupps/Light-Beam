@@ -910,6 +910,59 @@ export default function register(test) {
     eq(asking.errors, [], 'no page errors (the bar)');
   });
 
+  test('Phone health (1.45, Android 1.24): a phone’s Device info shows its battery (power, the rate, time left, screen on / off), temperature in °C and °F, heat, network, memory, Android, data, a 24-hour chart (charging and the screen marked), what’s worth a look, and today’s apps; without Usage access it says how to turn it on; the health switch covers phones', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('phone-health')`, 8000, 'the server offers it');
+    const phone = ctx.srv.device(`and${ctx.uid()}${ctx.uid()}`, 'Robin Phone', 'android', ctx.nextIp(), '1.24.0');
+    await phone.me();
+    const M = 60e3, start = Date.now() - 3 * 3600e3;
+    const report = (i, level, charging, screen, extra = {}) => phone.putStatus({ phone: {
+      at: start + i * 15 * M, battery: { level, charging, plug: charging ? 'wireless' : '', tempC: 33, voltageMv: 4000, currentMa: charging ? 1500 : -500, health: 'good', cycles: 210, fullMah: 4710 },
+      thermal: 'none', saver: false, idle: false, screen, memory: { avail: 5 * 2 ** 30, total: 16 * 2 ** 30 },
+      android: { release: '16', sdk: 36, patch: new Date(Date.now() - 20 * 86400e3).toISOString().slice(0, 10) },
+      net: { type: 'wifi', metered: false, wifi: { rssi: -62, linkMbps: 720, freqMhz: 5745, std: 'ax' } },
+      data: { rx: 3 * 2 ** 30, tx: 2 ** 29, mobileRx: 0, mobileTx: 0 }, usage: 'on',
+      apps: [{ name: 'Video App', fgMin: 95, rx: 900 * 2 ** 20 }, { name: 'Notes', fgMin: 0 }], ...extra } });
+    // charging 40 → 70 over 45 min, then on battery: screen on 70 → 61 over an hour, screen off 61 → 59 over an hour, now warm
+    const plan = [[40, true, true], [50, true, false], [60, true, false], [70, true, false], [67, false, true], [64, false, true], [62, false, true], [61, false, false], [60, false, false], [60, false, false], [59, false, false], [59, false, false]];
+    for (const [i, [l, c, s]] of plan.entries()) eq((await report(i, l, c, s)).status, 204, `report ${i}`);
+    eq((await report(plan.length, 58, false, true, { battery: { level: 58, charging: false, plug: '', tempC: 41, voltageMv: 4000, currentMa: -500, health: 'good', cycles: 210, fullMah: 4710 } })).status, 204, 'warm now');
+    await page.waitFor(`deviceById('${phone.id}')?.status?.phone?.battery?.tempC === 41`, 8000, 'the page has it');
+    await page.evaluate(`openDeviceInfo(deviceById('${phone.id}'))`);
+    await page.waitFor(`$('#genBody .phone-health .phone-chart-svg') !== null`, 8000, 'its section, with the chart');
+    const sec = await page.evaluate(`(() => { const s = $('#genBody .phone-health'); const facts = {}; const dts = [...s.querySelectorAll('dl.facts dt')];
+      for (const dt of dts) facts[dt.textContent] = [dt.nextElementSibling.textContent, dt.nextElementSibling.classList.contains('low')];
+      return { head: s.querySelector('h4').textContent, facts, rows: [...s.querySelectorAll('li')].map(li => li.textContent), text: s.textContent,
+        chart: { line: s.querySelector('path.level')?.getAttribute('d') || '', charging: s.querySelectorAll('rect.charging').length, screen: s.querySelectorAll('rect.screen').length } }; })()`);
+    eq(sec.head, 'Phone health');
+    eq(sec.facts.Battery, ['58%, on battery · 2.0 W out', false], 'the battery, its power');
+    assert(/^\d+\.\d% an hour \(about \d+ h( \d+ min)? left at this rate\)$/.test(sec.facts['Going down']?.[0] || ''), `the rate and time left: ${JSON.stringify(sec.facts['Going down'])}`);
+    assert(/^8\.0% an hour on · 2\.4% an hour off \(the last 2 h on battery\)$/.test(sec.facts['Screen on / off']?.[0] || ''), `screen on / off: ${JSON.stringify(sec.facts['Screen on / off'])}`);
+    eq(sec.facts['Battery temperature'], ['41 °C (106 °F)', true], '°C and °F, marked');
+    eq(sec.facts['Battery health'][0], 'Good · 210 charge cycles · about 4,710 mAh when full');
+    eq(sec.facts.Heat, ['Normal', false]);
+    eq(sec.facts.Network, ['Wi-Fi, -62 dBm (good), 5 GHz, Wi-Fi 6, 720 Mbps link', false]);
+    eq(sec.facts.Memory, ['5.0 GB free of 16 GB', false]);
+    assert(/^16 · security update \d{4}-\d{2}-\d{2}$/.test(sec.facts.Android[0]), sec.facts.Android[0]);
+    eq(sec.facts['Data since it started'][0], '3.0 GB down, 512 MB up');
+    assert(/L/.test(sec.chart.line) && sec.chart.charging >= 3 && sec.chart.screen >= 3, `the chart: ${JSON.stringify(sec.chart)}`);
+    assert(sec.rows.some(r => /^The battery is warm: 41 °C \(106 °F\).*Warning$/.test(r)), `what’s worth a look: ${JSON.stringify(sec.rows)}`);
+    assert(sec.rows.some(r => /^Video App900 MB of data1 h 35 min$/.test(r)) && sec.rows.some(r => /^Notesunder a minute$/.test(r)), `today’s apps: ${JSON.stringify(sec.rows)}`);
+    assert(/Which app uses the battery only Android knows/.test(sec.text), 'says where per-app battery is');
+    if (process.env.BEAM_PHONE_SHOTS) { // (a look, on request)
+      await page.evaluate(`$('#genBody .phone-health').scrollIntoView({ block: 'start' })`);
+      await page.screenshot(`${ctx.SHOTS}/phone-health.png`);
+    }
+    // Without Usage access: how to turn it on
+    eq((await report(plan.length + 1, 58, false, true, { usage: 'off', apps: undefined })).status, 204);
+    await page.waitFor(`/turn on Usage access for Beam/.test($('#genBody .phone-health')?.textContent || '')`, 8000, 'how to turn on Usage access');
+    await page.evaluate(`$('#genDlg').close()`);
+    // The switch for devices' health covers phones
+    await page.evaluate(`openSettings('alerts')`);
+    await page.waitFor(`/A device’s health: HW Blackbox finds a problem on a PC, or a phone’s battery is hot or won’t charge/.test(document.body.textContent)`, 8000, 'the switch’s words');
+    eq(page.errors, [], 'no page errors');
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

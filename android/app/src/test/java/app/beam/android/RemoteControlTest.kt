@@ -573,13 +573,13 @@ class RemoteControlTest {
         val requested = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().toSet()
         assertEquals(
             "1.6 asks for nothing new (a viewer captures nothing); 1.22.1's WAKE_LOCK is for the low-latency Wi-Fi lock " +
-                "(a normal permission: nothing is asked)",
+                "(a normal permission: nothing is asked); 1.24's phone health: ACCESS_WIFI_STATE (normal) and PACKAGE_USAGE_STATS (only once the user turns on Usage access)",
             setOf(
-                "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.FOREGROUND_SERVICE",
+                "android.permission.ACCESS_NETWORK_STATE", "android.permission.ACCESS_WIFI_STATE", "android.permission.CAMERA", "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC", "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
                 "android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS", "android.permission.POST_PROMOTED_NOTIFICATIONS",
                 "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
-                "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+                "android.permission.PACKAGE_USAGE_STATS", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
                 "android.permission.VIBRATE", "android.permission.WAKE_LOCK", "app.beam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
             ),
             requested,

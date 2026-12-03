@@ -19,6 +19,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Remote control (1.22.1): Android's low-latency Wi-Fi mode while the viewer is on screen (a Wi-Fi lock). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Phone health (1.24): Wi-Fi's signal, band and link speed (a normal permission: nothing is asked). -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Phone health (1.24): how long each app was used today and its data, only once the user turns on Usage access
+         for Beam in Android's settings (Settings › Phone health opens that page). -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Scanning the pairing QR code. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Installing updates downloaded from the user's Beam server. -->

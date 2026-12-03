@@ -255,6 +255,58 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- (1.24) Phone health: shown when the server takes it (Beam 1.45, `phone-health`). -->
+            <LinearLayout
+                android:id="@+id/phoneHealthSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    style="@style/SettingsHeader"
+                    android:text="@string/settings_phone_health" />
+
+                <LinearLayout
+                    android:id="@+id/rowPhoneHealth"
+                    style="@style/SettingsRow">
+
+                    <LinearLayout style="@style/SettingsTexts">
+
+                        <TextView
+                            style="@style/SettingsTitle"
+                            android:text="@string/settings_phone_health_send" />
+
+                        <TextView
+                            style="@style/SettingsSummary"
+                            android:text="@string/settings_phone_health_send_desc" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/phoneHealth"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="false"
+                        android:focusable="false" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/rowUsageAccess"
+                    style="@style/SettingsRow">
+
+                    <LinearLayout style="@style/SettingsTexts">
+
+                        <TextView
+                            style="@style/SettingsTitle"
+                            android:text="@string/settings_usage_access" />
+
+                        <TextView
+                            android:id="@+id/usageAccessValue"
+                            style="@style/SettingsSummary" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
             <!-- Quick access -->
             <TextView
                 style="@style/SettingsHeader"

@@ -87,6 +87,14 @@
   findings that aren't fine, most serious first) and the last time the PC went off without shutting down, with the
   power supply's last readings before it. The PC's Beam app reads HW Blackbox's dashboard on that PC, read only, at most
   every 10 minutes; on that PC itself, **Open HW Blackbox** opens it.
+- **Phone health** (Beam 1.45, the Android app 1.24; in a phone's Device info): the same for a phone. Its battery
+  (level, charging, how fast it's going down and the time left, temperature, health, cycles), heat, memory, Android's
+  version and security update, the network and data, a chart of the last 24 hours (battery, charging, screen on), and
+  what's worth a look: a hot battery, a charger that isn't charging, the battery going down with the screen off, weak
+  Wi-Fi, an old security update. A hot or failing battery, or a charger that isn't charging, raises an alert (the alert
+  switch for a device's health). The phone sends it every 5 minutes while Beam runs; its Beam: Settings → **Phone
+  health** turns it off, and turns on Android's Usage access for **Apps used today** (how long each app was on screen
+  and its data). Which app uses the battery, only the phone's own Settings → Battery → Battery usage says.
 - **Shared folders** (Beam 1.26, the Windows app 1.18): copy files from another of your PCs without remoting in. At the
   PC, Settings → Control & sharing → **Shared folders…** chooses the folders, and for each one the devices that may see it
   (nothing until you add a folder; only there, never from another device, and not while the PC is being controlled).

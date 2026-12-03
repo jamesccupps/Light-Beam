@@ -219,6 +219,16 @@ class Prefs(context: Context, private val box: SecretBox = KeystoreBox()) {
         get() = sp.getBoolean("autoDownload", true)
         set(v) = sp.edit { putBoolean("autoDownload", v) }
 
+    /** (1.24) Send this phone's health (status `phone`, [PhoneHealth]) to a server that takes it. */
+    var phoneHealth: Boolean
+        get() = sp.getBoolean("phoneHealth", true)
+        set(v) = sp.edit { putBoolean("phoneHealth", v) }
+
+    /** (1.24) This phone says its battery current the other way round from Android's convention (seen while unplugged). */
+    var batteryCurrentInverted: Boolean
+        get() = sp.getBoolean("batteryCurrentInverted", false)
+        set(v) = sp.edit { putBoolean("batteryCurrentInverted", v) }
+
     /** Download automatically only on unmetered networks (Wi-Fi, Ethernet). */
     var wifiOnlyDownloads: Boolean
         get() = sp.getBoolean("wifiOnlyDownloads", false)

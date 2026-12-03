@@ -15,6 +15,7 @@ import app.beam.android.core.BeamException
 import app.beam.android.core.DeviceStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -71,6 +72,8 @@ class StatusReporter(private val app: BeamApp) {
      */
     fun onConnected() {
         unsupported = false
+        healthUnsupported = false
+        healthSentAt = 0L // (1.24: the health goes at once after a connect)
         val s = app.repo.state.value
         if (s.fresh) lastSent = s.devices.firstOrNull { it.id == s.me }?.status
         check()
@@ -91,6 +94,37 @@ class StatusReporter(private val app: BeamApp) {
         val now = if (hint != null && read.batteryLevel != null && read.charging != hint) read.copy(charging = hint) else read
         val before = lastSent
         if (before == null || changed(before, now)) send(now)
+        sendHealth(now.charging)
+    }
+
+    // ------------------------------------------------------------------ the phone's health (1.24)
+
+    private val health by lazy { PhoneHealth(app, app.prefs) }
+    @Volatile private var healthSentAt = 0L
+    @Volatile private var healthCharging: Boolean? = null
+    @Volatile private var healthUnsupported = false
+
+    /**
+     * (1.24, server 1.45 `phone-health`) This phone's health ([PhoneHealth]) in a status report of its own, at the same
+     * moments as the rest (the phone awake anyway): at most every [HEALTH_EVERY_MS], at once when it's plugged in or
+     * unplugged. Off in Settings → Phone health. Blocking.
+     */
+    fun sendHealth(charging: Boolean?, force: Boolean = false) {
+        val api = app.api ?: return
+        val info = app.repo.state.value.info ?: return
+        if (healthUnsupported || !info.has("phone-health") || !app.prefs.phoneHealth) return
+        val t = SystemClock.elapsedRealtime()
+        if (!force && healthSentAt != 0L && t - healthSentAt < HEALTH_EVERY_MS && charging == healthCharging) return
+        try {
+            val now = System.currentTimeMillis()
+            api.putStatusJson(JSONObject().put("phone", health.read(now)).put("bootedAt", health.bootedAt(now)))
+            healthSentAt = t
+            if (charging != null) healthCharging = charging
+        } catch (e: BeamException) {
+            if (e.status == 400 || e.status == 404 || e.status == 405) healthUnsupported = true // (not again until the next connect)
+        } catch (_: Exception) {
+            // Offline: the next moment tries again.
+        }
     }
 
     /** Blocking. */
@@ -117,6 +151,7 @@ class StatusReporter(private val app: BeamApp) {
     /** Signed out: the next server (or sign-in) gets a fresh report. */
     fun forget() {
         lastSent = null
+        healthSentAt = 0L
         lastCheckAt = 0L
         chargingHint = null
     }
@@ -163,6 +198,9 @@ class StatusReporter(private val app: BeamApp) {
 
     companion object {
         const val CHECK_EVERY_MS = 60_000L
+
+        /** (1.24) The phone's health at most this often (sooner on a plug or unplug). */
+        const val HEALTH_EVERY_MS = 5 * 60_000L
 
         /** "Android 16 · Pixel 9 Pro XL" (at most 60 characters). */
         fun osName(): String {

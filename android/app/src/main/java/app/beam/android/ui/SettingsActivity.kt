@@ -35,6 +35,7 @@ import app.beam.android.core.Pairing
 import app.beam.android.core.ServerFinder
 import app.beam.android.core.ServerInfo
 import app.beam.android.data.AppUpdater
+import app.beam.android.data.PhoneHealth
 import app.beam.android.data.Prefs
 import app.beam.android.data.Repository
 import app.beam.android.data.SettingsBackups
@@ -57,6 +58,7 @@ class SettingsActivity : BaseActivity() {
 
     private val sizes = longArrayOf(50, 100, 250, 500, 1024, 2048, 4096, 0)
     private var passwordSet: Boolean? = null
+    private var usageWas: Boolean? = null // (1.24) Usage access as last shown
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +88,17 @@ class SettingsActivity : BaseActivity() {
             prefs.wifiOnlyDownloads = !prefs.wifiOnlyDownloads
             bind()
         }
+        // (1.24) Phone health: sent at once when turned on; off clears what the server had
+        b.rowPhoneHealth.setOnClickListener {
+            prefs.phoneHealth = !prefs.phoneHealth
+            bind()
+            val on = prefs.phoneHealth
+            app.scope.launch(Dispatchers.IO) {
+                if (on) app.status.sendHealth(null, force = true)
+                else runCatching { app.api?.putStatusJson(org.json.JSONObject().put("phone", org.json.JSONObject.NULL)) }
+            }
+        }
+        b.rowUsageAccess.setOnClickListener { openUsageAccess() }
         b.rowAlertBattery.setOnClickListener { changeAlerts { it.put("battery", !it.optBoolean("battery", true)) } }
         b.rowAlertStorage.setOnClickListener { changeAlerts { it.put("storage", !it.optBoolean("storage", true)) } }
         b.rowAlertServerDisk.setOnClickListener { changeAlerts { it.put("serverDisk", !it.optBoolean("serverDisk", true)) } }
@@ -188,6 +201,12 @@ class SettingsActivity : BaseActivity() {
         b.autoCopy.isChecked = prefs.autoCopy
         b.autoDownload.isChecked = prefs.autoDownload
         b.wifiOnly.isChecked = prefs.wifiOnlyDownloads
+        b.phoneHealth.isChecked = prefs.phoneHealth
+        val usage = PhoneHealth(this).usageAllowed()
+        b.usageAccessValue.setText(if (usage) R.string.settings_usage_access_on else R.string.settings_usage_access_off)
+        b.rowUsageAccess.alpha = if (prefs.phoneHealth) 1f else 0.5f
+        if (usageWas != null && usageWas != usage && prefs.phoneHealth) app.scope.launch(Dispatchers.IO) { app.status.sendHealth(null, force = true) } // (just turned on or off: the apps go at once)
+        usageWas = usage
         b.maxSizeValue.text = sizeLabel(prefs.maxDownloadMb)
         for (row in listOf(b.rowMaxSize, b.rowWifiOnly)) {
             row.isEnabled = prefs.autoDownload
@@ -548,7 +567,15 @@ class SettingsActivity : BaseActivity() {
         lifecycleScope.launch { withContext(Dispatchers.IO) { app.refreshServerInfo() } }
     }
 
+    /** (1.24) Android's Usage access page, at Beam's switch where the phone can (else the list). */
+    private fun openUsageAccess() {
+        val opened = runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, android.net.Uri.parse("package:$packageName"))) }.isSuccess
+            || runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }.isSuccess
+        if (!opened) android.widget.Toast.makeText(this, R.string.settings_usage_access_unavailable, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun bindInfo(info: ServerInfo?) {
+        b.phoneHealthSection.visibility = if (info?.has("phone-health") == true) android.view.View.VISIBLE else android.view.View.GONE
         if (info == null) {
             b.serverInfoValue.setText(R.string.settings_server_info_unknown)
             return

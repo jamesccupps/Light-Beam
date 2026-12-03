@@ -322,7 +322,12 @@ class BeamApi(
 
     /** `PUT /api/devices/me/status`: this device's battery, storage and OS. */
     fun putStatus(status: DeviceStatus) {
-        execute(request(url("/api/devices/me/status")).put(status.toJson().toString().toRequestBody(JSON)).build()).close()
+        putStatusJson(status.toJson())
+    }
+
+    /** (1.24) A status report's fields as they are (the phone's health: `phone`, `bootedAt`); the rest stay as they were. */
+    fun putStatusJson(body: JSONObject) {
+        execute(request(url("/api/devices/me/status")).put(body.toString().toRequestBody(JSON)).build()).close()
     }
 
     /** (1.6.2) An update that didn't install, for the server's log: status `update { version, problem }`. */

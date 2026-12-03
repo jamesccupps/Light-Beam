@@ -30,6 +30,9 @@ class FakeBeam(private val features: List<String>) : AutoCloseable {
     /** Every request but the event stream's, as "METHOD /path". */
     val requests = CopyOnWriteArrayList<String>()
 
+    /** (1.24) The status reports' bodies (`PUT /api/devices/me/status`). */
+    val statuses = CopyOnWriteArrayList<JSONObject>()
+
     /** JSON replies sent gzipped (like server 1.4 `gzip`: over 1 KB, when the request accepts it). */
     val gzipped = AtomicInteger()
 
@@ -433,7 +436,10 @@ class FakeBeam(private val features: List<String>) : AutoCloseable {
             path == "/api/login-requests" -> json(ex, 200, JSONObject().put("requests", JSONArray()))
             path == "/api/alerts" -> json(ex, 200, JSONObject().put("alerts", JSONArray()))
             path == "/api/read" -> json(ex, 200, JSONObject().put("read", JSONObject()))
-            path == "/api/devices/me/status" -> json(ex, 204, "")
+            path == "/api/devices/me/status" -> {
+                statuses += JSONObject(ex.requestBody.readBytes().decodeToString().ifEmpty { "{}" })
+                json(ex, 204, "")
+            }
             path == "/api/updates" -> json(ex, 200, JSONObject())
             path == "/api/inbox" && method == "GET" && "inbox" in features -> json(ex, 200, inbox)
             path == "/api/sites" && method == "GET" && "sites" in features -> json(ex, 200, sites)

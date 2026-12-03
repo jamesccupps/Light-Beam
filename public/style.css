@@ -1005,6 +1005,18 @@ html.remote-mode .rc {
   position: absolute; left: 50%; top: 10px; max-width: calc(100% - 24px); transform: translateX(-50%); padding: 6px 12px; border-radius: 8px;
   background: rgba(22, 24, 29, .94); color: #ffd28a; font-size: 0.8125rem; pointer-events: none;
 }
+/* 1.45: a phone's health in Device info (its 24-hour chart) */
+.phone-chart { margin: 8px 0 4px; }
+.phone-chart-svg { display: block; width: 100%; height: auto; max-height: 140px; }
+.phone-chart-svg .grid { stroke: var(--border); stroke-width: 1; }
+.phone-chart-svg .charging { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.phone-chart-svg .screen { fill: color-mix(in srgb, var(--muted) 55%, transparent); }
+.phone-chart-svg .axis { fill: var(--muted); font-size: 12px; }
+.phone-chart-svg .level { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.phone-chart-legend { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; }
+.phone-chart-legend .key::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; vertical-align: -1px; }
+.phone-chart-legend .key.charging::before { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.phone-chart-legend .key.screen::before { background: color-mix(in srgb, var(--muted) 70%, transparent); }
 /* 1.44 (Windows 1.37): files on their way to the PC, and a file dragged over the picture */
 .rc-files {
   position: absolute; left: 50%; bottom: 14px; z-index: 3; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 24px);

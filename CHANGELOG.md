@@ -12,6 +12,28 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.45.0 (2026-12-02): a phone's health
+
+**Versions:** server 1.45.0; the Android app 1.24.0; the Windows app 1.37.0 and Beam for Linux 1.9.0 unchanged.
+
+- **Phone health** (in a phone's Device info, on any of your devices): what HW Blackbox shows for a PC, for a phone. Its
+  battery (level, charging and from what, how fast it's going down or up and the time left, temperature in °C and °F,
+  health, charge cycles, what it holds when full), Android's heat step, battery saver and Doze, memory, Android's
+  version and security update, the network (Wi-Fi signal, band, link speed, standard; mobile signal) and the data used
+  since it started; how fast it goes down with the screen on and off. A chart of the last 24 hours: the battery's level, when it was charging and when the screen was on.
+- **What's worth a look**, as with HW Blackbox: a hot battery, Android slowing the phone down for heat, a battery
+  Android calls failing, a phone plugged in for 20 minutes without charging (a weak charger, a worn cable, a pad it isn't
+  seated on), the battery going down with the screen off, weak Wi-Fi, low memory, an old security update. A problem
+  (a hot or failing battery, heat slowdown, a charger that isn't charging) raises an alert on your other devices, under
+  the alert switch for a device's health.
+- **Apps used today** with Android's Usage access turned on for Beam (the phone's Beam: Settings → Phone health): how
+  long each app was on screen today and the data it used. Which app uses the battery only Android itself knows: the
+  phone's Settings → Battery → Battery usage.
+- **Android 1.24:** sends its health every 5 minutes while Beam runs, and at once when it's plugged in or unplugged;
+  Settings → **Phone health** turns it off (and takes it out of the device list) and opens Usage access. Two new
+  permissions: Wi-Fi state (granted without asking: the signal and link speed) and usage stats (nothing until you turn
+  Usage access on for Beam in Android's settings).
+
 ## 1.44.0 (2026-12-02): files into and out of a PC you control
 
 **Versions:** server 1.44.0 (the web viewer); the Windows app 1.37.0; the Android app 1.23.0; Beam for Linux 1.9.0

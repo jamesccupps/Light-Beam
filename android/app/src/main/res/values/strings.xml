@@ -419,8 +419,15 @@
     <string name="settings_alert_hardware_desc">Its processor at 80 °C or more, or a power supply too weak for it</string>
     <string name="settings_alert_down">The Beam server was down</string>
     <string name="settings_alert_down_desc">Once it\'s back: for how long, and why when it can tell</string>
-    <string name="settings_alert_health">HW Blackbox finds a problem on a PC</string>
-    <string name="settings_alert_health_desc">A new “Problem” in its findings, where a PC runs HW Blackbox (Device info shows them all)</string>
+    <string name="settings_alert_health">A device’s health: HW Blackbox finds a problem on a PC, or a phone’s battery is hot or won’t charge</string>
+    <string name="settings_alert_health_desc">A new “Problem” in its findings, where a PC runs HW Blackbox, or in a phone’s health (Device info shows them all)</string>
+    <string name="settings_phone_health">Phone health</string>
+    <string name="settings_phone_health_send">Send this phone’s health to Beam</string>
+    <string name="settings_phone_health_send_desc">Battery (temperature, power, charging), heat, network, memory and Android’s version, every few minutes while Beam runs: in this phone’s Device info on your devices, with an alert when the battery is hot or a charger isn’t charging</string>
+    <string name="settings_usage_access">Apps used today</string>
+    <string name="settings_usage_access_on">On: how long each app was used today, and its data (Android’s Usage access)</string>
+    <string name="settings_usage_access_off">Off: tap to turn on Usage access for Beam (how long each app was used today, and its data)</string>
+    <string name="settings_usage_access_unavailable">This phone doesn’t open that page: Settings › Apps › Special app access › Usage access</string>
     <string name="settings_alerts_note">Alerts come to every device, on the Alerts notification channel. Offline alerts are set per device, in its menu below.</string>
     <string name="download">Download</string>
     <string name="download_now">Download now</string>

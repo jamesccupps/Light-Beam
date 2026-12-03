@@ -1652,6 +1652,7 @@ function mergeDevice(fromId, toId, reason) {
     to.events = pcHistory.mergeEvents(to.events, from.events, now()).events;
     to.spells = [...to.spells, ...(from.spells || [])].sort((a, b) => a.from - b.from).slice(-300);
     to.alerted = [...new Set([...to.alerted, ...(from.alerted || [])])].slice(-30);
+    if (Array.isArray(from.phone)) to.phone = [...(to.phone || []), ...from.phone].sort((a, b) => a.at - b.at).slice(-PHONE_SAMPLES_MAX); // (1.45)
     delete history[fromId];
     persistHistory();
   }
@@ -2352,7 +2353,7 @@ function forgetSitesOf(id) {
 // (1.20) startsWithWindows: the PC's Beam app is in Windows' own startup list; startWanted: its user wants it there
 // (1.22) model, bootedAt, temperature, throttled: Beam for Linux (a Raspberry Pi first)
 const STATUS_FIELDS = new Set(['battery', 'storage', 'os', 'macs', 'remoteDesktop', 'remoteControl', 'locked', 'update', 'startsWithWindows', 'startWanted',
-  'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect']);
+  'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect', 'phone']);
 // (1.38, Windows 1.30, the 2026-11-21 audit's RD2) status `rdpGraphics`: the Group Policy settings that decide Remote
 // Desktop's picture there (true/false when set, absent when not) and its frame-rate limit when set (DWMFRAMEINTERVAL)
 const RDP_GRAPHICS_FLAGS = ['gpu', 'avc444', 'hwEncode'];
@@ -2434,6 +2435,121 @@ function parseHwBlackbox(v) {
   return out;
 }
 
+// (1.45, Android 1.24) A phone's health, as its Beam app reads it (Device info's Phone health; the user: "monitor my
+// phone like we do with hwblackbox"): the battery in detail, heat, battery saver and doze, the screen, memory, Android
+// and its security patch, the network, data since it started and, with Android's Usage access, today's app use. Keys
+// it doesn't know are left out (newer apps may say more); each known one is checked.
+const PHONE_PLUGS = new Set(['ac', 'usb', 'wireless', 'dock', '']);
+const PHONE_HEALTH = new Set(['good', 'overheat', 'dead', 'over-voltage', 'cold', 'failure', 'unknown']);
+const PHONE_THERMAL = ['none', 'light', 'moderate', 'severe', 'critical', 'emergency', 'shutdown'];
+const PHONE_NETS = new Set(['wifi', 'cellular', 'ethernet', 'vpn', 'none']);
+const PHONE_APPS_MAX = 12;
+function parsePhone(v) {
+  const bad = what => httpError(400, `phone: ${what}`);
+  if (!isPlainObject(v)) throw bad('must be an object');
+  const num = (x, lo, hi, what, digits = 0) => {
+    if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) throw bad(`${what} must be a number from ${lo} to ${hi}`);
+    const k = 10 ** digits;
+    return Math.round(x * k) / k;
+  };
+  const int = (x, lo, hi, what) => {
+    if (!Number.isSafeInteger(x) || x < lo || x > hi) throw bad(`${what} must be a whole number from ${lo} to ${hi}`);
+    return x;
+  };
+  const bool = (x, what) => { if (typeof x !== 'boolean') throw bad(`${what} must be true or false`); return x; };
+  const opt = (o, k, f) => (o[k] === undefined || o[k] === null ? undefined : f(o[k]));
+  const BIG = Number.MAX_SAFE_INTEGER;
+  const out = {};
+  out.at = opt(v, 'at', x => int(x, Date.UTC(2000, 0, 1), now() + 86400e3, 'at')) || now();
+  if (v.battery !== undefined && v.battery !== null) {
+    const b = v.battery;
+    if (!isPlainObject(b)) throw bad('battery must be an object');
+    const o = {};
+    o.level = num(b.level, 0, 100, 'battery.level');
+    o.charging = bool(b.charging, 'battery.charging');
+    const plug = opt(b, 'plug', x => { if (!PHONE_PLUGS.has(x)) throw bad('battery.plug must be ac, usb, wireless, dock or ""'); return x; });
+    if (plug) o.plug = plug;
+    const n = (k, lo, hi, d = 0) => { const x = opt(b, k, y => num(y, lo, hi, `battery.${k}`, d)); if (x !== undefined) o[k] = x; };
+    n('tempC', -40, 100, 1);
+    n('voltageMv', 0, 10000);
+    n('currentMa', -30000, 30000);
+    n('cycles', 0, 100000);
+    n('fullMah', 0, 50000);
+    const health = opt(b, 'health', x => { if (!PHONE_HEALTH.has(x)) throw bad(`battery.health must be one of ${[...PHONE_HEALTH].join(', ')}`); return x; });
+    if (health) o.health = health;
+    out.battery = o;
+  }
+  const thermal = opt(v, 'thermal', x => { if (!PHONE_THERMAL.includes(x)) throw bad(`thermal must be one of ${PHONE_THERMAL.join(', ')}`); return x; });
+  if (thermal) out.thermal = thermal;
+  const headroom = opt(v, 'headroom', x => num(x, 0, 10, 'headroom', 2));
+  if (headroom !== undefined) out.headroom = headroom;
+  for (const k of ['saver', 'idle', 'screen']) { const x = opt(v, k, y => bool(y, k)); if (x !== undefined) out[k] = x; }
+  if (v.memory !== undefined && v.memory !== null) {
+    const m = v.memory;
+    if (!isPlainObject(m)) throw bad('memory must be an object');
+    const total = int(m.total, 1, BIG, 'memory.total');
+    const avail = int(m.avail, 0, total, 'memory.avail');
+    out.memory = { avail, total, ...(m.low === true && { low: true }) };
+  }
+  if (v.android !== undefined && v.android !== null) {
+    const a = v.android;
+    if (!isPlainObject(a)) throw bad('android must be an object');
+    const release = statusText(a.release);
+    const patch = statusText(a.patch);
+    if (!release || [...release].length > 20) throw bad('android.release must be 1 to 20 characters');
+    if (patch && !/^\d{4}-\d{2}-\d{2}$/.test(patch)) throw bad('android.patch must be a date like 2026-11-05');
+    out.android = { release, ...(Number.isSafeInteger(a.sdk) && a.sdk > 0 && a.sdk < 1000 && { sdk: a.sdk }), ...(patch && { patch }) };
+  }
+  if (v.net !== undefined && v.net !== null) {
+    const n = v.net;
+    if (!isPlainObject(n) || !PHONE_NETS.has(n.type)) throw bad(`net.type must be one of ${[...PHONE_NETS].join(', ')}`);
+    const o = { type: n.type };
+    const metered = opt(n, 'metered', x => bool(x, 'net.metered'));
+    if (metered !== undefined) o.metered = metered;
+    for (const k of ['downKbps', 'upKbps']) { const x = opt(n, k, y => int(y, 0, 100_000_000, `net.${k}`)); if (x !== undefined) o[k] = x; }
+    if (n.wifi !== undefined && n.wifi !== null) {
+      const w = n.wifi;
+      if (!isPlainObject(w)) throw bad('net.wifi must be an object');
+      const wo = {};
+      const rssi = opt(w, 'rssi', x => int(x, -127, 0, 'net.wifi.rssi'));
+      if (rssi !== undefined) wo.rssi = rssi;
+      const link = opt(w, 'linkMbps', x => int(x, 0, 100_000, 'net.wifi.linkMbps'));
+      if (link !== undefined) wo.linkMbps = link;
+      const freq = opt(w, 'freqMhz', x => int(x, 0, 100_000, 'net.wifi.freqMhz'));
+      if (freq !== undefined) wo.freqMhz = freq;
+      const std = statusText(w.std);
+      if (std && /^[a-z0-9]{1,4}$/.test(std)) wo.std = std;
+      o.wifi = wo;
+    }
+    if (n.cell !== undefined && n.cell !== null) {
+      if (!isPlainObject(n.cell)) throw bad('net.cell must be an object');
+      o.cell = { level: int(n.cell.level, 0, 4, 'net.cell.level') };
+    }
+    out.net = o;
+  }
+  if (v.data !== undefined && v.data !== null) {
+    const d = v.data;
+    if (!isPlainObject(d)) throw bad('data must be an object');
+    const o = {};
+    for (const k of ['rx', 'tx', 'mobileRx', 'mobileTx']) { const x = opt(d, k, y => int(y, 0, BIG, `data.${k}`)); if (x !== undefined) o[k] = x; }
+    out.data = o;
+  }
+  const usage = opt(v, 'usage', x => { if (x !== 'on' && x !== 'off') throw bad('usage must be on or off'); return x; });
+  if (usage) out.usage = usage;
+  if (v.apps !== undefined && v.apps !== null) {
+    if (!Array.isArray(v.apps) || v.apps.length > PHONE_APPS_MAX) throw bad(`apps must be a list of up to ${PHONE_APPS_MAX}`);
+    out.apps = v.apps.map((a, i) => {
+      if (!isPlainObject(a)) throw bad('each app must be an object');
+      const name = typeof a.name === 'string' ? a.name.toWellFormed().replace(/[\u0000-\u001f\u007f]/g, '').replace(BIDI, '').trim() : '';
+      if (!name || [...name].length > 60) throw bad(`apps[${i}].name must be 1 to 60 characters`);
+      const o = { name, fgMin: int(a.fgMin, 0, 1440, `apps[${i}].fgMin`) };
+      for (const k of ['rx', 'tx']) { const x = opt(a, k, y => int(y, 0, BIG, `apps[${i}].${k}`)); if (x !== undefined) o[k] = x; }
+      return o;
+    });
+  }
+  return out;
+}
+
 // A status report, validated; null for a field means "no longer known" (e.g. a laptop's battery was removed).
 function parseStatus(body) {
   const out = {};
@@ -2502,6 +2618,8 @@ function parseStatus(body) {
       out.sites = list;
     } else if (key === 'hwBlackbox') {
       out.hwBlackbox = parseHwBlackbox(value); // (1.35)
+    } else if (key === 'phone') {
+      out.phone = parsePhone(value); // (1.45)
     } else if (key === 'rdpGraphics') {
       const shape = 'rdpGraphics must be {"gpu", "avc444", "hwEncode": true|false (each only when set), "fps": 1-60 (only when set)}';
       if (!isPlainObject(value) || Object.keys(value).some(k => k !== 'fps' && !RDP_GRAPHICS_FLAGS.includes(k))) throw bad(shape);
@@ -2531,7 +2649,7 @@ function parseStatus(body) {
 
 // What other devices see of a status report (no MAC addresses).
 function publicStatus(status) {
-  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, at } = status;
+  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, at } = status;
   return {
     ...(battery && { battery }), ...(storage && { storage }), ...(os && { os }),
     ...(remoteControl !== undefined && { remoteControl }), ...(locked !== undefined && { locked }), ...(update && { update }),
@@ -2542,6 +2660,7 @@ function publicStatus(status) {
     ...(commands !== undefined && { commands }), // (1.32) "Allow commands too" there
     ...(hwBlackbox && { hwBlackbox }), // (1.35) HW Blackbox's findings there
     ...(rdpGraphics && { rdpGraphics }), // (1.38) how Remote Desktop's picture is set up there (the audit's RD2)
+    ...(phone && { phone }), // (1.45) a phone's health (Android 1.24)
     at: at || 0,
   };
 }
@@ -2560,6 +2679,7 @@ function describeStatus(status) {
     const c = status.hwBlackbox.counts || {};
     parts.push(`HW Blackbox ${status.hwBlackbox.version}${c.bad || c.warn ? ` (${[c.bad && `${c.bad} problem${c.bad === 1 ? '' : 's'}`, c.warn && `${c.warn} warning${c.warn === 1 ? '' : 's'}`].filter(Boolean).join(', ')})` : ''}`);
   }
+  if (status.phone) parts.push(`phone health${status.phone.battery?.tempC !== undefined ? ` (battery ${status.phone.battery.tempC} °C)` : ''}`); // (1.45; no app names)
   if (status.remoteControl !== undefined) parts.push(`remote control ${status.remoteControl ? 'allowed' : 'off'}`);
   if (status.locked) parts.push('locked');
   if (status.macs?.length) parts.push(`${status.macs.length} network adapter${status.macs.length > 1 ? 's' : ''} for Wake-on-LAN`);
@@ -2671,6 +2791,7 @@ async function putStatus(req, res, _m, url) {
   checkStatusAlerts(device);
   if (changes.hwBlackbox) hwbReported(device); // (1.35.1) a power loss's alert may be waiting for it
   if (changes.hwBlackbox) hwbFindings(device, hwbBefore); // (1.39, the audit's F9) a new problem alerts
+  if (changes.phone) phoneReported(device); // (1.45) a sample for its chart; its findings, a new problem alerts
   persistDevices();
   broadcastDevicesThrottled();
   if (sitesChanged) broadcastSites();
@@ -3388,6 +3509,125 @@ function hwbFindings(device, before) {
   const logText = `HW Blackbox on ${device.name} found ${n === 1 ? 'a problem' : `${n} problems`} (its Device info says which)`;
   if (alertSettings().health) raiseAlert('health', device.id, 'warn', text, { logText });
   else log.warn(logText);
+}
+
+// (1.45, Android 1.24) A phone's health over time: a sample of each report (at most one every 4 minutes, 48 hours) for
+// Device info's chart and the findings that need a while (a charger that doesn't charge, the battery going down with
+// the screen off). history[id].phone = [{ at, l: level, c: charging 0|1, t: °C, p: W (+ into the battery), s: screen
+// 0|1, w: Wi-Fi dBm, h: thermal step }] (history.json).
+const PHONE_SAMPLE_MS = FAST_TIMEOUTS ? 0 : 4 * 60e3;
+const PHONE_KEEP_MS = 48 * 3600e3;
+const PHONE_SAMPLES_MAX = 800;
+const PHONE_REARM_MS = FAST_TIMEOUTS ? 600 : 6 * 3600e3;
+
+function phoneReported(device) {
+  const ph = device.status?.phone;
+  if (!ph) return;
+  const h = historyOf(device.id);
+  const list = Array.isArray(h.phone) ? h.phone : [];
+  const b = ph.battery || {};
+  const s = { at: ph.at || now() };
+  if (Number.isFinite(b.level)) s.l = Math.round(b.level);
+  if (typeof b.charging === 'boolean') s.c = b.charging ? 1 : 0;
+  if (Number.isFinite(b.tempC)) s.t = b.tempC;
+  if (Number.isFinite(b.voltageMv) && Number.isFinite(b.currentMa)) s.p = Math.round(b.voltageMv * b.currentMa / 1e5) / 10;
+  if (typeof ph.screen === 'boolean') s.s = ph.screen ? 1 : 0;
+  if (ph.net?.type === 'wifi' && Number.isFinite(ph.net.wifi?.rssi)) s.w = ph.net.wifi.rssi;
+  if (ph.thermal) s.h = PHONE_THERMAL.indexOf(ph.thermal);
+  const last = list[list.length - 1];
+  // (one every 4 minutes; a plug or unplug, or the screen going on or off, at once)
+  if (!last || (s.at > last.at && (s.at - last.at >= PHONE_SAMPLE_MS || last.c !== s.c || last.s !== s.s))) list.push(s);
+  const cut = now() - PHONE_KEEP_MS;
+  h.phone = list.filter(x => x.at >= cut).slice(-PHONE_SAMPLES_MAX);
+  persistHistory();
+  phoneAlerts(device);
+}
+
+const cToF = c => Math.round(c * 9 / 5 + 32);
+const PHONE_HEALTH_WORDS = { overheat: 'overheating', dead: 'dead', 'over-voltage': 'getting too much voltage', cold: 'too cold', failure: 'failing' };
+
+// What's worth a look on a phone now, most serious first: { id, level: bad|warn, title, summary? }.
+function phoneFindings(device, samples = history[device.id]?.phone || []) {
+  const ph = device.status?.phone;
+  if (!ph) return [];
+  const out = [];
+  const b = ph.battery || {};
+  if (Number.isFinite(b.tempC) && b.tempC >= 40) {
+    out.push({ id: 'hot', level: b.tempC >= 45 ? 'bad' : 'warn', title: `The battery is ${b.tempC >= 45 ? 'hot' : 'warm'}: ${b.tempC} °C (${cToF(b.tempC)} °F)`,
+      summary: b.tempC >= 45 ? 'Heat wears a battery out: let it cool (off the charger, out of the sun, a lighter case).' : 'Over 40 °C: worth keeping an eye on.' });
+  }
+  const step = PHONE_THERMAL.indexOf(ph.thermal);
+  if (step >= 2) {
+    out.push({ id: 'thermal', level: step >= 3 ? 'bad' : 'warn', title: `Android is slowing the phone down to cool it (${ph.thermal})`,
+      summary: 'Something is working it hard or it is somewhere hot.' });
+  }
+  if (b.health && PHONE_HEALTH_WORDS[b.health]) {
+    out.push({ id: 'health', level: 'bad', title: `Android says the battery is ${PHONE_HEALTH_WORDS[b.health]}`, summary: 'A battery like that may need replacing.' });
+  }
+  // Plugged in for 20 minutes or more without the level going up: a weak charger, a worn cable, a pad it isn't seated on.
+  const run = [];
+  for (let i = samples.length - 1; i >= 0 && samples[i].c === 1; i--) run.unshift(samples[i]);
+  if (b.charging && run.length >= 3 && run[run.length - 1].at - run[0].at >= 20 * 60e3 && Number.isFinite(run[0].l) && Number.isFinite(run[run.length - 1].l)
+    && run[run.length - 1].l <= run[0].l && run[run.length - 1].l < 99) {
+    const min = Math.round((run[run.length - 1].at - run[0].at) / 60e3);
+    out.push({ id: 'charger', level: 'bad', title: 'Plugged in but not charging',
+      summary: `${run[0].l}% → ${run[run.length - 1].l}% over ${min} minutes: a weak charger, a worn cable, or the phone not seated on its pad.` });
+  }
+  // The battery going down with the screen off (the latest stretch of it, an hour or more): something keeps it busy.
+  const off = [];
+  for (let i = samples.length - 1; i >= 0 && samples[i].c === 0 && samples[i].s === 0; i--) off.unshift(samples[i]);
+  if (off.length >= 3 && Number.isFinite(off[0].l) && Number.isFinite(off[off.length - 1].l)) {
+    const hours = (off[off.length - 1].at - off[0].at) / 3600e3;
+    const rate = hours >= 1 ? (off[0].l - off[off.length - 1].l) / hours : 0;
+    if (rate >= 3) {
+      out.push({ id: 'drain', level: 'warn', title: `Using ${rate.toFixed(1)}% an hour with the screen off`,
+        summary: 'Something keeps it busy: the phone’s Settings → Battery → Battery usage says which app.' });
+    }
+  }
+  if (ph.net?.type === 'wifi' && Number.isFinite(ph.net.wifi?.rssi) && ph.net.wifi.rssi <= -78) {
+    out.push({ id: 'wifi', level: 'warn', title: `Weak Wi-Fi: ${ph.net.wifi.rssi} dBm`, summary: 'Slow and unsteady here; closer to the access point it improves.' });
+  }
+  if (ph.memory?.low) out.push({ id: 'memory', level: 'warn', title: 'Low on memory', summary: 'Android is closing apps to make room.' });
+  if (ph.android?.patch) {
+    const days = Math.floor((now() - Date.parse(`${ph.android.patch}T00:00:00Z`)) / 86400e3);
+    if (days > 90) out.push({ id: 'patch', level: 'warn', title: `Security update from ${ph.android.patch} (${Math.round(days / 30)} months old)`, summary: 'Settings → System → Software updates.' });
+  }
+  return out.sort((x, y) => (x.level === y.level ? 0 : x.level === 'bad' ? -1 : 1));
+}
+
+// A "Problem" on a phone alerts once (all the new ones in one alert), under the alert switch for devices' health
+// (HW Blackbox's too); again only after it has been gone PHONE_REARM_MS. device.alerted.phone = { <id>: { at, gone? } }.
+function phoneAlerts(device) {
+  const flags = (device.alerted ||= {});
+  const known = isPlainObject(flags.phone) ? flags.phone : {};
+  const t = now();
+  const bad = new Map(phoneFindings(device).filter(f => f.level === 'bad').map(f => [f.id, f]));
+  const fresh = [];
+  for (const [id, f] of bad) {
+    const k = known[id];
+    if (k && !(k.gone && t - k.gone >= PHONE_REARM_MS)) { delete k.gone; continue; }
+    known[id] = { at: t };
+    fresh.push(f);
+  }
+  for (const [id, k] of Object.entries(known)) {
+    if (bad.has(id)) continue;
+    if (!k.gone) k.gone = t;
+    else if (t - k.gone > HWB_FORGET_MS) delete known[id];
+  }
+  flags.phone = known;
+  if (!fresh.length) return;
+  const text = `${device.name}: ${fresh.map(f => `${f.title}${f.summary ? ` (${f.summary})` : ''}`).join('; ')}`;
+  if (alertSettings().health) raiseAlert('phone', device.id, 'warn', text);
+  else log.warn(text);
+}
+
+// GET /api/devices/{id}/phone: { device, samples (oldest first), findings, at } (the phone's chart and what's worth a look).
+function getPhone(req, res, [id]) {
+  const target = targetDevice(id);
+  if (authOf(req).session) throw httpError(403, 'A sign-in for this browser session only can’t read a device’s health');
+  if (!isTrusted(authOf(req))) throw notTrusted('read a device’s health');
+  const samples = history[target.id]?.phone || [];
+  send(res, 200, { device: target.id, samples, findings: phoneFindings(target, samples), at: now() });
 }
 
 // Adds a PC's records to its history; a new power loss, blue screen or forced power-off alerts. Returns how many were new.
@@ -4182,6 +4422,7 @@ const ALERT_TITLES = {
   battery: 'Battery', storage: 'Storage', serverDisk: 'Server disk', tailscaleKey: 'Tailscale sign-in', powerLoss: 'Power loss',
   setup: 'Setup check', hardware: 'Hardware', down: 'Beam was down', offline: 'Offline', online: 'Back online', update: 'Update',
   health: 'HW Blackbox', // (1.39)
+  phone: 'Phone', // (1.45) a phone's health
 };
 
 function inboxFromBeam(alert) {
@@ -8462,6 +8703,7 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
+  'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
   'collect', // (1.41.0: POST /api/devices/{id}/collect (events, folders, files, file, processes, services, system: read only), the `collect-request` event, POST /api/devices/me/collect, status `collect`, `can.collect`; 1.42.0: pull, counters, processes' sample, file's grep/since/after/gunzip)
   'sha256', // (1.40.0: file items' sha256 (GET /api/items/{id}; GET /api/file's Repr-Digest); an upload takes the sender's (`sha256` at the start, a PUT's or POST /api/file's ?sha256=) and refuses a damaged one: 422 code checksum, upload-cancelled `damaged`)
   'commands', // (1.32.0: POST /api/devices/{id}/commands (answered with an event stream), GET /api/commands/{run}, POST /api/commands/{run}/stop, POST /api/devices/me/commands, `command-run`/`command-stop`, status `commands`, `can.commands`)
@@ -9872,6 +10114,7 @@ const routes = [
   ['GET', '/api/devices/me/history/since', getHistorySince],
   ['POST', '/api/devices/me/history', postHistory],
   ['GET', `/api/devices/${DEV}/history`, getHistory],
+  ['GET', `/api/devices/${DEV}/phone`, getPhone], // (1.45)
   ['POST', '/api/devices/me/log', postDeviceLog],
   ['POST', `/api/devices/${DEV}/log`, askDeviceLog],
   ['POST', '/api/devices/me/collect', postCollect], // (1.41) collecting from a PC, read only

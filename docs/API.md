@@ -554,6 +554,7 @@ an **All devices** conversation for broadcasts.
 | `DELETE /api/devices/{id}` | Forget a device, **revoke its sign-ins and block its Tailscale machine from automatic sign-in** (v3) → `204`. A device still holding the master key comes back when it next connects. **(1.25)** Another device than the caller's own: a trusted sign-in (`403 reason "trusted"`) |
 | `PUT /api/devices/{id}/trust` | **(1.25, feature `trust`)** `{ "trusted": true\|false }`, from a trusted sign-in signed in for good → `200 { "device", "trusted" }`; event `devices`. True: that device's own sign-ins (its app's, or a browser's own; not a browser merged into an app on its machine) become trusted; `409` when it has none. False: all its sign-ins stop being trusted, and the remote control sessions they started end (`revoked`) |
 | `PUT /api/devices/me/status` | **(1.3)** the calling device reports its status (see below) → `204`; event `devices` |
+| `GET /api/devices/{id}/phone` | **(1.45, feature `phone-health`)** a phone's health over the last 48 hours: `{ "device", "samples": [{ "at", "l"? (battery %), "c"? (1 charging, 0 not), "t"? (battery °C), "p"? (watts, + into the battery), "s"? (1 screen on, 0 off), "w"? (Wi-Fi dBm), "h"? (Android's heat step, 0 none … 6 shutdown) }...] (oldest first: one every 4 minutes, and at once when it's plugged in or unplugged or its screen goes on or off; 800 at most), "findings": [{ "id", "level": "bad" \| "warn", "title", "summary"? }...] (what's worth a look now, most serious first), "at" }`. A trusted sign-in signed in for good (`403`; reason `trusted` for one that isn't trusted). `samples` is empty for a device that never sent `phone` |
 | `PUT /api/devices/me/name` | **(1.23.2)** `{ "name" }`: a Beam for Linux computer renamed from its window (see Beam for Linux) → `200 { "name" }`; event `devices`, and `rename` to its app |
 | `PUT /api/devices/me/control` | **(1.27.1, feature `control-here`)** `{ "on": true\|false }`: a Beam for Linux computer's remote control switched from its own window (only its own sign-ins: the window, the app) → `202 { "on" }`, and `control-set { "on" }` to its app, which does what `beam control on\|off` does (Beam for Linux 1.4) and reports it in its status (`remoteControl`, or `controlProblem` when it can't). `400` for another kind of device or a body without `on`, `409` when its app isn't connected |
 | `PUT /api/devices/{id}/settings`, `PUT /api/devices/me/settings` | **(1.5)** `{ "phoneNotifications": true\|false }` and/or **(1.27)** `{ "appearance": {…}\|null }` (only the device itself) → `204`; event `devices`. When the value changes, the device itself gets the new list at once (see Phone notifications); switched off, also `notification-removed { "all": true }`. Any signed-in device may change any device's settings; **(1.25)** turning `phoneNotifications` on takes a trusted sign-in (`403 reason "trusted"`). `400` for unknown keys or a non-boolean, `404` unknown device |
@@ -623,6 +624,26 @@ their last value, and `null` clears one. Unknown fields or bad values are `400`.
   volts), "port"? (its dashboard's: that PC's own window links to it), "at"? (when Diagnose looked, ms) }`; keys the
   server doesn't know are left out. `null` when it's gone (after 30 minutes without an answer: a moment without one, as
   while it updates, keeps the last). The log gets its version and counts only, never the findings' words.
+- **(1.45, Android 1.24, feature `phone-health`)** `phone`: a phone's health, in a status report of its own (with
+  `bootedAt`), on connect, every 5 minutes while Beam runs and at once when it's plugged in or unplugged, while
+  "Send this phone’s health to Beam" is on in its Settings (on unless turned off; turned off, it sends `phone: null`).
+  `{ "at" (ms), "battery"?: { "level" (0–100), "charging", "plug"? ("ac" | "usb" | "wireless" | "dock"), "tempC"?
+  (-40 to 100, one decimal), "voltageMv"?, "currentMa"? (+ into the battery, − out of it), "cycles"?, "fullMah"? (what it
+  holds when full, from what's left and the level), "health"? ("good" | "overheat" | "dead" | "over-voltage" | "cold" |
+  "failure" | "unknown") }, "thermal"? (Android's heat step: "none" | "light" | "moderate" | "severe" | "critical" |
+  "emergency" | "shutdown"), "headroom"? (0–10: how near it is to slowing down for heat, 1 = there), "saver"?, "idle"?
+  (Doze), "screen"?, "memory"?: { "avail", "total", "low"? }, "android"?: { "release", "sdk"?, "patch"? (its security
+  update, "2026-11-05") }, "net"?: { "type" ("wifi" | "cellular" | "ethernet" | "vpn" | "none"), "metered"?, "downKbps"?,
+  "upKbps"? (Android's estimate), "wifi"?: { "rssi" (dBm), "linkMbps"?, "freqMhz"?, "std"? ("ax", "be", …) }, "cell"?: {
+  "level" (0–4) } }, "data"?: { "rx", "tx", "mobileRx", "mobileTx" } (bytes since it started), "usage"? ("on" | "off":
+  Android's Usage access for Beam), "apps"?: [{ "name" (1–60), "fgMin" (minutes on screen today), "rx"?, "tx"? (bytes
+  today) }] (12 at most, only with Usage access) }`. Keys the server doesn't know are left out; a wrong value is `400`
+  (`phone: …`). The server keeps a sample from each (see `GET /api/devices/{id}/phone`) and finds what's worth a look:
+  a hot battery (40 °C a warning, 45 °C a problem), Android slowing it down for heat (moderate a warning, severe or more
+  a problem), a battery Android calls overheating, dead, over-voltage, too cold or failing (a problem), plugged in 20
+  minutes or more without the level going up (a problem), 3 % an hour or more with the screen off for an hour or more,
+  Wi-Fi at -78 dBm or weaker, low memory, a security update over 90 days old (warnings). Others see `phone` in the
+  device list's `status`; the app sends it only to a server that lists the feature.
 - Others see `status` (without the MACs), `tailscale` and `can` in the device list; the `devices` event goes out at
   most every 5 s for status changes. Low battery or storage, and (1.22) a hot or under-powered Pi can raise alerts
   (see Alerts).
@@ -698,7 +719,9 @@ Each alert is the event `alert { "id", "kind", "device", "level": "warn" | "info
 - `kind` is one of `battery`, `storage`, `offline`, `online`, `serverDisk`, `tailscaleKey` (1.17), `powerLoss` (1.18), `update` (1.19: a Windows build that didn't work on the PC that tried it first; `device` null), `setup` (1.20: a setup
   check that went wrong; `device` null), `hardware` (1.22), `down` (1.27.2: Beam was down; `device` null), `health` (1.39: a new
   "Problem", level `bad`, among HW Blackbox's findings in the PC's status `hwBlackbox`: once per finding id, again after
-  it has been gone 6 hours; findings already reported before 1.39 are taken as known; the log says only how many);
+  it has been gone 6 hours; findings already reported before 1.39 are taken as known; the log says only how many),
+  `phone` (1.45: a new problem in a phone's health (see `phone` in Status): the new ones in one alert, each again after
+  it has been gone 6 hours; under the `health` setting);
 - `device` is the device it is about (`null` for `serverDisk` and the server's own `tailscaleKey`);
 - `text` is ready to show.
 

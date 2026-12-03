@@ -8357,6 +8357,92 @@ test('1.39 health alerts (the 2026-11-21 audit’s F9): a new “Problem” amon
   } finally { await s.stop(); }
 });
 
+test('1.45 a phone’s health (Android 1.24): status `phone` checked field by field (newer keys left out), seen by the other devices; a sample a report (GET /api/devices/{id}/phone, 48 hours); findings (hot, a charger that doesn’t charge, the battery going down with the screen off, weak Wi-Fi, an old patch); a new problem alerts once as “Phone” under the health switch; app names never in the log', async () => {
+  const s = await startServer('phone145', 8796);
+  try {
+    const K = s.key;
+    const phone = app(K, 'phone000145', 'Robin Phone', 'android', { 'X-Beam-App-Version': '1.24.0', ...from('100.64.45.4') });
+    const pc = app(K, 'pcpc0000145', 'Shop Desktop', 'windows', { 'X-Beam-App-Version': '1.37.0', ...from('100.64.45.2') });
+    for (const h of [pc, phone]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    assert.ok((await s.req('GET', '/api/info', { headers: pc })).json.features.includes('phone-health'), 'the feature');
+    const H = 3600e3, M = 60e3;
+    const t0 = Date.now() - 3 * H;
+    const base = (at, extra = {}, battery = {}) => ({
+      at, battery: { level: 50, charging: false, plug: '', tempC: 31.5, voltageMv: 4000, currentMa: -500, health: 'good', cycles: 120, fullMah: 4800, ...battery },
+      thermal: 'none', headroom: 0.3, saver: false, idle: false, screen: true, memory: { avail: 4e9, total: 16e9 },
+      android: { release: '16', sdk: 36, patch: new Date(Date.now() - 20 * 86400e3).toISOString().slice(0, 10) },
+      net: { type: 'wifi', metered: false, downKbps: 300000, wifi: { rssi: -60, linkMbps: 720, freqMhz: 5745, std: 'ax' } },
+      data: { rx: 1e9, tx: 2e8, mobileRx: 0, mobileTx: 0 }, usage: 'on', apps: [{ name: 'Secret Chat App', fgMin: 42, rx: 5e7, tx: 1e6 }], futureKey: 1, ...extra,
+    });
+    const put = body => s.req('PUT', '/api/devices/me/status', { headers: json(phone), body: JSON.stringify({ phone: body }) }).then(r => r.status);
+    const phoneAlerts = async () => (await s.req('GET', '/api/alerts', { headers: pc })).json.alerts.filter(a => a.kind === 'phone');
+    const health = async () => (await s.req('GET', '/api/devices/phone000145/phone', { headers: pc })).json;
+
+    // 1. Checked: bad shapes refused (a 400 names what)
+    for (const bad of [{ battery: { level: 101, charging: false } }, { battery: { level: 50, charging: 'yes' } }, { thermal: 'warm' }, { net: { type: 'lte' } },
+      { apps: Array.from({ length: 13 }, (_, i) => ({ name: `a${i}`, fgMin: 1 })) }, { apps: [{ name: '', fgMin: 1 }] }, { android: { release: '16', patch: 'Nov 2026' } },
+      { memory: { avail: 9, total: 8 } }, { net: { type: 'wifi', wifi: { rssi: 5 } } }, 'warm']) {
+      const r = await s.req('PUT', '/api/devices/me/status', { headers: json(phone), body: JSON.stringify({ phone: typeof bad === 'string' ? bad : { at: t0, ...bad } }) });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.match(r.json.error, /^phone: /);
+    }
+    // 2. A report: every device sees it, newer keys left out; Device info's facts untouched
+    assert.equal(await put(base(t0)), 204);
+    const dev = (await s.req('GET', '/api/devices', { headers: pc })).json.devices.find(d => d.id === 'phone000145');
+    assert.equal(dev.status.phone.battery.tempC, 31.5);
+    assert.equal(dev.status.phone.net.wifi.freqMhz, 5745);
+    assert.equal(dev.status.phone.futureKey, undefined, 'a key it doesn’t know is left out');
+    assert.deepEqual(dev.status.phone.apps, [{ name: 'Secret Chat App', fgMin: 42, rx: 5e7, tx: 1e6 }]);
+    let h = await health();
+    assert.equal(h.samples.length, 1);
+    assert.deepEqual(h.samples[0], { at: t0, l: 50, c: 0, t: 31.5, p: -2, s: 1, w: -60, h: 0 }, 'a sample: level, charging, °C, W, screen, Wi-Fi, heat');
+    assert.deepEqual(h.findings, [], 'nothing worth a look');
+    // 3. Plugged in on a weak pad: 20 minutes and the level not up → "Plugged in but not charging" (a problem: one alert)
+    for (const [i, level] of [[0, 30], [1, 30], [2, 29]]) assert.equal(await put(base(t0 + (30 + i * 11) * M, {}, { level, charging: true, plug: 'wireless', currentMa: -50 })), 204);
+    h = await health();
+    const charger = h.findings.find(f => f.id === 'charger');
+    assert.ok(charger && charger.level === 'bad', `the charger finding: ${JSON.stringify(h.findings)}`);
+    assert.equal(charger.summary, '30% → 29% over 22 minutes: a weak charger, a worn cable, or the phone not seated on its pad.');
+    let list = await phoneAlerts();
+    assert.equal(list.length, 1, 'one alert');
+    assert.equal(list[0].text, 'Robin Phone: Plugged in but not charging (30% → 29% over 22 minutes: a weak charger, a worn cable, or the phone not seated on its pad.)');
+    assert.deepEqual((await s.req('GET', '/api/inbox', { headers: pc })).json.alerts.map(a => a.title).slice(0, 1), ['Phone'], 'in the inbox as “Phone”');
+    assert.equal(await put(base(t0 + 64 * M, {}, { level: 29, charging: true, plug: 'wireless', currentMa: -40 })), 204);
+    assert.equal((await phoneAlerts()).length, 1, 'still the same problem: no new alert');
+    // 4. Hot, and unplugged: the hot battery alerts (alone: the charger's is gone)
+    assert.equal(await put(base(t0 + 70 * M, {}, { level: 29, tempC: 46.2 })), 204);
+    list = await phoneAlerts();
+    assert.equal(list.length, 2);
+    assert.match(list[0].text, /^Robin Phone: The battery is hot: 46\.2 °C \(115 °F\)/);
+    // 5. Screen off for an hour and more, going down 6 %/h; weak Wi-Fi; an old security patch: warnings (no alert)
+    const old = new Date(Date.now() - 200 * 86400e3).toISOString().slice(0, 10);
+    for (const [i, level] of [[0, 80], [1, 77], [2, 74], [3, 72]]) {
+      assert.equal(await put(base(t0 + (80 + i * 25) * M, { screen: false, net: { type: 'wifi', wifi: { rssi: -80, linkMbps: 6, freqMhz: 2437 } }, android: { release: '16', patch: old } }, { level })), 204);
+    }
+    h = await health();
+    const ids = h.findings.map(f => `${f.id}:${f.level}`);
+    assert.deepEqual(ids.sort(), ['drain:warn', 'patch:warn', 'wifi:warn'], `warnings only: ${ids}`);
+    assert.match(h.findings.find(f => f.id === 'drain').title, /^Using 6\.4% an hour with the screen off$/);
+    assert.equal((await phoneAlerts()).length, 2, 'warnings don’t alert');
+    assert.equal(h.samples.length, 10, 'a sample a report');
+    // 6. The switch for devices' health: off, only the log
+    let r = await s.req('PATCH', '/api/settings', { headers: json(pc), body: JSON.stringify({ alerts: { health: false } }) });
+    assert.equal(r.status, 200);
+    assert.equal(await put(base(t0 + 180 * M, { thermal: 'critical' })), 204);
+    assert.equal((await phoneAlerts()).length, 2, 'switched off: no alert');
+    assert.ok(await waitFor(() => /Robin Phone: Android is slowing the phone down to cool it \(critical\)/.test(s.out), 5000).then(() => true, () => false), 'logged');
+    await s.req('PATCH', '/api/settings', { headers: json(pc), body: JSON.stringify({ alerts: { health: true } }) });
+    // 7. 48 hours kept: an older report isn't a sample
+    assert.equal(await put(base(Date.now() - 49 * H)), 204);
+    assert.ok((await health()).samples.every(x => x.at > Date.now() - 48 * H - M), 'nothing older than 48 hours');
+    // 8. Never an app's name in the log (the first report's line says "phone health")
+    assert.doesNotMatch(s.out, /Secret Chat App/);
+    assert.match(s.out, /Robin Phone reports its status: .*phone health \(battery 31\.5 °C\)/);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('1.40 a SHA-256 for every upload (the 2026-11-21 audit’s F1): kept while it arrives (a chunk that breaks off, a restart), the sender’s checked before it becomes an item (422 checksum, upload-cancelled damaged), the one-shot upload too, a forward keeps it, Repr-Digest on GET /api/file (a 206 too), lists and events leave it out; the partial file cut under the server is caught', async () => {
   let s = await startServer('sha140', 8797);
   try {
