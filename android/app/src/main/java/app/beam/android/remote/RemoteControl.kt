@@ -262,6 +262,9 @@ class RemoteControl(private val app: BeamApp) {
         /** (1.19, server 1.33) The alerts inbox, alone (`#alerts`). */
         fun alertsUrl(base: HttpUrl): String = base.beamPath("/").newBuilder().fragment("alerts").build().toString()
 
+        /** (1.26, server 1.47) The Work PCs, alone (`#work`). */
+        fun workUrl(base: HttpUrl): String = base.beamPath("/").newBuilder().fragment("work").build().toString()
+
         /** On Beam's server at [base]: its scheme, host and port, and under its path (a server may share its host). */
         fun onBeam(base: HttpUrl, u: Uri): Boolean {
             val port = if (u.port != -1) u.port else if (u.scheme == "https") 443 else 80

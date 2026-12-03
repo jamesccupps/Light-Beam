@@ -1009,12 +1009,12 @@ export default function register(test) {
     await page.waitFor(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Make the command')`, 8000, 'the dialog');
     const sent = [];
     await page.evaluate(`(() => { const f = window.fetch; window.__sent = []; window.fetch = (u, o) => { window.__sent.push(String(o?.body || '')); return f(u, o); }; })()`);
-    await page.evaluate(`(() => { const i = document.querySelector('dialog[open] .work-tskey'); i.value = 'tskey-auth-kTESTtest1CNTRL-TESTTESTTESTTEST'; [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make the command').click(); })()`);
+    await page.evaluate(`(() => { const i = document.querySelector('dialog[open] .work-tskey'); i.value = 'tskey-notakey-FORTESTSONLY000'; [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make the command').click(); })()`);
     await page.waitFor(`document.querySelectorAll('dialog[open] textarea.work-cmd').length === 2`, 8000, 'the two forms');
     const cmds = await page.evaluate(`[...document.querySelectorAll('dialog[open] textarea.work-cmd')].map(t => t.value)`);
     assert(/^powershell\.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand [A-Za-z0-9+/=]+$/.test(cmds[0]), `the one line: ${cmds[0].slice(0, 80)}`);
     eq(Buffer.from(cmds[0].split(' ').at(-1), 'base64').toString('utf16le'), cmds[1], 'the one line is the same script');
-    assert(/& [$]ts up --unattended=true --auth-key=tskey-auth-kTESTtest1CNTRL-TESTTESTTESTTEST/.test(cmds[1]) && /TS_UNATTENDEDMODE=always/.test(cmds[1]), 'it installs Tailscale');
+    assert(/& [$]ts up --unattended=true --auth-key=tskey-notakey-FORTESTSONLY000/.test(cmds[1]) && /TS_UNATTENDEDMODE=always/.test(cmds[1]), 'it installs Tailscale');
     assert(/\$k = 'be_[A-Za-z0-9_-]+'/.test(cmds[1]) && /\/install\/work\/BeamWork\.exe/.test(cmds[1]) && /& \$e install --server \$b --key \$k/.test(cmds[1]), 'then the agent');
     sent.push(...await page.evaluate('window.__sent'));
     assert(!sent.some(b => b.includes('tskey')), 'Tailscale’s key never goes to Beam');
@@ -1028,6 +1028,90 @@ export default function register(test) {
     await page.evaluate(`[...document.querySelectorAll('#genFoot button')].find(b => /Restart or shut down/.test(b.textContent)).click()`);
     await page.waitFor(`[...document.querySelectorAll('dialog[open] select option')].some(o => o.textContent === 'Lock the screen')`, 8000, 'its choices');
     eq(page.errors, [], 'no page errors');
+  });
+
+  test('Work PC files (1.47): the work PC’s drives in the files window with its toolbar: New folder, New text file, Rename (one picked), Delete (to its Recycle Bin, confirmed), Upload (each file sent to it alone, then put in the folder, then the items gone)', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('work-files') && serverHas('shared-folders')`, 8000, 'the server offers it');
+    const PC = 'work-fake000001';
+    await page.evaluate(`(() => {
+      window.__calls = [];
+      const real = window.fetch;
+      const reply = o => Promise.resolve(new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      window.fetch = (u, o = {}) => {
+        const s = String(u).replace(location.origin, '').replace(/^\\//, '');
+        const files = /^api\\/devices\\/${PC}\\/files(?:\\/(\\w+))?$/.exec(s);
+        if (!files && !/^api\\/file\\?name=/.test(s) && !/^api\\/items\\/fakeitem/.test(s)) return real(u, o);
+        const body = typeof o.body === 'string' ? JSON.parse(o.body) : null;
+        window.__calls.push({ s, m: o.method || 'GET', body });
+        if (/^api\\/file\\?name=/.test(s)) return reply({ id: 'fakeitem00000001' });
+        if (/^api\\/items\\//.test(s)) return reply({ ok: true });
+        const what = files[1] || '';
+        if (!what) return reply(body.share ? { share: body.share, name: 'C:', path: body.path || '', entries: [{ n: 'Users', dir: true, m: Date.now() }, { n: 'report.txt', s: 12, m: Date.now() }] }
+          : { shares: [{ id: '00000043', name: 'Local Disk (C:)' }] });
+        if (what === 'put') return reply({ saved: 1, skipped: [] });
+        if (what === 'delete') return reply({ deleted: 1, skipped: [] });
+        return reply({ name: body.to || body.name });
+      };
+      setDevices([...devices, { id: '${PC}', name: 'Front Desk', platform: 'work', online: true, lastSeen: Date.now(), work: true, can: { files: true, write: true, power: true }, status: {} }]);
+      openSharedFolders(deviceById('${PC}'));
+    })()`);
+    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-work-row button')].map(b => b.textContent).join('|') === 'Upload files…|New folder…|New text file…|Rename…|Delete…'`, 8000, 'its toolbar');
+    eq(await page.evaluate(`$('#genTitle').textContent`), 'Front Desk: C:');
+    eq(await page.evaluate(`[...document.querySelectorAll('#genBody .shared-work-row button')].filter(b => b.disabled).map(b => b.textContent)`), ['Rename…', 'Delete…'], 'nothing picked yet');
+    const last = () => page.evaluate('window.__calls.at(-1)');
+    const click = text => page.evaluate(`[...document.querySelectorAll('#genBody button, dialog[open] button')].find(b => b.textContent === ${JSON.stringify(text)} && !b.disabled).click()`);
+    // New folder
+    await click('New folder…');
+    await page.waitFor(`!$('#genBody .shared-work-ask').hidden && $('#genBody .shared-work-name').value === 'New folder'`, 4000, 'its name asked');
+    await click('OK');
+    await page.waitFor(`window.__calls.some(c => /files\\/mkdir$/.test(c.s))`, 4000, 'mkdir asked');
+    eq((await page.evaluate(`window.__calls.find(c => /files\\/mkdir$/.test(c.s)).body`)), { share: '00000043', path: '', name: 'New folder' });
+    // Rename (one picked)
+    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].some(r => /report\\.txt/.test(r.textContent))`, 4000, 'the list again');
+    await page.evaluate(`(() => { const row = [...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].find(r => /report\\.txt/.test(r.textContent)); row.querySelector('input[type=checkbox]').click(); })()`);
+    await page.waitFor(`![...document.querySelectorAll('#genBody .shared-work-row button')].find(b => b.textContent === 'Rename…').disabled`, 4000, 'Rename for one');
+    await click('Rename…');
+    await page.evaluate(`(() => { const f = $('#genBody .shared-work-name'); f.value = 'report2.txt'; })()`);
+    await click('OK');
+    await page.waitFor(`window.__calls.some(c => /files\\/rename$/.test(c.s))`, 4000, 'rename asked');
+    eq((await page.evaluate(`window.__calls.find(c => /files\\/rename$/.test(c.s)).body`)), { share: '00000043', path: '', name: 'report.txt', to: 'report2.txt' });
+    // Upload: sent to it alone, put, the item gone
+    await page.evaluate(`uploadToWork([new File(['hi'], 'up.txt')])`);
+    await page.waitFor(`window.__calls.some(c => /^api\\/items\\/fakeitem/.test(c.s) && c.m === 'DELETE')`, 6000, 'the upload’s steps');
+    const steps = await page.evaluate(`window.__calls.filter(c => /^api\\/file\\?|files\\/put$|^api\\/items\\//.test(c.s)).map(c => [c.m, c.s.replace(/\\?.*/, ''), c.body])`);
+    eq(steps[0].slice(0, 2), ['PUT', 'api/file']);
+    eq(steps[1], ['POST', `api/devices/${PC}/files/put`, { share: '00000043', path: '', items: ['fakeitem00000001'] }]);
+    eq(steps[2].slice(0, 2), ['DELETE', 'api/items/fakeitem00000001']);
+    assert(await page.evaluate(`window.__calls.some(c => /^api\\/file\\?name=up\\.txt&to=${PC}$/.test(c.s))`), 'to the work PC alone');
+    // Delete (confirmed)
+    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].some(r => /report\\.txt/.test(r.textContent))`, 4000, 'the list again');
+    await page.evaluate(`(() => { const row = [...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].find(r => /report\\.txt/.test(r.textContent)); row.querySelector('input[type=checkbox]').click(); })()`);
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-files.png`);
+    await click('Delete…');
+    await page.waitFor(`/Recycle Bin/.test(document.querySelector('dialog[open]')?.textContent || '')`, 4000, 'its confirmation');
+    await click('Delete');
+    await page.waitFor(`window.__calls.some(c => /files\\/delete$/.test(c.s))`, 4000, 'delete asked');
+    eq((await page.evaluate(`window.__calls.find(c => /files\\/delete$/.test(c.s)).body`)), { share: '00000043', path: '', names: ['report.txt'] });
+    void last;
+    eq(page.errors, [], 'no page errors');
+  });
+
+  test('Work PCs alone (1.47, #work): the Android app’s Work PCs screen: a card per work PC in the page, its dialogs on top, Back closes one (false when none is open)', async ctx => {
+    const page = await ctx.signedIn();
+    const desk = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Front Desk', 'windows', ctx.nextIp(), '1.37.0');
+    await desk.me();
+    await page.waitFor(`deviceById('${desk.id}') != null && serverHas('work-files')`, 8000, 'the device');
+    await page.evaluate(`apiJson('api/devices/${desk.id}/work', jsonBody({ work: true }, 'PUT'))`);
+    await page.waitFor(`deviceById('${desk.id}')?.work === true`, 8000, 'a work PC');
+    await page.evaluate(`location.replace(BASE.pathname + '#work'); location.reload()`);
+    await page.waitFor(`document.querySelector('#workPageBody .work-card[data-device="${desk.id}"]') !== null`, 10000, 'its card in the page');
+    eq(await page.evaluate(`document.documentElement.classList.contains('work-mode') && getComputedStyle($('#app')).display`), 'none', 'nothing of the chat app');
+    await page.evaluate(`[...document.querySelectorAll('#workPageBody .work-card button')].find(b => /Details/.test(b.textContent)).click()`);
+    await page.waitFor(`$('#genDlg').open`, 4000, 'its details');
+    eq(await page.evaluate('workBack()'), true, 'Back closes it');
+    eq(await page.evaluate(`$('#genDlg').open`), false);
+    eq(await page.evaluate('workBack()'), false, 'nothing open: the app closes the screen');
   });
 
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {

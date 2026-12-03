@@ -250,7 +250,7 @@ function openPower(d) {
 
 // ---- the Work PCs panel (1.46.2): where the chat goes, a card per work PC with everything on it
 
-const workBox = { open: false };
+const workBox = { open: false, page: false };
 const workOpen = () => workBox.open;
 
 function openWorkPcs() {
@@ -295,13 +295,13 @@ function renderWorkHeader() {
 
 // The panel: Add work PCs and the keys on top, then a card per PC (online first, then by name).
 function renderWork() {
-  const box = $('#workPanel');
+  const box = workBox.page ? $('#workPageBody') : $('#workPanel'); // (1.47: or the page alone, #work)
   if (!box || !workBox.open) return;
-  if (renderingPaused()) { hiddenWork.all = true; return; }
+  if (!workBox.page && renderingPaused()) { hiddenWork.all = true; return; }
   const pcs = workPcs();
   const bar = el('div', { class: 'inbox-bar work-bar' },
     smallBtn('Add work PCs…', openAddWork, { ic: 'server' }),
-    smallBtn('Keys and Tailscale…', () => openSettings('work'), { kind: 'ghost', ic: 'gear', title: 'Enrollment keys, the Tailscale tag (Settings → Work PCs)' }));
+    !workBox.page && smallBtn('Keys and Tailscale…', () => openSettings('work'), { kind: 'ghost', ic: 'gear', title: 'Enrollment keys, the Tailscale tag (Settings → Work PCs)' }));
   if (!pcs.length) {
     box.replaceChildren(bar, el('div', { class: 'thread-empty inbox-empty' }, icon('server', 'i big'), el('strong', {}, 'No work PCs yet'),
       el('span', { class: 'muted small' }, '“Add work PCs” makes one command for each PC: it installs Tailscale and Beam’s work agent. Or make one of your own PCs a work PC in its Device info.')));
@@ -329,6 +329,158 @@ function workCard(d) {
         el('span', { class: `small ${d.online ? 'ok-text' : 'muted'}` }, [state, up].filter(Boolean).join(' · '))),
       ...lines.map(l => el('span', { class: 'muted small work-card-line' }, l))),
     el('div', { class: 'work-card-acts' }, ...acts));
+}
+
+// ---- a work PC's files (1.47; the user: "we should have some way to browse files on the pc and either copy from or paste
+// to the pc in that or make new files, like opening windows explorer but itd be that pcs files"): Shared folders' window
+// on its drives, with this toolbar (its agent writes as SYSTEM), and what's copied from it downloaded here as it arrives.
+
+const canWriteShared = d => Boolean(d?.can?.write) && serverHas('work-files');
+
+// The toolbar above the list. bar.sync() after a pick: Rename for one, Delete for some.
+function workFilesBar() {
+  const v = sharedView;
+  const input = el('input', { type: 'file', multiple: true, hidden: true });
+  input.onchange = () => { const list = [...input.files]; input.value = ''; if (list.length) uploadToWork(list); };
+  const field = el('input', { type: 'text', class: 'shared-work-name', maxlength: '255', spellcheck: 'false', 'aria-label': 'Name' });
+  const okBtn = el('button', { class: 'btn small-btn', type: 'button' }, 'OK');
+  const cancelBtn = el('button', { class: 'btn small-btn ghost', type: 'button' }, 'Cancel');
+  const ask = el('div', { class: 'shared-work-ask', hidden: true }, field, okBtn, cancelBtn);
+  let mode = null;
+  const askFor = (m, value) => { mode = m; field.value = value; ask.hidden = false; field.focus(); field.select(); };
+  const done = () => { mode = null; ask.hidden = true; };
+  const go = async () => {
+    const name = field.value.trim();
+    if (!name || !mode) return;
+    const m = mode;
+    okBtn.disabled = true;
+    try {
+      if (m === 'rename') await apiJson(sharedApi(v.device, 'rename'), jsonBody({ share: v.share, path: v.path, name: [...v.picked.keys()][0], to: name }));
+      else await apiJson(sharedApi(v.device, m), jsonBody({ share: v.share, path: v.path, name }));
+      done();
+      toast(m === 'rename' ? `Renamed to ${name}` : m === 'mkdir' ? `Folder ${name} made` : `${name} made`);
+      openSharedFolder(v.share, v.path);
+    } catch (err) { toast(friendlyError(err), { error: true }); } finally { okBtn.disabled = false; }
+  };
+  okBtn.onclick = go;
+  cancelBtn.onclick = done;
+  field.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); } };
+  const rename = smallBtn('Rename…', () => askFor('rename', [...v.picked.keys()][0] || ''), { ic: 'edit', kind: 'ghost' });
+  const del = smallBtn('Delete…', () => deleteWorkPicked(), { ic: 'trash', kind: 'ghost' });
+  const bar = el('div', { class: 'shared-work' },
+    el('div', { class: 'shared-work-row' },
+      input,
+      smallBtn('Upload files…', () => input.click(), { ic: 'upload', title: 'Files from this device into this folder (or drop them on the list)' }),
+      smallBtn('New folder…', () => askFor('mkdir', 'New folder'), { ic: 'folder', kind: 'ghost' }),
+      smallBtn('New text file…', () => askFor('new', 'New Text Document.txt'), { ic: 'file', kind: 'ghost' }),
+      rename, del),
+    ask);
+  bar.sync = () => { const n = v.picked.size; rename.disabled = n !== 1 || Boolean(v.search); del.disabled = n === 0 || Boolean(v.search); };
+  bar.sync();
+  return bar;
+}
+
+// Files from here into the folder shown: each sent to the work PC alone (an item), then saved there by its agent (never
+// over a file), then the items go (they were only the way there).
+async function uploadToWork(files) {
+  const v = sharedView, d = v.device, { share, path } = v;
+  if (!share || v.search) return;
+  toast(`Sending ${plural(files.length, 'file')} to ${d.name}…`, { ms: 4000 });
+  const ids = [];
+  try {
+    for (const f of files) {
+      const r = await apiJson(`api/file?name=${encodeURIComponent(f.name)}&to=${encodeURIComponent(d.id)}`, { method: 'PUT', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
+      ids.push(r.id);
+    }
+    const r = await apiJson(sharedApi(d, 'put'), jsonBody({ share, path, items: ids }));
+    const skipped = r.skipped || [];
+    toast(`${plural(r.saved || 0, 'file')} saved on ${d.name}${skipped.length ? ` (not: ${skipped.slice(0, 3).map(s => `${s.n}: ${s.why}`).join(', ')})` : ''}`, { error: !r.saved });
+  } catch (err) { toast(friendlyError(err), { error: true }); } finally {
+    for (const id of ids) api(`api/items/${id}`, { method: 'DELETE' }).catch(() => {});
+    if (sharedView.device === d && sharedView.share === share && sharedView.path === path) openSharedFolder(share, path);
+  }
+}
+
+async function deleteWorkPicked() {
+  const v = sharedView, d = v.device, { share, path } = v;
+  const names = [...v.picked.keys()];
+  if (!names.length) return;
+  const ok = await confirmDialog({
+    title: `Delete ${names.length === 1 ? names[0] : plural(names.length, 'item')} on ${d.name}?`,
+    text: `${names.length === 1 ? 'It goes' : 'They go'} to ${d.name}’s Recycle Bin (as SYSTEM: an administrator there can put ${names.length === 1 ? 'it' : 'them'} back).`,
+    confirm: 'Delete', danger: true,
+  });
+  if (ok) {
+    try {
+      const r = await apiJson(sharedApi(d, 'delete'), jsonBody({ share, path, names }));
+      const skipped = r.skipped || [];
+      toast(`${plural(r.deleted || 0, 'item')} in ${d.name}’s Recycle Bin${skipped.length ? ` (not: ${skipped.slice(0, 3).map(s => `${s.n}: ${s.why}`).join(', ')})` : ''}`, { error: !r.deleted });
+    } catch (err) { toast(friendlyError(err), { error: true }); }
+  }
+  openSharedFolder(share, path);
+}
+
+// What's copied from a work PC lands as items from it; there's no conversation with it to show them, so each is
+// downloaded here as it arrives (for 10 minutes; a folder comes as its .zip).
+function watchWorkCopies(d, names) {
+  const want = new Map();
+  for (const n of names) { const base = n.split('/').pop(); want.set(base, base); want.set(`${base}.zip`, base); }
+  const since = Date.now() - 5000, until = Date.now() + 10 * 60e3, got = new Set();
+  const timer = setInterval(() => {
+    for (const it of itemMap.values()) {
+      if (it.from !== d.id || it.kind !== 'file' || it.ts < since || !want.has(it.name) || got.has(want.get(it.name))) continue;
+      got.add(want.get(it.name));
+      downloadItem(it);
+    }
+    if (got.size >= names.length || Date.now() > until) clearInterval(timer);
+  }, 1000);
+}
+
+// ---- the Work PCs alone (1.47, #work): the Android app's Work PCs screen shows this page
+
+async function startWorkPage() {
+  document.documentElement.classList.add('files-mode', 'work-mode');
+  workBox.page = true;
+  const stored = store.get('beam.deviceId');
+  me.id = DEVICE_ID.test(stored || '') ? stored : randomId(12);
+  me.name = cleanName(store.get('beam.device')) || defaultName();
+  const says = text => document.body.append(el('main', { class: 'work-page-list' }, el('p', {}, text)));
+  onUnauthorized = () => says('This page isn’t signed in any more: close it and open Work PCs again.');
+  onMoved = () => says('Beam has moved to another address: close this and open it again from the app.');
+  adoptIdentity = you => { if (DEVICE_ID.test(you || '')) me.id = you; return false; };
+  bindDialogs();
+  // Control: the app's own viewer (it catches #remote= / #vnc= and comes back here)
+  window.open = u => { try { const h = new URL(u, location.href).hash; if (/^#(remote|vnc)=/.test(h)) location.hash = h; } catch {} return null; };
+  try {
+    const [info, mine, list] = await Promise.all([apiJson('api/info'), apiJson('api/me'), apiJson('api/devices')]);
+    server.features = new Set(info.features || []);
+    server.api = info.api || 2;
+    if (DEVICE_ID.test(mine.you || '')) me.id = mine.you;
+    me.trusted = mine.auth?.trusted === true;
+    me.temporary = Boolean(mine.auth?.session || mine.temporary);
+    if (typeof applyLook === 'function') applyLook(mine.settings?.appearance || null);
+    setDevices(list.devices || []);
+  } catch (err) {
+    if (err.status !== 401) says(friendlyError(err));
+    return;
+  }
+  if (!workFeature()) return says('Only an approved device looks after work PCs: approve this one in Beam on a PC (Settings → Devices).');
+  document.body.append(el('main', { class: 'work-page-list' }, el('div', { id: 'workPageBody', class: 'work-panel-body' })));
+  workBox.open = true;
+  renderWork();
+  window.addEventListener('hashchange', () => { if (location.hash === '#work') renderWork(); });
+  // The cards keep up while it's open (a stream of its own, as the chat app's).
+  const es = new EventSource('api/events?mode=foreground');
+  es.addEventListener('devices', e => { try { setDevices(JSON.parse(e.data).devices || []); renderWork(); } catch {} });
+}
+
+// Back (the Android app's back button on #work): a folder up in a work PC's files, else the dialog closes; false when
+// nothing is open (the app closes the screen).
+function workBack() {
+  if (!$('#genDlg').open) return false;
+  if (sharedView.device && dialogGen === sharedView.dlgGen && typeof sharedBack === 'function' && sharedBack() === true) return true;
+  $('#genDlg').close();
+  return true;
 }
 
 // ---- a browser (or Beam) on a work PC: nothing to see

@@ -1697,6 +1697,14 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   or a Tailscale address (else 403).
 - **Commands** on a work PC: `POST /api/devices/{id}/commands { "shell", "command", "as"?: "user" }`: as SYSTEM, or as
   whoever is signed in at the screen (`command-run` carries `as`).
+- **A work PC's files (1.47, feature `work-files`):** shared folders' requests (`POST /api/devices/{id}/files`, `/copy`,
+  `/search`, `/preview`, `/icons`, `/thumbs`) answer with its drives as the roots (an 8-hex id from the letter:
+  `00000043` is C:); hidden + system together never listed. Writes, a work PC only (`can.write`; else 409 `not-work`):
+  `/files/put { share, path, items }` (files this device sent to it alone, saved there, never over one: → `{ saved,
+  skipped }`), `/files/mkdir|new { share, path, name }`, `/files/rename { share, path, name, to }` (a name: no `/ \ : * ?
+  " < > |`, not ending in a dot or space), `/files/delete { share, path, names }` (its Recycle Bin: → `{ deleted,
+  skipped }`). Events to the agent `files-put|mkdir|new|rename|delete`; its answers may say `saved`. `index.html#work`:
+  the Work PCs alone (the Android app's screen).
 - `POST /api/devices/{id}/power { "action": "restart"|"shutdown"|"signout"|"lock"|"cancel", "delay"?: 0-3600 (60),
   "message"?: ≤400 }` (trusted, lasting; a connected work agent) → `202`; the agent hears `power { id, action, delay,
   by, message? }` (restart and shut down through Windows' shutdown.exe with its notice; cancel = `/a`).

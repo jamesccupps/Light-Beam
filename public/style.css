@@ -826,6 +826,14 @@ html.files-mode .shared-stage img { max-height: 70vh; }
 .ok-text { color: var(--ok); }
 .work-add .work-tskey { width: 14rem; max-width: 100%; }
 .work-cmd-h { margin: 0.75rem 0 0.25rem; font-size: 0.875rem; }
+/* (1.47) a work PC's files: its toolbar, the name it asks for, the list as a drop target */
+.shared-work { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.shared-work-row, .shared-work-ask { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shared-work-name { flex: 1; min-width: 12rem; font-size: max(16px, 1rem); }
+.shared-list.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+/* (1.47) the Work PCs alone (#work, the Android app's screen) */
+.work-page-list { padding: 12px max(12px, env(safe-area-inset-right)) 16px max(12px, env(safe-area-inset-left)); color: var(--text); }
+.work-panel-body { display: flex; flex-direction: column; gap: 10px; }
 .work-cmd { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 0.8125rem; resize: none; padding: 0.5rem; border-radius: 8px; }
 .weather-row .conv-time.weather-now { font-size: 0.9375rem; font-weight: 650; color: var(--text); }
 .weather-row .conv-preview.warn { color: var(--warn); }

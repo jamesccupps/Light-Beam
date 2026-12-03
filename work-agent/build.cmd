@@ -35,7 +35,7 @@ if errorlevel 1 (
 "%CSC%" /nologo /target:exe /platform:anycpu /optimize+ /warn:4 /langversion:5 /codepage:65001 ^
   /out:"%HERE%bin\BeamWork.exe" ^
   /r:System.dll /r:System.Core.dll /r:System.Net.Http.dll /r:System.Management.dll /r:System.ServiceProcess.dll ^
-  /r:System.Security.dll /r:System.Web.Extensions.dll ^
+  /r:System.Security.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   "%HERE%src\*.cs" "%WIN%\src\UpdateSignature.cs" "%HERE%obj\UpdateKey.cs"
 if errorlevel 1 (
   echo Build failed.

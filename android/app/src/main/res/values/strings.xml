@@ -659,4 +659,11 @@
     <string name="save_to_notes">Save to Notes</string>
     <string name="saved_to_notes">Saved to Notes</string>
     <string name="search_in_notes">%1$s · Notes</string>
+    <!-- (1.26) Work PCs: the row and their page (#work) -->
+    <string name="work_pcs">Work PCs</string>
+    <string name="work_pcs_line">%1$d of %2$d online</string>
+    <string name="work_remote_open">Close the remote screen first: Work PCs share its sign-in</string>
+    <string name="work_sign_in_failed">Couldn\'t open the work PCs: %1$s</string>
+    <string name="work_load_failed">Couldn\'t load the work PCs</string>
+    <string name="work_stopped">The work PCs\' page stopped</string>
 </resources>

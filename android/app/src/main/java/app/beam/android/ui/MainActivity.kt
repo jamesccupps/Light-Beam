@@ -121,6 +121,7 @@ class MainActivity : BaseActivity() {
             // (1.20.2) the Alerts row opens the list (#alerts), as the menu's Alerts does
             when {
                 it.isAlerts -> startActivity(FilesActivity.alertsIntent(this))
+                it.isWork -> startActivity(FilesActivity.workIntent(this)) // (1.26) the Work PCs page
                 it.isWeather -> app.weather.row.value?.let { w -> startActivity(WeatherActivity.intent(this, w.url)) } // (1.21) LocalCast's page
                 else -> startActivity(ThreadActivity.intent(this, it.key))
             }
@@ -164,7 +165,16 @@ class MainActivity : BaseActivity() {
                                 add(if (getOrNull(1)?.isAlerts == true) 2 else 1, Conversations.Summary(Conversations.WEATHER, getString(R.string.weather), null, false, 0, true, null, 0, weather.line, weather.temp))
                             }
                         } else shown
-                        adapter.submitList(withWeather)
+                        // (1.26) The Work PCs row, after the fixed rows (as on the web): how many are online; opens their page
+                        val work = s.devices.filter { it.work }
+                        val withWork = if (work.isNotEmpty() && s.info?.lists(FilesActivity.WORK_FEATURE) == true && withWeather.isNotEmpty()) {
+                            withWeather.toMutableList().apply {
+                                val at = (indexOfLast { it.isAll || it.isNotes || it.isAlerts || it.isWeather } + 1).coerceAtLeast(1)
+                                add(at, Conversations.Summary(Conversations.WORK, getString(R.string.work_pcs), "work", work.any { it.online }, 0, true, null, 0,
+                                    getString(R.string.work_pcs_line, work.count { it.online }, work.size)))
+                            }
+                        } else withWeather
+                        adapter.submitList(withWork)
                         b.empty.isVisible = s.loaded && list.size == 1 && list[0].last == null
                         if (s.loaded && b.refresh.isRefreshing && !manualRefresh) b.refresh.isRefreshing = false
                         b.toolbar.subtitle = when (s.conn) {

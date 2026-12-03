@@ -42,10 +42,10 @@ async function openSharedFolders(d) {
   sharedView.shares = shares.length;
   if (shares.length === 1) return openSharedFolder(shares[0].id, '');
   openDialog({
-    title: `${d.name}: shared folders`,
+    title: `${d.name}: ${d.platform === 'work' ? 'files' : 'shared folders'}`,
     className: 'shared-dlg',
     body: shares.length
-      ? [note(`The folders ${d.name} shares with this device. Open one, tick files and copy them here.`),
+      ? [note(d.platform === 'work' ? `${d.name}’s drives. Open one to look around, copy files here, or put files there.` : `The folders ${d.name} shares with this device. Open one, tick files and copy them here.`),
         el('div', { class: 'shared-list', role: 'list' }, ...shares.map(s => el('button', { class: 'shared-row dir', type: 'button', onclick: () => openSharedFolder(s.id, '') },
           icon('folder'), el('span', { class: 'shared-name' }, s.name))))]
       : [note(`Nothing on ${d.name} is shared with this device. At ${d.name}: Settings → Control & sharing → Shared folders…, add a folder and tick ${me.name || 'this device'}.`)],
@@ -122,6 +122,7 @@ function renderSharedFolder() {
   const allLabel = el('span', {}, 'Select all');
   const head = el('label', { class: 'shared-head small' }, allBox, allLabel);
   const list = el('div', { class: `shared-list${grid ? ' grid' : ''}`, role: 'list', 'aria-label': v.search ? 'Search results' : v.name });
+  const workBar = typeof canWriteShared === 'function' && canWriteShared(d) && v.share ? workFilesBar() : null; // (1.47) a work PC's files
   const copyLabel = el('span', {}, 'Copy to this device');
   const copyBtn = el('button', { class: 'btn primary shared-copy', type: 'button', onclick: copySharedPicked }, icon('download'), copyLabel);
   // Each entry with its name inside the folder looked in (`rel`: "2026/a.jpg" from a search)
@@ -139,6 +140,7 @@ function renderSharedFolder() {
     let bytes = 0;
     for (const rel of v.picked.keys()) bytes += sizes.get(rel) || 0;
     allLabel.textContent = n ? `${plural(n, 'selected', 'selected')} (${dirs ? `${plural(dirs, 'folder')} as .zip files` : formatSize(bytes)})` : 'Select all';
+    workBar?.sync();
   };
   const pick = (e, on, node) => { if (on) v.picked.set(e.rel, Boolean(e.dir)); else v.picked.delete(e.rel); node?.classList.toggle('picked', on); count(); };
   const drawList = () => {
@@ -170,7 +172,12 @@ function renderSharedFolder() {
   drawList();
   const here = v.search ? `“${v.search.q}”` : steps.length ? steps[steps.length - 1] : v.name;
   const buttons = [v.search && el('button', { class: 'btn ghost', type: 'button', onclick: () => { v.search = null; v.filter = ''; v.picked = new Map(); renderSharedFolder(); } }, icon('back'), 'Back to the folder'), copyBtn].filter(Boolean);
-  showShared(`${d.name}: ${here}`, [crumbs, bar, head, list], buttons);
+  if (workBar) { // (1.47) files dropped on the list go into this folder
+    list.addEventListener('dragover', e => { if (!v.search && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); list.classList.add('drop'); } });
+    list.addEventListener('dragleave', () => list.classList.remove('drop'));
+    list.addEventListener('drop', e => { list.classList.remove('drop'); if (v.search || !e.dataTransfer?.files?.length) return; e.preventDefault(); uploadToWork([...e.dataTransfer.files]); });
+  }
+  showShared(`${d.name}: ${here}`, [crumbs, workBar, bar, head, list].filter(Boolean), buttons);
   list.scrollTop = v.scroll;
 }
 
@@ -457,7 +464,8 @@ async function copyShared(names, folders) {
   const left = skipped.length ? `${n ? ' (' : ': '}left out: ${some}${n ? ')' : ''}` : '';
   const zipped = folders && n ? ' Folders come as .zip files, once the PC has made them.' : '';
   const rest = failed ? ` ${plural(failed.left, 'other one')} didn’t go: ${friendlyError(failed.err)}` : '';
-  toast((n ? `${d.name} is sending ${plural(n, 'file')}: they arrive in your conversation with it${left}.${zipped}` : `${d.name} sent nothing${left}.`) + rest, { ms: 6000, error: !n || Boolean(failed) });
+  if (n && d.platform === 'work' && typeof watchWorkCopies === 'function') watchWorkCopies(d, names); // (1.47) no conversation: downloaded here
+  toast((n ? `${d.name} is sending ${plural(n, 'file')}: ${d.platform === 'work' ? 'they download here as they arrive' : 'they arrive in your conversation with it'}${left}.${zipped}` : `${d.name} sent nothing${left}.`) + rest, { ms: 6000, error: !n || Boolean(failed) });
   if (v.preview) return;
   v.picked.clear();
   v.scroll = $('#genBody .shared-list')?.scrollTop || 0;

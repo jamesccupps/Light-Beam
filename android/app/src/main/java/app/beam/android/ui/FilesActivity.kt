@@ -63,15 +63,15 @@ class FilesActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        page = when (intent.getStringExtra(EXTRA_PAGE)) { PAGE_COMMANDS -> PAGE_COMMANDS; PAGE_ALERTS -> PAGE_ALERTS; else -> PAGE_FILES }
-        val id = if (page == PAGE_ALERTS) "" else intent.getStringExtra(EXTRA_DEVICE)
-        if (id == null || (page != PAGE_ALERTS && !DEVICE_ID.matches(id)) || app.api == null) {
+        page = when (intent.getStringExtra(EXTRA_PAGE)) { PAGE_COMMANDS -> PAGE_COMMANDS; PAGE_ALERTS -> PAGE_ALERTS; PAGE_WORK -> PAGE_WORK; else -> PAGE_FILES }
+        val id = if (page == PAGE_ALERTS || page == PAGE_WORK) "" else intent.getStringExtra(EXTRA_DEVICE)
+        if (id == null || (page != PAGE_ALERTS && page != PAGE_WORK && !DEVICE_ID.matches(id)) || app.api == null) {
             finish()
             return
         }
         // The viewer holds the page sign-in: closing it first keeps its session (they share one, one page at a time).
         if (app.remote.pageOpen) {
-            toast(getString(when (page) { PAGE_COMMANDS -> R.string.commands_remote_open; PAGE_ALERTS -> R.string.alerts_remote_open; else -> R.string.files_remote_open }))
+            toast(getString(when (page) { PAGE_COMMANDS -> R.string.commands_remote_open; PAGE_ALERTS -> R.string.alerts_remote_open; PAGE_WORK -> R.string.work_remote_open; else -> R.string.files_remote_open }))
             finish()
             return
         }
@@ -113,10 +113,11 @@ class FilesActivity : BaseActivity() {
                 webView().loadUrl(when (page) {
                     PAGE_COMMANDS -> RemoteControl.commandsUrl(api.base, device)
                     PAGE_ALERTS -> RemoteControl.alertsUrl(api.base)
+                    PAGE_WORK -> RemoteControl.workUrl(api.base) // (1.26)
                     else -> RemoteControl.filesUrl(api.base, device)
                 })
             }.onFailure {
-                problem(getString(when (page) { PAGE_COMMANDS -> R.string.commands_sign_in_failed; PAGE_ALERTS -> R.string.alerts_sign_in_failed; else -> R.string.files_sign_in_failed }, Format.error(it)))
+                problem(getString(when (page) { PAGE_COMMANDS -> R.string.commands_sign_in_failed; PAGE_ALERTS -> R.string.alerts_sign_in_failed; PAGE_WORK -> R.string.work_sign_in_failed; else -> R.string.files_sign_in_failed }, Format.error(it)))
             }
         }
     }
@@ -178,6 +179,7 @@ class FilesActivity : BaseActivity() {
         val js = when (page) {
             PAGE_COMMANDS -> "typeof commandsBack === 'function' && commandsBack() === true"
             PAGE_ALERTS -> "typeof alertsBack === 'function' && alertsBack() === true"
+            PAGE_WORK -> "typeof workBack === 'function' && workBack() === true" // (1.26)
             else -> "typeof sharedBack === 'function' && sharedBack() === true"
         }
         w.evaluateJavascript(js) { answer ->
@@ -194,12 +196,12 @@ class FilesActivity : BaseActivity() {
 
     private fun sameServer(u: Uri): Boolean = base?.let { RemoteControl.onBeam(it, u) } == true
 
-    private fun loadFailed(): Int = when (page) { PAGE_COMMANDS -> R.string.commands_load_failed; PAGE_ALERTS -> R.string.alerts_load_failed; else -> R.string.files_load_failed }
+    private fun loadFailed(): Int = when (page) { PAGE_COMMANDS -> R.string.commands_load_failed; PAGE_ALERTS -> R.string.alerts_load_failed; PAGE_WORK -> R.string.work_load_failed; else -> R.string.files_load_failed }
 
     /** On Beam's server and on this PC's folders (or its command panel). */
     private fun isFiles(url: String?): Boolean {
         val u = url?.toUri() ?: return false
-        return sameServer(u) && u.fragment == (if (page == PAGE_ALERTS) "alerts" else "$page=$device")
+        return sameServer(u) && u.fragment == (if (page == PAGE_ALERTS) "alerts" else if (page == PAGE_WORK) "work" else "$page=$device")
     }
 
     private inner class Client : WebViewClient() {
@@ -218,6 +220,15 @@ class FilesActivity : BaseActivity() {
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            // (1.26) The Work PCs page's Control: the app's own viewer, then the page again
+            if (page == PAGE_WORK && web === view) {
+                val m = url?.toUri()?.takeIf { sameServer(it) }?.fragment?.let { CONTROL.matchEntire(it) }
+                if (m != null) {
+                    startActivity(RemoteActivity.intent(this@FilesActivity, m.groupValues[2]))
+                    view.evaluateJavascript("history.replaceState(null, '', '#work')", null)
+                    return
+                }
+            }
             if (!leaving && web === view && url != "about:blank" && !isFiles(url)) leave()
         }
 
@@ -239,7 +250,7 @@ class FilesActivity : BaseActivity() {
                 web = null
                 b.page.removeView(view)
                 view.destroy()
-                problem(getString(when (page) { PAGE_COMMANDS -> R.string.commands_stopped; PAGE_ALERTS -> R.string.alerts_stopped; else -> R.string.files_stopped }))
+                problem(getString(when (page) { PAGE_COMMANDS -> R.string.commands_stopped; PAGE_ALERTS -> R.string.alerts_stopped; PAGE_WORK -> R.string.work_stopped; else -> R.string.files_stopped }))
             } else {
                 view.destroy()
             }
@@ -285,6 +296,9 @@ class FilesActivity : BaseActivity() {
         private const val PAGE_FILES = "files"
         private const val PAGE_COMMANDS = "commands"
         private const val PAGE_ALERTS = "alerts"
+        private const val PAGE_WORK = "work" // (1.26) the Work PCs (#work)
+        private val CONTROL = Regex("^(remote|vnc)=([A-Za-z0-9_-]{8,64})$")
+        const val WORK_FEATURE = "work-pcs" // (server 1.46; the #work page: 1.47's work-files)
         private val DEVICE_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
         const val FEATURE = "shared-folders-page" // (server 1.28.1: index.html#files=<PC id>)
         const val COMMANDS_FEATURE = "commands" // (server 1.32: index.html#commands=<PC id>)
@@ -297,5 +311,8 @@ class FilesActivity : BaseActivity() {
 
         /** (1.19) The alerts inbox (on a server with it: [app.beam.android.data.AppAlerts.FEATURE]). */
         fun alertsIntent(ctx: Context): Intent = Intent(ctx, FilesActivity::class.java).putExtra(EXTRA_PAGE, PAGE_ALERTS)
+
+        /** (1.26) The Work PCs (server 1.47: `#work`): their cards, their files, commands, power; Control here. */
+        fun workIntent(ctx: Context): Intent = Intent(ctx, FilesActivity::class.java).putExtra(EXTRA_PAGE, PAGE_WORK)
     }
 }

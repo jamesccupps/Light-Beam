@@ -75,6 +75,19 @@ namespace BeamWork
             }
         }
 
+        // (1.1) A body of its own (a file's stream: a work PC's files sent to a device).
+        public async Task<string> Send(HttpMethod method, string path, HttpContent content)
+        {
+            var req = Make(method, path, null);
+            req.Content = content;
+            using (var res = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, CancellationToken.None).ConfigureAwait(false))
+            {
+                string text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) { var d = Json.ParseObjectQuiet(text); throw new ApiException((int)res.StatusCode, Json.Str(d, "error") ?? res.ReasonPhrase, Json.Str(d, "reason")); }
+                return text;
+            }
+        }
+
         public Task<HttpResponseMessage> Open(string path, CancellationToken ct)
         {
             return http.SendAsync(Make(HttpMethod.Get, path, null), HttpCompletionOption.ResponseHeadersRead, ct);
@@ -269,6 +282,8 @@ namespace BeamWork
                     break;
                 case "command-run": case "command-stop": Commands.OnEvent(ev, d); break;
                 case "rc-request": Screen.OnRequest(this, d); break;
+                case "files-request": case "files-copy": case "files-search": case "files-preview": case "files-icons": case "files-thumbs":
+                case "files-put": case "files-mkdir": case "files-new": case "files-rename": case "files-delete": Files.OnEvent(this, ev, d); break; // (1.1)
                 case "rc-end": Screen.OnEnd(d); break;
                 case "power": Power.OnEvent(this, d); break;
                 case "log-request": SendLog(d); break;
@@ -310,7 +325,11 @@ namespace BeamWork
         void CheckUpdate()
         {
             lastUpdateCheck = DateTime.UtcNow;
-            Task.Run(async () => { try { await Update.Check(this, stop.Token).ConfigureAwait(false); } catch (Exception ex) { Log.Write("Update check: " + Describe(ex)); } });
+            Task.Run(async () =>
+            {
+                try { await Update.Check(this, stop.Token).ConfigureAwait(false); } catch (Exception ex) { Log.Write("Update check: " + Describe(ex)); }
+                TailscaleTray.Hide(); // (1.0.2) at the start, then every 6 hours: a Tailscale update puts its shortcut back
+            });
         }
     }
 

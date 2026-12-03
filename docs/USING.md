@@ -160,6 +160,12 @@ with how many are online). Each one's Device info has:
   waiting. A restart or shutdown can wait (1 minute to an hour) with a note: whoever is there sees Windows' own notice
   with the time left.
 - **Run a command**: PowerShell or Command Prompt, **as SYSTEM** (full rights) or **as the signed-in user**.
+- **Files** (Beam 1.47): its drives, like File Explorer: look around, search, preview, copy files to the device you're
+  on (they download as they arrive), **Upload files…** (or drop them on the list), **New folder…**, **New text file…**,
+  **Rename…**, **Delete…** (to its Recycle Bin).
+- **On the phone** (the Android app 1.26): a **Work PCs** row with the same cards; Control opens the app's own viewer.
+- Tailscale's tray icon is hidden on a work PC once Tailscale runs unattended (the install command makes it so): its
+  service keeps the PC connected; Tailscale is still in the Start menu.
 - **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs.
 - Its agent updates itself from your Beam, signed like the Windows app's updates.
 

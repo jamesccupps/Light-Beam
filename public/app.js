@@ -290,6 +290,7 @@ const FILES_ID = (/^#files=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1]
 const CMDS_ID = (/^#commands=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1] || '';
 // (1.33) index.html#alerts: only the alerts (inbox.js; the Android app's screen).
 const ALERTS_PAGE = location.hash === '#alerts';
+const WORK_PAGE = location.hash === '#work'; // (1.47: the Work PCs alone, the Android app's screen)
 
 function loadVnc() {
   document.documentElement.classList.add('remote-mode');
@@ -326,6 +327,7 @@ async function init() {
   if (FILES_ID) return startSharedPage(FILES_ID); // (1.28.1: a PC's shared folders alone)
   if (CMDS_ID) return startCommandsPage(CMDS_ID); // (1.32: commands on a PC, alone)
   if (ALERTS_PAGE) return startAlertsPage(); // (1.33: the alerts, alone)
+  if (WORK_PAGE) return startWorkPage(); // (1.47: the Work PCs, alone)
   document.documentElement.classList.toggle('host', Boolean(HOST));
   const params = new URLSearchParams(location.search);
   const handoff = takeHandoff();

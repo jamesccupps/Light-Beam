@@ -2994,6 +2994,7 @@ function capabilitiesOf(device, ts = tailscaleOf(device)) {
     apps: canInstallApps(device), // (1.21) its Beam app installs Beam's apps (once allowed there)
     files: canShareFiles(device), // (1.26) its Beam app shares folders chosen there (shared folders)
     files2: canShareMore(device), // (1.28) ...with icons, thumbnails, previews, search and whole folders
+    ...(device.platform === 'work' && { write: canWriteFiles(device) }), // (1.47) a work PC's files: put, new, rename, delete
     commands: canRunCommands(device), // (1.32) its Beam app runs commands from the devices that may control it (on there)
     collect: canCollect(device), // (1.41) its Beam app answers read-only requests (logs, processes…), once allowed there
   };
@@ -4929,8 +4930,10 @@ const FILES_PREVIEW_BYTES = 16 * 1024 * 1024; // (an answer from a PC while a pr
 const FILES_PENDING_MAX = 4; // (each asking device's requests to one PC still waiting)
 const filesAsks = new Map(); // request id -> { target, by, event, done(answer) }
 
-const canShareFiles = d => d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_MIN);
-const canShareMore = d => canShareFiles(d) && versionAtLeast(d.appVersion, sharesLib.APP_MORE);
+// (1.47) A work PC's agent answers them too, with its drives as the roots (and writes: canWriteFiles).
+const canShareFiles = d => (d?.platform === 'work' && Boolean(d.rcMachine)) || (d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_MIN));
+const canShareMore = d => d?.platform === 'work' ? canShareFiles(d) : canShareFiles(d) && versionAtLeast(d.appVersion, sharesLib.APP_MORE);
+const canWriteFiles = d => d?.platform === 'work' && canShareFiles(d);
 
 // One request to the PC (`files-request`, `files-copy`, …) and its answer, or the error it gave. `more`: one of 1.28's.
 async function askFiles(req, url, id, event, fields, { more = false, wait = FILES_ANSWER_MS } = {}) {
@@ -5040,6 +5043,65 @@ async function askDeviceFileSearch(req, res, [id], url) {
 
 // POST /api/devices/me/files { id, ok, … }: a PC's answer to one of those (only the PC asked; 1 MB at most, 16 MB while
 // it has a preview to send).
+// ---- (1.47) writing to a work PC's files (its agent, as SYSTEM): only there, from a trusted, lasting sign-in (askFiles)
+
+function workWriteTarget(id) {
+  const target = targetDevice(id);
+  if (!canWriteFiles(target)) throw httpError(409, `${target.name} isn’t a work PC whose files Beam can change`, { reason: 'not-work' });
+  return target;
+}
+
+// POST /api/devices/{id}/files/put { share, path, items }: files this device sent to the work PC alone (uploaded as items
+// first), saved into that folder (never over a file: "name (2).ext"). → { saved, skipped: [{ n, why }] }.
+async function askDeviceFilesPut(req, res, [id], url) {
+  const body = await filesBody(req, ['share', 'path', 'items']);
+  const target = workWriteTarget(id);
+  const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path);
+  const me = resolveAlias(deviceIdOf(req, url) || '');
+  if (!Array.isArray(body.items) || !body.items.length || body.items.length > sharesLib.MAX_NAMES || !body.items.every(i => typeof i === 'string' && /^[a-f0-9]{16}$/.test(i))) {
+    throw httpError(400, `items must be 1 to ${sharesLib.MAX_NAMES} items sent to the PC`);
+  }
+  for (const i of body.items) {
+    const item = findItem(i);
+    if (!item || item.kind !== 'file' || item.from !== me || item.to?.length !== 1 || item.to[0] !== target.id) throw httpError(400, 'Each item must be a file this device sent to that PC alone', { reason: 'item' });
+  }
+  const { got } = await askFiles(req, url, id, 'files-put', { share, path, items: body.items }, { wait: 10 * 60e3 });
+  log.info(`${whoName(me)} put ${got.saved || 0} file${got.saved === 1 ? '' : 's'} on ${target.name}`);
+  send(res, 200, { saved: got.saved || 0, skipped: got.skipped || [] });
+}
+
+// POST /api/devices/{id}/files/mkdir|new { share, path, name }: a new folder, or a new empty file, in that folder.
+async function askDeviceFilesMake(req, res, [id, what], url) {
+  const body = await filesBody(req, ['share', 'path', 'name']);
+  const target = workWriteTarget(id);
+  const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path), name = sharesLib.newNameOf(body.name);
+  await askFiles(req, url, id, what === 'mkdir' ? 'files-mkdir' : 'files-new', { share, path, name });
+  log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} made a new ${what === 'mkdir' ? 'folder' : 'file'} on ${target.name}`);
+  send(res, 200, { name });
+}
+
+// POST /api/devices/{id}/files/rename { share, path, name, to }
+async function askDeviceFilesRename(req, res, [id], url) {
+  const body = await filesBody(req, ['share', 'path', 'name', 'to']);
+  const target = workWriteTarget(id);
+  const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path);
+  const [name] = sharesLib.namesOf([body.name], 1);
+  const to = sharesLib.newNameOf(body.to);
+  await askFiles(req, url, id, 'files-rename', { share, path, name, to });
+  log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} renamed a file on ${target.name}`);
+  send(res, 200, { name: to });
+}
+
+// POST /api/devices/{id}/files/delete { share, path, names }: to that PC's Recycle Bin. → { saved: how many, skipped }.
+async function askDeviceFilesDelete(req, res, [id], url) {
+  const body = await filesBody(req, ['share', 'path', 'names']);
+  const target = workWriteTarget(id);
+  const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path), names = sharesLib.namesOf(body.names);
+  const { got } = await askFiles(req, url, id, 'files-delete', { share, path, names }, { wait: 60e3 });
+  log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} put ${got.saved || 0} item${got.saved === 1 ? '' : 's'} of ${target.name} in its Recycle Bin`);
+  send(res, 200, { deleted: got.saved || 0, skipped: got.skipped || [] });
+}
+
 async function postDeviceFiles(req, res, _m, url) {
   const d = devices[deviceIdOf(req, url)];
   if (!d) throw httpError(400, 'X-Beam-Device-Id is required');
@@ -8508,7 +8570,7 @@ async function getThumb(req, res, [id]) {
   await serveFile(req, res, thumbPath(id), `${item.id}.${item.thumb === 'webp' ? 'webp' : 'jpg'}`, `image/${item.thumb}`, true, { cache: 'private, max-age=86400' });
 }
 
-const APP_LABEL = { windows: 'Windows', android: 'Android', linux: 'Linux' };
+const APP_LABEL = { windows: 'Windows', android: 'Android', linux: 'Linux', work: 'work agent' }; // (1.47: work)
 
 async function downloadApp(req, res, [platform]) {
   const file = path.join(DIST_DIR, APPS[platform]);
@@ -9019,6 +9081,7 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
+  'work-files', // (1.47.0: a work PC's files: its drives through shared folders' requests, and POST /api/devices/{id}/files/put|mkdir|new|rename|delete, can.write)
   'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
@@ -10470,6 +10533,10 @@ const routes = [
   ['POST', `/api/devices/${DEV}/files/thumbs`, askDeviceFileThumbs],
   ['POST', `/api/devices/${DEV}/files/preview`, askDeviceFilePreview],
   ['POST', `/api/devices/${DEV}/files/search`, askDeviceFileSearch],
+  ['POST', `/api/devices/${DEV}/files/put`, askDeviceFilesPut], // (1.47) a work PC's files
+  ['POST', `/api/devices/${DEV}/files/(mkdir|new)`, askDeviceFilesMake],
+  ['POST', `/api/devices/${DEV}/files/rename`, askDeviceFilesRename],
+  ['POST', `/api/devices/${DEV}/files/delete`, askDeviceFilesDelete],
   ['POST', '/api/devices/me/apps', reportApps], // (1.21) apps on every PC
   ['PUT', '/api/devices/me/apps', reportApps],
   ['GET', '/api/apps', listApps],

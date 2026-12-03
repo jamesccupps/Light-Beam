@@ -25,5 +25,9 @@ class WorkPcs125Test {
         assertFalse(desk.work)
         val list = Conversations.summaries("phone000001", listOf(desk, work), emptyList(), emptyMap(), false)
         assertEquals(listOf(Conversations.ALL, "desk0000001"), list.map { it.key })
+        // (1.26) once something came from it (a file copied from its drives), its conversation shows
+        val item = app.beam.android.core.Item.parse(JSONObject("""{"id":"0123456789abcdef","kind":"file","name":"report.txt","size":5,"from":"work-0123456789abcdef","device":"Security Desktop","to":["phone000001"],"ts":5}"""))
+        val after = Conversations.summaries("phone000001", listOf(desk, work), listOf(item), emptyMap(), false)
+        assertEquals(setOf(Conversations.ALL, "desk0000001", "work-0123456789abcdef"), after.map { it.key }.toSet())
     }
 }

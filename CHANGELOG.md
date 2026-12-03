@@ -12,6 +12,22 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.47.0 (2026-12-03): a work PC's files; Work PCs on the phone
+
+**Versions:** server 1.47.0; the work agent 1.1.0; the Android app 1.26.0; the Windows app 1.37.0 and Beam for Linux 1.9.0
+unchanged.
+
+- **Files** on a work PC's card: its drives in the files window (as Shared folders shows a PC's folders): look around,
+  search, preview, copy files here (they download as they arrive: a work PC has no conversation), and, for a work PC
+  only, **Upload files…** (or drop them on the list), **New folder…**, **New text file…**, **Rename…** and **Delete…** (to
+  its Recycle Bin). `POST /api/devices/{id}/files/put|mkdir|new|rename|delete`, `can.write`, feature `work-files`.
+- **Work PCs on the phone** (Android 1.26): a Work PCs row opens their cards (the server's `#work` page): Files, Run a
+  command, Restart or shut down…, its log, Details; Control opens the app's own viewer. A work PC's conversation shows
+  on the phone once something came from it (files copied from it).
+- **The work agent 1.0.2 / 1.1.0:** Tailscale's tray icon hidden once Tailscale runs unattended (its service keeps the PC
+  connected; a Tailscale update's shortcut is removed again every 6 hours); the files above, as SYSTEM.
+- The log's label for the agent's downloads ("work agent", was "undefined").
+
 ## 1.46.2 (2026-12-03): work PCs where the chat goes; the work agent 1.0.1
 
 - The **Work PCs** row opens them in place of a conversation (like the Alerts list): a card per PC with its state, Windows,

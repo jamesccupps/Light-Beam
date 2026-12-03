@@ -16,6 +16,8 @@ object Conversations {
 
     /** (1.21) Key of the main list's Weather row (LocalCast's page: not a conversation). */
     const val WEATHER = "~weather"
+    /** (1.26) The Work PCs row: their page (#work). */
+    const val WORK = "~work"
 
     /** The conversations [item] belongs to, seen from device [me]. Empty = not shown. */
     fun keysOf(item: Item, me: String, devices: Map<String, Device>): Set<String> {
@@ -61,6 +63,7 @@ object Conversations {
         val isNotes get() = key == NOTES
         val isAlerts get() = key == ALERTS
         val isWeather get() = key == WEATHER
+        val isWork get() = key == WORK
     }
 
     /**
@@ -88,7 +91,8 @@ object Conversations {
         val list = ArrayList<Summary>()
         for (d in devices) {
             // (1.25) a work PC has no conversation (Settings → Devices has it)
-            if (d.id != me && !d.work) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0, pcOn = d.pcOnLine())
+            // (1.26) ...unless something came from it (files copied from its drives land in its conversation)
+            if (d.id != me && (!d.work || last[d.id] != null)) list += Summary(d.id, d.name, d.platform, d.online, d.lastSeen, true, last[d.id], unread[d.id] ?: 0, pcOn = d.pcOnLine())
         }
         for ((k, item) in last) {
             if (k != ALL && k != NOTES && k != me && k !in byId) {
