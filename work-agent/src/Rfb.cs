@@ -1,8 +1,13 @@
 // The screen helper (`BeamWork.exe helper <pipe>`): an RFB 3.8 server (what noVNC speaks) over the agent's named pipe,
 // for one viewing session. It follows the desktop that has the input (the sign-in or lock screen, a UAC prompt, someone's
-// desktop: as SYSTEM in the session at the screen it may), captures the whole virtual screen with GDI (the pointer drawn
-// in), sends what changed as Tight JPEG rectangles (Raw to a client without Tight), and plays the viewer's mouse and keys
-// with SendInput; Ctrl+Alt+Del is Windows' own SendSAS. Test mode (BEAMWORK_TEST=1): no input at all.
+// desktop: as SYSTEM in the session at the screen it may), captures the whole virtual screen with GDI, sends what changed
+// as Tight JPEG rectangles (Raw to a client without Tight), and plays the viewer's mouse and keys with SendInput;
+// Ctrl+Alt+Del is Windows' own SendSAS. Test mode (BEAMWORK_TEST=1): no input at all.
+// Less lag (agent 1.2, Beam 1.48; "way more laggy than chrome remote"): the pointer's shape goes to the viewer, which
+// draws it where its own mouse is at once (Cursor pseudo-encoding; drawn into the picture only when someone at the PC
+// moves it); frames go as they come (Continuous Updates) with at most two unanswered (Fences), not one per round trip
+// through home; a big change (a scroll, a dragged window) goes softer, then sharp after a second still; the viewer's
+// Sharp / Fast sets the JPEG quality.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -18,13 +23,23 @@ namespace BeamWork
 {
     sealed class Rfb
     {
-        const int Tile = 64, Quality = 70, FrameMs = 66;
+        const int Tile = 64, FrameMs = 40, IdleFrameMs = 100, SharpAfterMs = 1000;
+        const uint MaxInFlight = 2;
+        // The viewer's quality levels 0-9 (noVNC's Fast is 5, Sharp 9) as JPEG quality.
+        static readonly int[] QualityOf = { 20, 30, 40, 50, 55, 65, 72, 80, 85, 90 };
         readonly Stream io;
         readonly bool input;
         readonly Queue<byte[]> inbox = new Queue<byte[]>();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         volatile bool closed;
-        bool tight, desktopSize, wantUpdate, wantFull = true;
+        bool tight, desktopSize, cursorEnc, continuousEnc, fenceEnc, announced, continuous, wantUpdate, wantFull = true;
+        int quality = 70;
+        uint fenceSent, fenceAcked;
+        bool[] soft; // the tiles last sent softer (a big change), sent again sharp once the screen is still
+        bool softAny;
+        int lastChange = Environment.TickCount, lastCapture = Environment.TickCount, nextFrame = Environment.TickCount;
+        IntPtr cursorShown = new IntPtr(-1); // the pointer shape the viewer has (Zero: the arrow, for a hidden pointer)
+        int setX = int.MinValue, setY; // where the viewer last put the pointer (screen pixels)
         int bpp = 32, rShift = 16, gShift = 8, bShift = 0; bool bigEndian;
         int x0, y0, width, height;
         int[] last;
@@ -60,13 +75,30 @@ namespace BeamWork
             reader.Start();
             while (!closed)
             {
-                wake.WaitOne(FrameMs);
+                int wait = Allowed() ? nextFrame - Environment.TickCount : FrameMs;
+                if (wait > 0) wake.WaitOne(Math.Min(wait, IdleFrameMs));
                 byte[][] msgs;
                 lock (inbox) { msgs = inbox.ToArray(); inbox.Clear(); }
                 foreach (var m in msgs) Handle(m);
-                if (wantUpdate) SendUpdate();
+                if (closed) break;
+                if (Allowed() && Environment.TickCount - nextFrame >= 0)
+                {
+                    lastCapture = Environment.TickCount;
+                    SendUpdate();
+                    // (a still screen is looked at 10 times a second; anything moving, or the viewer's input, 25)
+                    nextFrame = lastCapture + (Environment.TickCount - lastChange > 2000 ? IdleFrameMs : FrameMs);
+                }
             }
         }
+
+        // May a frame go now: the viewer asked for one (asking each time), or it takes them as they come and has answered
+        // all but the last one (so a slow link never queues more than two frames: what makes a picture lag behind).
+        bool Allowed() { return continuous ? fenceSent - fenceAcked < MaxInFlight : wantUpdate; }
+
+        // After the viewer's mouse or keys: the next look at the usual pace, not the still screen's.
+        void Soon() { int t = lastCapture + FrameMs; if (nextFrame - t > 0) nextFrame = t; }
+
+        bool CursorMode { get { return cursorEnc && bpp == 32; } }
 
         // ---- the connection
 
@@ -104,6 +136,8 @@ namespace BeamWork
                         case 4: m = Join(type, ReadExactly(7)); break; // KeyEvent
                         case 5: m = Join(type, ReadExactly(5)); break; // PointerEvent
                         case 6: { var h = ReadExactly(7); int n = (h[3] << 24) | (h[4] << 16) | (h[5] << 8) | h[6]; if (n < 0 || n > (1 << 20)) return; ReadExactly(n); continue; } // ClientCutText (not used yet)
+                        case 150: m = Join(type, ReadExactly(9)); break; // EnableContinuousUpdates
+                        case 248: { var h = ReadExactly(8); if (h[7] > 64) return; m = Join(type, h.Concat(ReadExactly(h[7])).ToArray()); break; } // ClientFence
                         default: return; // an unknown message: the stream can't be read on
                     }
                     lock (inbox) inbox.Enqueue(m);
@@ -124,13 +158,22 @@ namespace BeamWork
                     break;
                 case 2:
                     int n = (m[2] << 8) | m[3];
-                    tight = false; desktopSize = false;
+                    int was = quality;
+                    tight = desktopSize = cursorEnc = continuousEnc = fenceEnc = false;
+                    quality = 70;
                     for (int i = 0; i < n; i++)
                     {
                         int e = (m[4 + i * 4] << 24) | (m[5 + i * 4] << 16) | (m[6 + i * 4] << 8) | m[7 + i * 4];
                         if (e == 7) tight = true;
-                        if (e == -223) desktopSize = true;
+                        else if (e == -223) desktopSize = true;
+                        else if (e == -239) cursorEnc = true;
+                        else if (e == -313) continuousEnc = true;
+                        else if (e == -312) fenceEnc = true;
+                        else if (e >= -32 && e <= -23) quality = QualityOf[e + 32];
                     }
+                    if (quality != was) wantFull = true; // (Sharp / Fast: the whole screen again at the new quality)
+                    // "Continuous updates can be had": once (the viewer turns them on); only with fences, to pace them.
+                    if (continuousEnc && fenceEnc && !announced) { announced = true; Write(new byte[] { 150 }); }
                     break;
                 case 3:
                     wantUpdate = true;
@@ -138,10 +181,37 @@ namespace BeamWork
                     break;
                 case 4:
                     if (input) Key(m[1] != 0, (uint)((m[4] << 24) | (m[5] << 16) | (m[6] << 8) | m[7]));
+                    Soon();
                     break;
                 case 5:
                     if (input) Pointer(m[1], (m[2] << 8) | m[3], (m[4] << 8) | m[5]);
+                    Soon();
                     break;
+                case 150:
+                    if (m[1] != 0 && announced) continuous = true;
+                    else if (m[1] == 0 && continuous) { continuous = false; Write(new byte[] { 150 }); } // EndOfContinuousUpdates
+                    break;
+                case 248:
+                {
+                    uint flags = (uint)((m[4] << 24) | (m[5] << 16) | (m[6] << 8) | m[7]);
+                    int len = m[8];
+                    if ((flags & 0x80000000u) != 0)
+                    {
+                        // The viewer asks for an answer: the same payload back, the flags we keep (BlockBefore, BlockAfter).
+                        var r = new byte[9 + len];
+                        r[0] = 248; uint f = flags & 3u;
+                        r[4] = (byte)(f >> 24); r[5] = (byte)(f >> 16); r[6] = (byte)(f >> 8); r[7] = (byte)f; r[8] = (byte)len;
+                        Buffer.BlockCopy(m, 9, r, 9, len);
+                        Write(r);
+                    }
+                    else if (len == 4)
+                    {
+                        // The answer to a frame's fence: it has that frame (and those before it).
+                        uint seq = (uint)((m[9] << 24) | (m[10] << 16) | (m[11] << 8) | m[12]);
+                        if (seq - fenceAcked <= fenceSent - fenceAcked) fenceAcked = seq;
+                    }
+                    break;
+                }
             }
         }
 
@@ -160,19 +230,44 @@ namespace BeamWork
             Measure();
             bool resized = ow != width || oh != height;
             if (resized) { last = null; wantFull = true; }
+            var ptr = NativeScreen.Where();
+            // The pointer in the picture: for a viewer that can't draw it, or when it isn't where the viewer put it
+            // (someone at the PC moving it; or before the viewer has).
+            bool drawPointer = ptr.Visible && (!CursorMode || setX == int.MinValue || Math.Abs(ptr.X - setX) > 2 || Math.Abs(ptr.Y - setY) > 2);
+            IntPtr shapeKey = ptr.Visible ? ptr.Handle : IntPtr.Zero;
+            bool shape = CursorMode && shapeKey != cursorShown;
             int[] px;
-            using (var bmp = Capture())
+            using (var bmp = Capture(drawPointer ? ptr : null))
             {
                 px = Pixels(bmp);
-                var rects = new List<Rectangle>();
-                if (wantFull || last == null || last.Length != px.Length) rects.Add(new Rectangle(0, 0, width, height));
-                else rects = Changed(px, last);
-                if (rects.Count == 0 && !resized) return; // (nothing new: the request waits for a change)
+                int tilesX = (width + Tile - 1) / Tile, tilesY = (height + Tile - 1) / Tile;
+                if (soft == null || soft.Length != tilesX * tilesY) { soft = new bool[tilesX * tilesY]; softAny = false; }
+                bool full = wantFull || last == null || last.Length != px.Length;
+                var rects = full ? new List<Rectangle> { new Rectangle(0, 0, width, height) } : Changed(px, last);
+                int q = quality;
+                if (rects.Count > 0)
+                {
+                    lastChange = Environment.TickCount;
+                    long area = 0;
+                    foreach (var r in rects) area += (long)r.Width * r.Height;
+                    bool big = !full && area * 10 > (long)width * height; // a tenth of the screen or more
+                    if (big) q = Math.Max(25, quality * 3 / 5);
+                    Mark(rects, big, tilesX);
+                }
+                else if (softAny && Environment.TickCount - lastChange >= SharpAfterMs)
+                {
+                    rects = Runs(soft, tilesX, tilesY);
+                    Array.Clear(soft, 0, soft.Length);
+                    softAny = false;
+                }
+                if (rects.Count == 0 && !resized && !shape) return; // (nothing new: the request waits for a change)
                 var outp = new MemoryStream();
                 outp.WriteByte(0); outp.WriteByte(0);
-                U16(outp, rects.Count + (resized && desktopSize ? 1 : 0));
+                U16(outp, rects.Count + (resized && desktopSize ? 1 : 0) + (shape ? 1 : 0));
                 if (resized && desktopSize) { U16(outp, 0); U16(outp, 0); U16(outp, width); U16(outp, height); S32(outp, -223); }
-                foreach (var r in rects) Rect(outp, bmp, px, r);
+                if (shape) CursorRect(outp, ptr.Visible ? ptr.Handle : NativeScreen.Arrow(), shapeKey);
+                foreach (var r in rects) Rect(outp, bmp, px, r, q);
+                if (continuous) Fence(outp, ++fenceSent);
                 Write(outp.ToArray());
             }
             last = px;
@@ -180,7 +275,43 @@ namespace BeamWork
             wantUpdate = false;
         }
 
-        Bitmap Capture()
+        // A frame's fence: the viewer answers it once it has read the frame (Allowed counts the unanswered).
+        static void Fence(Stream o, uint seq)
+        {
+            o.WriteByte(248); o.WriteByte(0); o.WriteByte(0); o.WriteByte(0);
+            U32(o, unchecked((int)0x80000000)); // Request
+            o.WriteByte(4);
+            U32(o, unchecked((int)seq));
+        }
+
+        // The tiles under these rectangles: sent softer (a big change) or sharp.
+        void Mark(List<Rectangle> rects, bool softer, int tilesX)
+        {
+            foreach (var r in rects)
+                for (int ty = r.Y / Tile; ty <= (r.Bottom - 1) / Tile; ty++)
+                    for (int tx = r.X / Tile; tx <= (r.Right - 1) / Tile; tx++)
+                        soft[ty * tilesX + tx] = softer;
+            if (softer) softAny = true;
+        }
+
+        // The marked tiles as rectangles, those side by side in a row joined.
+        List<Rectangle> Runs(bool[] marks, int tilesX, int tilesY)
+        {
+            var list = new List<Rectangle>();
+            for (int ty = 0; ty < tilesY; ty++)
+            {
+                int y = ty * Tile, h = Math.Min(Tile, height - y), run = -1;
+                for (int tx = 0; tx <= tilesX; tx++)
+                {
+                    bool on = tx < tilesX && marks[ty * tilesX + tx];
+                    if (on && run < 0) run = tx;
+                    if (!on && run >= 0) { int x = run * Tile; list.Add(new Rectangle(x, y, Math.Min(tx * Tile, width) - x, h)); run = -1; }
+                }
+            }
+            return list;
+        }
+
+        Bitmap Capture(NativeScreen.PointerInfo pointer)
         {
             var bmp = new Bitmap(width, height, PixelFormat.Format32bppRgb);
             using (var g = Graphics.FromImage(bmp))
@@ -188,12 +319,43 @@ namespace BeamWork
                 IntPtr dst = g.GetHdc(), src = NativeScreen.GetDC(IntPtr.Zero);
                 try { NativeScreen.BitBlt(dst, 0, 0, width, height, src, x0, y0, 0x00CC0020 | 0x40000000); } // SRCCOPY | CAPTUREBLT
                 finally { NativeScreen.ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst); }
-                NativeScreen.DrawPointer(g, x0, y0);
+                if (pointer != null) NativeScreen.DrawPointer(g, x0, y0, pointer);
             }
             return bmp;
         }
 
-        static int[] Pixels(Bitmap bmp)
+        // The pointer's shape for the viewer (Cursor pseudo-encoding): its pixels in the viewer's format, then a mask.
+        void CursorRect(Stream o, IntPtr cursor, IntPtr key)
+        {
+            cursorShown = key;
+            var img = NativeScreen.Shape(cursor) ?? NativeScreen.Shape(NativeScreen.Arrow());
+            if (img == null) { U16(o, 0); U16(o, 0); U16(o, 0); U16(o, 0); S32(o, -239); return; } // (none: the viewer's dot)
+            U16(o, img.HotX); U16(o, img.HotY); U16(o, img.W); U16(o, img.H); S32(o, -239);
+            var row = new byte[img.W * 4];
+            for (int y = 0; y < img.H; y++)
+            {
+                for (int x = 0; x < img.W; x++) Put(row, x * 4, img.Argb[y * img.W + x]);
+                o.Write(row, 0, row.Length);
+            }
+            int mw = (img.W + 7) / 8;
+            var mask = new byte[mw];
+            for (int y = 0; y < img.H; y++)
+            {
+                Array.Clear(mask, 0, mw);
+                for (int x = 0; x < img.W; x++) if ((img.Argb[y * img.W + x] >> 24) != 0) mask[x >> 3] |= (byte)(0x80 >> (x & 7));
+                o.Write(mask, 0, mw);
+            }
+        }
+
+        // One pixel in the viewer's 32-bit format.
+        void Put(byte[] row, int i, int c)
+        {
+            uint v = (uint)((((c >> 16) & 255) << rShift) | (((c >> 8) & 255) << gShift) | ((c & 255) << bShift));
+            if (bigEndian) { row[i] = (byte)(v >> 24); row[i + 1] = (byte)(v >> 16); row[i + 2] = (byte)(v >> 8); row[i + 3] = (byte)v; }
+            else { row[i] = (byte)v; row[i + 1] = (byte)(v >> 8); row[i + 2] = (byte)(v >> 16); row[i + 3] = (byte)(v >> 24); }
+        }
+
+        internal static int[] Pixels(Bitmap bmp)
         {
             var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try
@@ -230,7 +392,7 @@ namespace BeamWork
             return list;
         }
 
-        void Rect(Stream o, Bitmap bmp, int[] px, Rectangle r)
+        void Rect(Stream o, Bitmap bmp, int[] px, Rectangle r, int q)
         {
             U16(o, r.X); U16(o, r.Y); U16(o, r.Width); U16(o, r.Height);
             if (tight && bpp == 32)
@@ -241,7 +403,7 @@ namespace BeamWork
                 using (var ms = new MemoryStream())
                 {
                     var ps = new EncoderParameters(1);
-                    ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Quality);
+                    ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q);
                     part.Save(ms, jpeg, ps);
                     data = ms.ToArray();
                 }
@@ -256,14 +418,7 @@ namespace BeamWork
             var row = new byte[r.Width * 4];
             for (int y = r.Y; y < r.Bottom; y++)
             {
-                for (int x = 0; x < r.Width; x++)
-                {
-                    int c = px[y * width + r.X + x];
-                    uint v = (uint)((((c >> 16) & 255) << rShift) | (((c >> 8) & 255) << gShift) | ((c & 255) << bShift));
-                    int i = x * 4;
-                    if (bigEndian) { row[i] = (byte)(v >> 24); row[i + 1] = (byte)(v >> 16); row[i + 2] = (byte)(v >> 8); row[i + 3] = (byte)v; }
-                    else { row[i] = (byte)v; row[i + 1] = (byte)(v >> 8); row[i + 2] = (byte)(v >> 16); row[i + 3] = (byte)(v >> 24); }
-                }
+                for (int x = 0; x < r.Width; x++) Put(row, x * 4, px[y * width + r.X + x]);
                 o.Write(row, 0, row.Length);
             }
         }
@@ -301,6 +456,7 @@ namespace BeamWork
             if ((mask & 16) != 0 && (buttons & 16) == 0) list.Add(NativeScreen.Mouse(ax, ay, 0x0800, -120));
             buttons = mask;
             NativeScreen.Send(list.ToArray());
+            setX = x0 + x; setY = y0 + y; // (the viewer draws the pointer here itself)
         }
 
         void Key(bool down, uint sym)
@@ -414,21 +570,99 @@ namespace BeamWork
             return GetUserObjectInformation(d, 2, sb, sb.Capacity * 2, out needed) ? sb.ToString() : "";
         }
 
-        public static void DrawPointer(Graphics g, int x0, int y0)
+        public sealed class PointerInfo { public bool Visible; public IntPtr Handle; public int X, Y; }
+        public sealed class CursorImage { public int W, H, HotX, HotY; public int[] Argb; }
+
+        [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
+        [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int size, out BITMAP bm);
+        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
+
+        public static PointerInfo Where()
         {
             var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
-            if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0) return;
+            var p = new PointerInfo();
+            if (GetCursorInfo(ref ci)) { p.Visible = (ci.flags & 1) != 0 && ci.hCursor != IntPtr.Zero; p.Handle = ci.hCursor; p.X = ci.pt.X; p.Y = ci.pt.Y; }
+            return p;
+        }
+
+        // Windows' arrow: what the viewer shows when the pointer is hidden (a PC with no mouse hides it).
+        public static IntPtr Arrow() { return LoadCursor(IntPtr.Zero, new IntPtr(32512)); }
+
+        public static void DrawPointer(Graphics g, int x0, int y0, PointerInfo p)
+        {
             ICONINFO ii;
             int hx = 0, hy = 0;
-            if (GetIconInfo(ci.hCursor, out ii))
+            if (GetIconInfo(p.Handle, out ii))
             {
                 hx = ii.xHotspot; hy = ii.yHotspot;
                 if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
                 if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
             }
             IntPtr dc = g.GetHdc();
-            try { DrawIconEx(dc, ci.pt.X - x0 - hx, ci.pt.Y - y0 - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3); }
+            try { DrawIconEx(dc, p.X - x0 - hx, p.Y - y0 - hy, p.Handle, 0, 0, 0, IntPtr.Zero, 3); }
             finally { g.ReleaseHdc(dc); }
+        }
+
+        // A pointer's picture with its see-through parts: drawn once on black and once on white, the difference is how
+        // much shows through. A pixel that inverts what's under it (the text I-beam) comes out black, edged white so it
+        // shows on dark and light alike.
+        public static CursorImage Shape(IntPtr cursor)
+        {
+            if (cursor == IntPtr.Zero) return null;
+            ICONINFO ii;
+            if (!GetIconInfo(cursor, out ii)) return null;
+            int w = 0, h = 0;
+            try
+            {
+                BITMAP bm;
+                IntPtr src = ii.hbmColor != IntPtr.Zero ? ii.hbmColor : ii.hbmMask;
+                if (src != IntPtr.Zero && GetObject(src, Marshal.SizeOf(typeof(BITMAP)), out bm) != 0)
+                { w = bm.bmWidth; h = ii.hbmColor != IntPtr.Zero ? bm.bmHeight : bm.bmHeight / 2; } // (a black-and-white one: AND mask over XOR mask)
+            }
+            finally
+            {
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+            if (w <= 0 || h <= 0 || w > 256 || h > 256) return null;
+            int[] onBlack = Render(cursor, w, h, Color.Black), onWhite = Render(cursor, w, h, Color.White);
+            var argb = new int[w * h];
+            var inverts = new bool[w * h];
+            for (int i = 0; i < argb.Length; i++)
+            {
+                int b = onBlack[i], wh = onWhite[i];
+                int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+                int through = (((wh >> 16) & 255) - br + ((wh >> 8) & 255) - bg + (wh & 255) - bb) / 3; // 255 × how much shows through
+                if (through < -64) { inverts[i] = true; argb[i] = unchecked((int)0xFF000000); continue; }
+                int a = 255 - Math.Max(0, through);
+                if (a < 128) continue;
+                int r = Math.Min(255, br * 255 / a), gg = Math.Min(255, bg * 255 / a), bl = Math.Min(255, bb * 255 / a);
+                argb[i] = unchecked((int)0xFF000000) | (r << 16) | (gg << 8) | bl;
+            }
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    if (argb[i] != 0) continue;
+                    if ((x > 0 && inverts[i - 1]) || (x < w - 1 && inverts[i + 1]) || (y > 0 && inverts[i - w]) || (y < h - 1 && inverts[i + w]))
+                        argb[i] = unchecked((int)0xFFFFFFFF);
+                }
+            return new CursorImage { W = w, H = h, HotX = Math.Min(Math.Max(0, ii.xHotspot), w - 1), HotY = Math.Min(Math.Max(0, ii.yHotspot), h - 1), Argb = argb };
+        }
+
+        static int[] Render(IntPtr cursor, int w, int h, Color background)
+        {
+            using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(background);
+                    IntPtr dc = g.GetHdc();
+                    try { DrawIconEx(dc, 0, 0, cursor, w, h, 0, IntPtr.Zero, 3); }
+                    finally { g.ReleaseHdc(dc); }
+                }
+                return Rfb.Pixels(bmp);
+            }
         }
 
         public static INPUT Mouse(int x, int y, int flags, int data)

@@ -167,6 +167,7 @@ namespace Beam
             try
             {
                 var body = await Task.Run(() => Collect());
+                if (app.ServerHas("device-notifications")) { string host = HostName(); if (host != null) body["hostname"] = host; } // (1.38, Beam 1.48)
                 lastChecked = DateTime.UtcNow;
                 if (api != app.Api) return;
                 // Beam 1.6: the remote control switch and the lock (only to a server that knows them: others answer 400).
@@ -250,6 +251,14 @@ namespace Beam
         }
 
         // ------------------------------------------------------------------ what's reported
+
+        // (1.38) This PC's own name, as the network knows it (a building monitor matches PCs by it); null if it isn't one.
+        static string HostName()
+        {
+            string h;
+            try { h = System.Net.Dns.GetHostName(); } catch { h = Environment.MachineName; }
+            return !string.IsNullOrEmpty(h) && h.Length <= 253 && System.Text.RegularExpressions.Regex.IsMatch(h, "^[A-Za-z0-9][A-Za-z0-9._-]*$") ? h : null;
+        }
 
         public static Dictionary<string, object> Collect()
         {

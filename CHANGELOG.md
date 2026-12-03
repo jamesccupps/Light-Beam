@@ -12,6 +12,31 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.48.0 (2026-12-03): quiet PCs, a read-only feed, smoother work PC control
+
+**Versions:** server 1.48.0; the work agent 1.2.0; the Windows app 1.38.0; the Android app 1.27.0; Beam for Linux 1.9.0
+unchanged.
+
+- **Which notifications a PC shows** (Windows app 1.38): All notifications, Only alerts (Beam's own and your apps'), or
+  None, for each PC: in its Device info on any of your devices, on the PC itself (Settings → Notifications), or from the
+  phone (Android 1.27: Settings → Devices → the PC). The PC follows at once. A server setting of the device:
+  `PUT /api/devices/{id}/settings { "notifications": "all"|"alerts"|"none" }` (a trusted sign-in), feature
+  `device-notifications`.
+- **Read-only feeds** for a program that watches your PCs (a building or network monitor): Settings → Work PCs → New feed
+  key… makes a key (shown once) that reads `GET /api/monitor` and nothing else: every device's state, its whole status
+  (storage, battery, health findings, Windows), MACs, hostname, Tailscale name, address and state, 7 days of restarts
+  and crashes, remote control sessions, and links that open it in Beam. Feature `monitor-feed`. `index.html#device=<id>`
+  opens a device's Device info.
+- **The alerts inbox speaks more ntfy:** sequence ids (`X-Sequence-ID`, `SID`, `?sid=`, JSON `sequence_id`, or
+  `/notify/<key>/<id>`): an update replaces the alert; `PUT /notify/<key>/<id>/clear` marks it done, `DELETE` removes it.
+  **`http` actions** become buttons: Beam's server sends the request when one is pressed on a trusted device, only to the
+  machine the app posts from (`clear` marks the alert done when it's answered). Feature `inbox-sequence`.
+- **The work agent 1.2:** control lags less (the viewer draws the pointer itself; frames come as they're ready, never
+  more than two waiting; a big change goes softer, then sharp a second later; Sharp / Fast set the picture's quality);
+  Windows' own records of its restarts, sign-ins and crashes in its history; its hostname. An enrollment key from a
+  machine tagged a moment ago works the first time (Beam asks Tailscale again before refusing).
+- Status `hostname` (the Windows app 1.38 and the work agent 1.2).
+
 ## 1.47.0 (2026-12-03): a work PC's files; Work PCs on the phone
 
 **Versions:** server 1.47.0; the work agent 1.1.0; the Android app 1.26.0; the Windows app 1.37.0 and Beam for Linux 1.9.0

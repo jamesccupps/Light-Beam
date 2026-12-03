@@ -353,6 +353,12 @@ class BeamApi(
         execute(request(url("/api/devices/$deviceId/settings")).put(body).build()).close()
     }
 
+    /** (server 1.48 `device-notifications`) `PUT /api/devices/{id}/settings { notifications }`: all, alerts or none. */
+    fun setNotifications(deviceId: String, level: String) {
+        val body = JSONObject().put("notifications", level).toString().toRequestBody(JSON)
+        execute(request(url("/api/devices/$deviceId/settings")).put(body).build()).close()
+    }
+
     /** (server 1.27 `appearance`) `PUT /api/devices/me/settings { appearance }`: this phone's own look, or null for none. */
     fun setOwnLook(look: Look?) {
         val body = JSONObject().put("appearance", look?.toJson() ?: JSONObject.NULL).toString().toRequestBody(JSON)

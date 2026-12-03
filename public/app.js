@@ -141,7 +141,10 @@ function bindUI() {
   window.addEventListener('online', () => { if (paired) reconnectNow(); else if (!$('#lock').hidden) startLoginLoop(); });
   window.addEventListener('offline', () => net.fail());
   window.addEventListener('pageshow', () => { leaving = false; });
-  window.addEventListener('hashchange', () => { if (/^#(remote|vnc)=/.test(location.hash)) location.reload(); }); // (the viewers: remote.js, vnc.js)
+  window.addEventListener('hashchange', () => {
+    if (/^#(remote|vnc)=/.test(location.hash)) location.reload(); // (the viewers: remote.js, vnc.js)
+    else if (/^#device=/.test(location.hash)) openDeviceLink(); // (1.48)
+  });
   window.addEventListener('pagehide', () => {
     leaving = true;
     if (pendingLogin) withdrawLogin(true);
@@ -344,6 +347,7 @@ async function init() {
   initIdentity();
   bindUI();
   bindHost();
+  openDeviceLink(); // (1.48) #device=<id>: that device's Device info, once the devices are in
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
   // 1. What we had last time, right away (and when there's no connection at all). If another Beam answered here last

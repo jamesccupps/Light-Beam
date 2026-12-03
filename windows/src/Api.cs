@@ -21,6 +21,7 @@ namespace Beam
         public bool Online;
         public long LastSeen;
         public bool PhoneNotifications;   // Beam 1.5: settings.phoneNotifications (shows the phone's notifications)
+        public string Notifications = "all"; // (1.38, Beam 1.48) settings.notifications: all | alerts | none
         public bool Temporary;            // a session-only sign-in (a borrowed computer's browser)
         public string User;               // "owner"
         public string TailscaleIp, TailscaleName; // the machine the server knows it on (tailscale.ip / .name)
@@ -37,6 +38,8 @@ namespace Beam
             dev.Online = Json.Bool(d, "online", false);
             dev.LastSeen = Json.Long(d, "lastSeen", 0);
             dev.PhoneNotifications = Json.Bool(Json.Obj(Json.Get(d, "settings")), "phoneNotifications", false);
+            string level = Json.Str(Json.Obj(Json.Get(d, "settings")), "notifications");
+            dev.Notifications = level == "alerts" || level == "none" ? level : "all";
             dev.Temporary = Json.Bool(d, "temporary", false);
             dev.User = Json.Str(d, "user");
             var ts = Json.Obj(Json.Get(d, "tailscale"));

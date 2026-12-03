@@ -851,6 +851,9 @@ html.files-mode .shared-stage img { max-height: 70vh; }
 .inbox-app { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .inbox-prio { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 0.6875rem; font-weight: 700; background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 .inbox-prio.quiet { background: var(--surface-2, var(--bg)); color: var(--muted); font-weight: 600; }
+.inbox-prio.done { background: color-mix(in srgb, var(--ok, #2e9d5b) 16%, transparent); color: var(--ok, #2e9d5b); } /* (1.48) cleared */
+.inbox-alert.cleared { opacity: .7; }
+.choice-row select { flex: none; max-width: 50%; } /* (1.48) a choice in a switch's place */
 .inbox-time { margin-left: auto; flex: none; }
 .inbox-del { flex: none; opacity: .55; }
 .inbox-alert:hover .inbox-del, .inbox-del:focus-visible { opacity: 1; }

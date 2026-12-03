@@ -1114,6 +1114,73 @@ export default function register(test) {
     eq(await page.evaluate('workBack()'), false, 'nothing open: the app closes the screen');
   });
 
+  test('Quiet PCs and the hub (1.48): #device=<id> opens a device’s Device info; a Windows PC’s notifications chosen there (all, only alerts, none: the server keeps it); Settings → Work PCs makes a read-only feed key, shown once, that reads /api/monitor; an alert’s http button asks Beam’s server to send it; a cleared alert says Done', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('device-notifications') && serverHas('monitor-feed') && serverHas('inbox-sequence') && me.trusted === true`, 8000, 'the server offers them');
+    const id = `win${ctx.uid()}${ctx.uid()}`;
+    const desk = ctx.srv.device(id, 'Shop Desktop', 'windows', ctx.nextIp(), '1.38.0');
+    await desk.me();
+    await page.waitFor(`Boolean(deviceById('${id}'))`, 8000, 'the PC listed');
+    // 1. #device=<id>: its Device info (the link dropped from the address).
+    await page.evaluate(`location.hash = '#device=${id}'; true`);
+    await page.waitFor(`$('#genDlg').open && $('#genTitle').textContent === 'Shop Desktop'`, 8000, 'its Device info');
+    eq(await page.evaluate('location.hash'), '');
+    // 2. Its notifications: None, kept by the server.
+    eq(await page.evaluate(`[...document.querySelectorAll('#genBody .choice-row option')].map(o => o.textContent)`), ['All notifications', 'Only alerts', 'None']);
+    eq(await page.evaluate(`$('#genBody .choice-row select').value`), 'all');
+    await page.evaluate(`(() => { const s = $('#genBody .choice-row select'); s.value = 'none'; s.dispatchEvent(new Event('change')); return true; })()`);
+    let kept = null;
+    for (let i = 0; i < 40 && kept !== 'none'; i++) { kept = (await desk.get('/api/devices')).devices.find(d => d.id === id).settings.notifications; if (kept !== 'none') await new Promise(r => setTimeout(r, 150)); }
+    eq(kept, 'none', 'the server keeps it');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/notify-level.png`);
+    await page.evaluate(`$('#genDlg').close(); true`);
+    // 3. A read-only feed key: Settings → Work PCs, shown once; it reads the feed.
+    await page.evaluate(`openSettings('work')`);
+    await page.waitFor(`[...document.querySelectorAll('#settingsDlg h4')].some(h => h.textContent === 'Read-only feeds')`, 8000, 'the card');
+    await page.evaluate(`[...document.querySelectorAll('#settingsDlg button')].find(b => b.textContent === 'New feed key…').click(); true`);
+    await page.waitFor(`$('#genDlg').open && $('#genTitle').textContent === 'New feed key'`, 4000, 'its name asked');
+    await page.evaluate(`$('#genBody input').value = 'Site Hub'; [...document.querySelectorAll('#genDlg button')].find(b => b.textContent === 'Make the key').click(); true`);
+    await page.waitFor(`[...document.querySelectorAll('#genBody textarea')].some(t => /^bm_[A-Za-z0-9_-]{32}$/.test(t.value))`, 6000, 'the key, once');
+    const shown = await page.evaluate(`[...document.querySelectorAll('#genBody textarea')].map(t => t.value)`);
+    assert(/\/api\/monitor$/.test(shown[0]), `the address (${shown[0]})`);
+    const feed = await (await fetch(`${ctx.srv.base}/api/monitor`, { headers: { Authorization: `Bearer ${shown[1]}` } })).json();
+    assert(feed.devices?.some(d => d.id === id && d.name === 'Shop Desktop'), 'the key reads the feed');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/feed-key.png`);
+    await page.evaluate(`$('#genDlg').close(); true`);
+    await page.waitFor(`[...document.querySelectorAll('#settingsDlg .set-row strong')].some(s => s.textContent === 'Site Hub')`, 6000, 'listed, without its key');
+    assert(!(await page.evaluate(`$('#settingsDlg').textContent`)).includes(shown[1]), 'the key not shown again');
+    await page.evaluate(`$('#settingsDlg').close(); true`);
+    // 4. Alerts: an http button (Beam's server asked to send it), a cleared one says Done.
+    const made = await desk.post('/api/inbox/senders', { name: 'Site Hub' });
+    const notify = body => fetch(`${ctx.srv.base}/notify/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: made.key, ...body }) }).then(r => r.status);
+    eq(await notify({ title: 'UPS on battery', message: 'since 10:02', sequence_id: 'occhub-1', actions: [{ action: 'http', label: 'Acknowledge', url: 'http://127.0.0.1:9/ack?sig=x', clear: true }] }), 200);
+    eq(await notify({ title: 'Camera 4 offline', message: 'since 9:40', sequence_id: 'occhub-2' }), 200);
+    eq((await fetch(`${ctx.srv.base}/notify/${made.key}/occhub-2/clear`, { method: 'PUT' })).status, 200);
+    await page.waitFor(`Boolean($('.inbox-row'))`, 8000, 'the Alerts row');
+    await page.evaluate(`$('.inbox-row').click(); true`);
+    await page.waitFor(`inboxOpen() && [...document.querySelectorAll('#inboxPanel .inbox-alert.cleared')].some(a => /Camera 4 offline/.test(a.textContent) && /Done/.test(a.textContent))`, 8000, 'the cleared one: Done');
+    await page.evaluate(`(() => {
+      window.__press = [];
+      const real = window.fetch;
+      window.fetch = (u, o = {}) => {
+        const s = String(u).replace(location.origin, '').replace(/^\\//, '');
+        if (!/^api\\/inbox\\/alerts\\/[a-f0-9]{16}\\/actions\\/\\d$/.test(s)) return real(u, o);
+        window.__press.push([o.method || 'GET', s]);
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, status: 200, cleared: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      };
+      return true;
+    })()`);
+    const ups = `[...document.querySelectorAll('#inboxPanel .inbox-alert')].find(a => /UPS on battery/.test(a.textContent))`;
+    eq(await page.evaluate(`[...${ups}.querySelectorAll('.inbox-actions .btn')].map(b => b.textContent.trim())`), ['Acknowledge']);
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/alert-buttons.png`);
+    await page.evaluate(`[...${ups}.querySelectorAll('.inbox-actions .btn')].find(b => b.textContent.trim() === 'Acknowledge').click(); true`);
+    await page.waitFor(`window.__press.length === 1`, 4000, 'Beam’s server asked');
+    const pressed = await page.evaluate('window.__press[0]');
+    eq(pressed[0], 'POST');
+    assert(/\/actions\/0$/.test(pressed[1]), pressed[1]);
+    eq(page.errors, [], 'no page errors');
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

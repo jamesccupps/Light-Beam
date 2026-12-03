@@ -221,20 +221,40 @@ function alertCard(a) {
   const head = alertHead(a);
   const buttons = [
     a.click && el('button', { class: 'btn small-btn', type: 'button', onclick: () => openLink(a.click) }, icon('open'), 'Open'),
-    ...(a.actions || []).filter(x => x.url !== a.click || x.label !== 'Open').map(x => el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => openLink(x.url) }, x.label)),
+    ...(a.actions || []).map((x, n) => [x, n]).filter(([x]) => x.http || x.url !== a.click || x.label !== 'Open').map(([x, n]) => (x.http
+      // (1.48) an http button: Beam's server sends it to the app (only to the machine it posts from)
+      ? el('button', { class: 'btn small-btn ghost', type: 'button', title: `Beam sends it to ${inboxSenderName(a.sender)}${x.clear ? '; the alert is then done' : ''}`, onclick: e => pressAlertAction(a, n, e.currentTarget) }, x.label)
+      : el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => openLink(x.url) }, x.label))),
     a.attach && el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => openLink(a.attach.url) }, icon('attach'), a.attach.name || 'Attachment'),
   ].filter(Boolean);
-  return el('article', { class: `inbox-alert p${a.priority || 3}${isNew ? ' new' : ''}`, 'data-id': a.id },
+  const pressed = a.pressed && a.actions?.[a.pressed.n];
+  return el('article', { class: `inbox-alert p${a.priority || 3}${isNew ? ' new' : ''}${a.cleared ? ' cleared' : ''}`, 'data-id': a.id },
     el('header', { class: 'inbox-alert-head' },
       el('span', { class: 'inbox-app', dir: 'auto' }, inboxSenderName(a.sender)),
       a.priority >= 4 && el('span', { class: `inbox-prio p${a.priority}` }, a.priority >= 5 ? 'Urgent' : 'High'),
       a.priority <= 2 && el('span', { class: 'inbox-prio quiet', title: 'It didn’t pop up (the app sent it as low priority)' }, 'Quiet'),
+      a.cleared && el('span', { class: 'inbox-prio done', title: `Done ${new Date(a.cleared).toLocaleString()}` }, 'Done'), // (1.48)
       el('time', { class: 'muted small inbox-time', datetime: new Date(a.at).toISOString(), title: new Date(a.at).toLocaleString() }, shortWhen(a.at)),
       del),
     head && el('strong', { class: 'inbox-title', dir: 'auto' }, head),
     el('p', { class: 'inbox-text', dir: 'auto' }, a.text),
-    (a.tags?.length || a.from) && el('div', { class: 'inbox-meta muted small' }, ...(a.tags || []).map(t => el('span', { class: 'inbox-tag' }, t)), a.from && el('span', {}, `from ${a.from}`)),
+    (a.tags?.length || a.from || pressed) && el('div', { class: 'inbox-meta muted small' }, ...(a.tags || []).map(t => el('span', { class: 'inbox-tag' }, t)), a.from && el('span', {}, `from ${a.from}`),
+      pressed && el('span', { class: a.pressed.ok ? null : 'warn' }, `${pressed.label}: ${a.pressed.ok ? 'sent' : `answered ${a.pressed.status}`}${a.pressed.by ? ` (${a.pressed.by})` : ''}`)),
     buttons.length > 0 && el('div', { class: 'inbox-actions' }, ...buttons));
+}
+
+// (1.48) One of an alert's http buttons: Beam's server sends it; the list follows (inbox-changed).
+async function pressAlertAction(a, n, button) {
+  const label = a.actions?.[n]?.label || 'Done';
+  if (button) button.disabled = true;
+  try {
+    const r = await apiJson(`api/inbox/alerts/${encodeURIComponent(a.id)}/actions/${n}`, jsonBody({}));
+    toast(`${label}: sent${r.cleared ? ', the alert is done' : ''}`);
+    loadInbox();
+  } catch (err) {
+    if (button) button.disabled = false;
+    toast(friendlyError(err), { error: true });
+  }
 }
 
 async function deleteAlert(a) {

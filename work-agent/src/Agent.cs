@@ -260,6 +260,7 @@ namespace BeamWork
                             else if (line.StartsWith("data: ", StringComparison.Ordinal)) data.Append(line.Substring(6));
                             if (DateTime.UtcNow - lastStatus > TimeSpan.FromMinutes(5)) SendStatus();
                             if (DateTime.UtcNow - lastUpdateCheck > TimeSpan.FromHours(6)) CheckUpdate();
+                            if (History.Due) ReportHistory(); // (hourly)
                         }
                     }
                 }
@@ -279,6 +280,7 @@ namespace BeamWork
                     lastStatus = DateTime.MinValue;
                     SendStatus();
                     CheckUpdate();
+                    ReportHistory(true); // (1.2: Windows' restarts, sign-ins and crashes, for Beam and its monitor feed)
                     break;
                 case "command-run": case "command-stop": Commands.OnEvent(ev, d); break;
                 case "rc-request": Screen.OnRequest(this, d); break;
@@ -290,6 +292,8 @@ namespace BeamWork
                 case "app-update": CheckUpdate(); break;
             }
         }
+
+        void ReportHistory(bool force = false) { Task.Run(() => History.Report(this, force)); }
 
         // ---- status: what Beam shows about this PC (Device info), every 5 minutes and on connecting
 

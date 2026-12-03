@@ -6211,7 +6211,7 @@ test('1.33 Alerts inbox: an app’s key (made by a trusted sign-in, shown once);
     let ev = (await bg.wait('inbox', d => d.alert.title === 'Back in stock', 1500)).data;
     assert.ok(bg.events.length > before);
     assert.deepEqual({ ...ev.alert, id: 0, at: 0 }, { id: 0, at: 0, sender: stock.id, title: 'Back in stock', text: 'U7 Pro\nus store', priority: 4, emojis: '📦\u2b50', tags: ['u7-pro'],
-      click: 'https://store.example.com/u7', actions: [{ label: 'Open in the store', url: 'https://store.example.com/u7' }] });
+      click: 'https://store.example.com/u7', actions: [{ label: 'Open in the store', url: 'https://store.example.com/u7' }, { label: 'Buy', http: true }] }); // (1.48: an http action, its label only)
     assert.deepEqual([ev.notify, ev.sender.name, ev.sender.count], [true, 'Stock Watcher', 1]);
     // 2. ntfy's text and headers (any case, short names, RFC 2047): low priority only lists (held on a background stream).
     r = await notify(`/notify/${key}`, { body: 'Disk at 92%', headers: { T: '=?UTF-8?B?8J+SviBEaXNr?=', 'X-PRIORITY': 'low', ta: 'warning, cd' } });
@@ -8705,9 +8705,72 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     if (b & 0x80) { b = (await take(1))[0]; len |= (b & 0x7f) << 7; if (b & 0x80) len |= (await take(1))[0] << 14; }
     const jpg = await take(len);
     assert.deepEqual([jpg[0], jpg[1]], [0xff, 0xd8], 'a JPEG');
+    // (1.48, the agent 1.2: less lag) The pointer's shape for the viewer to draw (Cursor), frames as they come
+    // (Continuous Updates) paced by fences, the viewer's quality level (9: the whole screen again).
+    const msg = async () => {
+      const t = (await take(1))[0];
+      if (t === 150) return { t };
+      if (t === 248) { const f = await take(8); return { t, flags: f.readUInt32BE(3), payload: await take(f[7]) }; }
+      assert.equal(t, 0, `a message the viewer knows (${t})`);
+      const n = (await take(3)).readUInt16BE(1);
+      const rects = [];
+      for (let i = 0; i < n; i++) {
+        const x = await take(12);
+        const rc = { x: x.readUInt16BE(0), y: x.readUInt16BE(2), w: x.readUInt16BE(4), h: x.readUInt16BE(6), e: x.readInt32BE(8) };
+        if (rc.e === -239) { rc.pixels = await take(rc.w * rc.h * 4); rc.mask = await take(Math.ceil(rc.w / 8) * rc.h); }
+        else if (rc.e === 7) {
+          assert.equal((await take(1))[0], 0x90);
+          let c = (await take(1))[0], n2 = c & 0x7f;
+          if (c & 0x80) { c = (await take(1))[0]; n2 |= (c & 0x7f) << 7; if (c & 0x80) n2 |= (await take(1))[0] << 14; }
+          await take(n2);
+        } else if (rc.e !== -223) assert.fail(`encoding ${rc.e}`);
+        rects.push(rc);
+      }
+      return { t, rects };
+    };
+    const encs = [7, -239, -313, -312, -23];
+    const enc2 = Buffer.alloc(4 + 4 * encs.length);
+    enc2[0] = 2;
+    enc2.writeUInt16BE(encs.length, 2);
+    encs.forEach((e, i) => enc2.writeInt32BE(e, 4 + i * 4));
+    v.send(enc2);
+    assert.equal((await msg()).t, 150, 'continuous updates can be had (EndOfContinuousUpdates)');
+    const cu = Buffer.alloc(10);
+    cu[0] = 150;
+    cu[1] = 1;
+    cu.writeUInt16BE(w, 6);
+    cu.writeUInt16BE(h, 8);
+    v.send(cu);
+    let m = await msg();
+    assert.equal(m.t, 0, 'a frame without asking');
+    const cur = m.rects.find(x => x.e === -239);
+    assert.ok(cur && cur.w > 0 && cur.h > 0 && cur.x < cur.w && cur.y < cur.h, `the pointer's shape, its hotspot inside it: ${JSON.stringify(cur && { x: cur.x, y: cur.y, w: cur.w, h: cur.h })}`);
+    assert.ok(cur.mask.some(b => b), 'some of it shows');
+    assert.ok(m.rects.some(x => x.e === 7 && x.w === w && x.h === h), 'the whole screen again, at the new quality');
+    const fence = await msg();
+    assert.deepEqual([fence.t, fence.flags, fence.payload.readUInt32BE(0)], [248, 0x80000000, 1], 'a fence after the frame');
+    const ans = Buffer.alloc(13);
+    ans[0] = 248;
+    ans[8] = 4;
+    ans.writeUInt32BE(1, 9);
+    v.send(ans);
+    v.send(Buffer.from([248, 0, 0, 0, 0x80, 0, 0, 3, 2, 0xab, 0xcd]));
+    let reply = null;
+    for (let i = 0; i < 40 && !reply; i++) {
+      m = await msg();
+      if (m.t === 248 && !(m.flags & 0x80000000)) reply = m;
+      else if (m.t === 248) { const a2 = Buffer.alloc(13); a2[0] = 248; a2[8] = 4; m.payload.copy(a2, 9); v.send(a2); } // (a frame the screen changed for: answered)
+    }
+    assert.ok(reply, 'its own fence answered');
+    assert.deepEqual([reply.flags, [...reply.payload]], [3, [0xab, 0xcd]]);
     v.close();
     await waitFor(() => /Screen: .*session ended/.test(out), 15000).catch(() => {});
     assert.match(out, /Screen: Robin Laptop is controlling this PC/);
+    // (1.48, the agent 1.2) its hostname in its status; Windows' restarts and sign-ins sent for its history.
+    assert.equal(String((await list()).find(d => d.id === pc.id).status.hostname).toLowerCase(), os.hostname().toLowerCase());
+    await waitFor(() => /History: (sent \d+ new record|nothing new)/.test(out), 15000).catch(() => {});
+    assert.match(out, /History: (sent \d+ new record|nothing new)/);
+    assert.doesNotMatch(out, /History: not sent/);
     // (1.47) Its files: the drives as roots, a scratch folder listed, previewed, searched, written to and copied from.
     const scratch = path.join(TMP, 'work-files');
     fs.mkdirSync(path.join(scratch, 'sub'), { recursive: true });
@@ -8768,6 +8831,175 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     assert.ok(!s.out.includes(key));
   } finally {
     if (agent) agent.kill();
+    await s.stop();
+    await ts.close();
+  }
+});
+
+test('1.48 the hub and quiet PCs: status hostname; a device’s notifications (all, alerts, none) set from any trusted device, its app told at once; a monitor feed key reads GET /api/monitor only (every device: status, MACs, hostname, Tailscale, history, sessions); ntfy sequence ids replace an alert, clear and delete it; http actions kept out of sight, pressed on a trusted device, sent only to the machine the app posts from; an enrollment key asks Tailscale again before refusing', async () => {
+  const IP = { laptop: '100.64.94.20', shop: '100.64.94.21', hub: '100.64.94.30', acc: '100.64.94.40' };
+  const ts = await fakeTailscale({
+    self: ['100.64.94.100'],
+    peers: [
+      { name: 'robin-laptop', ips: [IP.laptop], user: 'robin@example.com' },
+      { name: 'shop-desktop', ips: [IP.shop], user: 'robin@example.com' },
+      { name: 'hub-server', ips: [IP.hub], user: 'robin@example.com' },
+      { name: 'accesscontrol-laptop', ips: [IP.acc], user: 'robin@example.com' },
+    ],
+  });
+  const s = await startServer('occ-hub', 8791, { env: { BEAM_TAILSCALE: '', BEAM_TAILSCALE_SOCKET: ts.socket, BEAM_TAILSCALE_OWNERS: 'robin@example.com' } });
+  const hits = [];
+  const hub = http.createServer((q, res) => {
+    let b = '';
+    q.on('data', c => { b += c; });
+    q.on('end', () => { hits.push({ method: q.method, url: q.url, token: q.headers['x-hub-token'], body: b }); res.writeHead(q.url === '/fail' ? 500 : 200); res.end('ok'); });
+  });
+  await new Promise(r => hub.listen(0, '127.0.0.1', r));
+  const hp = hub.address().port;
+  try {
+    const K = s.key;
+    const own = app(K, 'ownlaptop01', 'Robin Laptop', 'windows', from(IP.laptop));
+    const shop = app(K, 'shopdesk001', 'Shop Desktop', 'windows', from(IP.shop));
+    for (const h of [own, shop]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    const list = async () => (await s.req('GET', '/api/devices', { headers: own })).json.devices;
+    let r = await s.req('GET', '/api/info', { headers: own });
+    for (const f of ['device-notifications', 'monitor-feed', 'inbox-sequence']) assert.ok(r.json.features.includes(f), f);
+    // 1. hostname in a status report (a building monitor matches PCs by it).
+    r = await s.req('PUT', '/api/devices/me/status', { headers: json(shop), body: JSON.stringify({ hostname: 'SHOP-DESKTOP', os: 'Windows 11 Pro', macs: ['AA-BB-CC-DD-EE-01'] }) });
+    assert.equal(r.status, 204, r.body);
+    assert.equal((await list()).find(d => d.id === 'shopdesk001').status.hostname, 'SHOP-DESKTOP');
+    r = await s.req('PUT', '/api/devices/me/status', { headers: json(shop), body: JSON.stringify({ hostname: 'not a name!' }) });
+    assert.equal(r.status, 400);
+    // 2. Its notifications, from another device; its own app hears at once.
+    const shopEv = await openEvents(s.port, shop);
+    await shopEv.wait('hello');
+    const settingsOf = async () => (await list()).find(d => d.id === 'shopdesk001').settings;
+    assert.equal((await settingsOf()).notifications, undefined, 'all: not said');
+    r = await s.req('PUT', '/api/devices/shopdesk001/settings', { headers: json(own), body: JSON.stringify({ notifications: 'none' }) });
+    assert.equal(r.status, 204, r.body);
+    assert.equal((await settingsOf()).notifications, 'none');
+    await waitFor(() => shopEv.events.some(e => e.event === 'devices' && e.data.devices.find(d => d.id === 'shopdesk001')?.settings.notifications === 'none'), 5000);
+    r = await s.req('PUT', '/api/devices/me/settings', { headers: json(shop), body: JSON.stringify({ notifications: 'alerts' }) });
+    assert.equal(r.status, 204, 'the PC itself');
+    assert.equal((await settingsOf()).notifications, 'alerts');
+    assert.equal((await s.req('PUT', '/api/devices/shopdesk001/settings', { headers: json(own), body: JSON.stringify({ notifications: 'some' }) })).status, 400);
+    r = await s.req('PUT', '/api/devices/shopdesk001/settings', { headers: json(own), body: JSON.stringify({ notifications: 'all' }) });
+    assert.equal(r.status, 204);
+    assert.equal((await settingsOf()).notifications, undefined);
+    assert.match(s.out, /Shop Desktop shows no notifications now \(set on Robin Laptop\)/);
+    shopEv.close();
+    // 3. A monitor feed: its key reads GET /api/monitor, nothing else; shown once; removed, it stops.
+    r = await post(s, '/api/work/feeds', { name: 'Site Hub' }, own);
+    assert.equal(r.status, 201, r.body);
+    const feedKey = r.json.key;
+    assert.match(feedKey, /^bm_[A-Za-z0-9_-]{32}$/);
+    const mon = k => s.req('GET', '/api/monitor', { headers: { ...from(IP.hub), ...(k && { Authorization: `Bearer ${k}` }) } });
+    r = await mon(feedKey);
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    const pc = r.json.devices.find(d => d.id === 'shopdesk001');
+    assert.equal(pc.hostname, 'SHOP-DESKTOP');
+    assert.deepEqual(pc.macs, ['aa:bb:cc:dd:ee:01']);
+    assert.equal(pc.status.os, 'Windows 11 Pro');
+    assert.deepEqual([pc.tailscale.name, pc.tailscale.ip, pc.work, pc.platform], ['shop-desktop', IP.shop, false, 'windows']);
+    assert.ok(Array.isArray(pc.history) && Array.isArray(pc.rc) && Array.isArray(r.json.sessions));
+    assert.ok(r.json.at > 0 && r.json.version);
+    assert.equal((await mon(`bm_${'x'.repeat(32)}`)).status, 401);
+    assert.equal((await mon(null)).status, 401);
+    assert.equal((await s.req('GET', '/api/me', { headers: { ...from(IP.hub), Authorization: `Bearer ${feedKey}` } })).status, 401, 'no sign-in anywhere else');
+    assert.equal((await s.req('POST', '/api/monitor', { headers: { Authorization: `Bearer ${feedKey}` } })).status, 405);
+    let work = (await s.req('GET', '/api/work', { headers: own })).json;
+    assert.deepEqual(work.feeds.map(f => [f.name, f.by, f.lastFrom]), [['Site Hub', 'Robin Laptop', 'hub-server']]);
+    assert.ok(work.feeds[0].lastUsed > 0);
+    assert.ok(!JSON.stringify(work).includes(feedKey.slice(3, 15)), 'never the key itself');
+    assert.equal((await s.req('DELETE', `/api/work/feeds/${work.feeds[0].id}`, { headers: own })).status, 204);
+    assert.equal((await mon(feedKey)).status, 401, 'removed');
+    assert.ok(!s.out.includes(feedKey));
+    // 4. The inbox's sequence ids: the same app's alert with the same one is replaced; clear; delete.
+    r = await post(s, '/api/inbox/senders', { name: 'Site Hub' }, own);
+    assert.equal(r.status, 201, r.body);
+    const nk = r.json.key;
+    const ntfy = (method, route, headers = {}, body) => s.req(method, route, { headers: { ...from(IP.hub), ...headers }, ...(body !== undefined && { body }) });
+    const alerts = async () => (await s.req('GET', '/api/inbox', { headers: own })).json.alerts;
+    const ownEv = await openEvents(s.port, own);
+    await ownEv.wait('hello');
+    r = await ntfy('POST', `/notify/${nk}`, { 'X-Title': 'Camera 4 offline', 'X-Sequence-ID': 'occhub-17' }, 'down since 10:02');
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.json.sequence_id, 'occhub-17');
+    const first = r.json.id;
+    r = await ntfy('POST', `/notify/${nk}`, { 'X-Title': 'Camera 4 offline', SID: 'occhub-17' }, 'down since 10:02 (still)');
+    assert.equal(r.status, 200, r.body);
+    let a = (await alerts()).filter(x => x.seq === 'occhub-17');
+    assert.deepEqual(a.map(x => x.text), ['down since 10:02 (still)'], 'replaced');
+    await waitFor(() => ownEv.events.some(e => e.event === 'inbox' && e.data.replaces?.includes(first)), 5000);
+    r = await ntfy('POST', '/notify', { 'Content-Type': 'application/json' }, JSON.stringify({ topic: nk, message: 'disk 91%', sequence_id: 'occhub-18' }));
+    assert.equal(r.status, 200, r.body);
+    r = await ntfy('PUT', `/notify/${nk}/occhub-18`, {}, 'disk 93%');
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual((await alerts()).filter(x => x.seq === 'occhub-18').map(x => x.text), ['disk 93%'], 'the path form');
+    r = await ntfy('PUT', `/notify/${nk}/occhub-17/clear`);
+    assert.deepEqual([r.status, r.json.event, r.json.sequence_id], [200, 'message_clear', 'occhub-17']);
+    assert.ok((await alerts()).find(x => x.seq === 'occhub-17').cleared > 0);
+    r = await ntfy('DELETE', `/notify/${nk}/occhub-18`);
+    assert.deepEqual([r.status, r.json.event], [200, 'message_delete']);
+    assert.equal((await alerts()).filter(x => x.seq === 'occhub-18').length, 0);
+    assert.equal((await ntfy('PUT', `/notify/bn_${'x'.repeat(32)}/occhub-17/clear`)).status, 403);
+    assert.equal((await ntfy('POST', `/notify/${nk}`, { 'X-Sequence-ID': 'not one!' }, 'x')).status, 400);
+    assert.equal((await ntfy('PATCH', `/notify/${nk}/occhub-17/clear`)).status, 405);
+    ownEv.close();
+    // 5. http actions: devices see a label; a trusted device presses one; Beam's server sends it to the machine the app
+    // posts from (here this PC: posted from here), the alert cleared when it said to.
+    const acts = [
+      { action: 'http', label: 'Acknowledge', url: `http://127.0.0.1:${hp}/ack?sig=s3cr3tsig`, headers: { 'X-Hub-Token': 'tok3n1' }, body: '{"by":"beam"}', clear: true },
+      { action: 'http', label: 'Snooze 1h', url: `http://127.0.0.1:${hp}/fail`, method: 'PUT' },
+      { action: 'view', label: 'Open', url: 'https://example.com/x' },
+    ];
+    r = await s.req('POST', '/notify', { headers: json(), body: JSON.stringify({ topic: nk, title: 'UPS on battery', message: 'x', actions: acts, sequence_id: 'occhub-19' }) });
+    assert.equal(r.status, 200, r.body);
+    a = (await alerts()).find(x => x.seq === 'occhub-19');
+    assert.deepEqual(a.actions, [{ label: 'Acknowledge', http: true, clear: true }, { label: 'Snooze 1h', http: true }, { label: 'Open', url: 'https://example.com/x' }]);
+    assert.ok(!JSON.stringify(a).includes('s3cr3tsig') && !JSON.stringify(a).includes('tok3n1'), 'never the request itself');
+    r = await post(s, `/api/inbox/alerts/${a.id}/actions/0`, {}, own);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual([r.json.ok, r.json.status, r.json.cleared], [true, 200, true]);
+    assert.deepEqual(hits[0], { method: 'POST', url: '/ack?sig=s3cr3tsig', token: 'tok3n1', body: '{"by":"beam"}' });
+    assert.ok((await alerts()).find(x => x.seq === 'occhub-19').cleared > 0);
+    r = await post(s, `/api/inbox/alerts/${a.id}/actions/1`, {}, own);
+    assert.equal(r.status, 502, r.body);
+    assert.equal(hits[1].method, 'PUT');
+    assert.equal((await post(s, `/api/inbox/alerts/${a.id}/actions/2`, {}, own)).status, 404, 'a view action is opened, not sent');
+    // The header form.
+    r = await s.req('POST', `/notify/${nk}`, { headers: { 'X-Actions': `http, Snooze 1d, http://127.0.0.1:${hp}/snooze, method=POST, headers.X-Hub-Token=tok3n2, body=1d, clear=true` }, body: 'z' });
+    assert.equal(r.status, 200, r.body);
+    a = (await alerts())[0];
+    assert.deepEqual(a.actions, [{ label: 'Snooze 1d', http: true, clear: true }]);
+    r = await post(s, `/api/inbox/alerts/${a.id}/actions/0`, {}, own);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual(hits[2], { method: 'POST', url: '/snooze', token: 'tok3n2', body: '1d' });
+    // Posted from the hub's machine, a button to anywhere else isn't sent.
+    r = await ntfy('POST', '/notify', { 'Content-Type': 'application/json' }, JSON.stringify({ topic: nk, message: 'y', actions: [{ action: 'http', label: 'Go', url: `http://127.0.0.1:${hp}/x` }] }));
+    assert.equal(r.status, 200, r.body);
+    a = (await alerts())[0];
+    assert.equal(a.from, 'hub-server');
+    r = await post(s, `/api/inbox/alerts/${a.id}/actions/0`, {}, own);
+    assert.deepEqual([r.status, r.json.reason], [409, 'host']);
+    assert.equal(hits.length, 3);
+    assert.ok(!s.out.includes('s3cr3tsig') && !s.out.includes('tok3n1') && !s.out.includes('tok3n2'), 'never in the log');
+    // 6. An enrollment key from a machine tagged a moment ago (Beam's copy of the tailnet older): Tailscale asked again.
+    r = await post(s, '/api/work/enroll', { max: 2 }, own);
+    assert.equal(r.status, 201, r.body);
+    const ek = r.json.key;
+    ts.peers.find(p => p.name === 'accesscontrol-laptop').info.Tags = ['tag:work'];
+    const calls = ts.statusCalls;
+    r = await s.req('POST', '/api/login', { headers: json({ ...from(IP.acc), 'X-Beam-Device-Id': 'acclaptop01', 'X-Beam-Platform': 'windows' }), body: JSON.stringify({ secret: ek, client: 'app' }) });
+    assert.equal(r.status, 200, r.body);
+    assert.ok(ts.statusCalls > calls, 'Tailscale asked again');
+    assert.equal((await s.req('GET', '/api/me', { headers: app(r.json.key, 'acclaptop01', 'Access Control', 'windows', from(IP.acc)) })).status, 200);
+    assert.equal((await list()).find(d => d.id === 'acclaptop01').work, true);
+    r = await s.req('POST', '/api/login', { headers: json({ ...from(IP.laptop), 'X-Beam-Device-Id': 'notwork0002', 'X-Beam-Platform': 'windows' }), body: JSON.stringify({ secret: ek, client: 'app' }) });
+    assert.equal(r.status, 403, 'still not from an untagged machine');
+  } finally {
+    hub.close();
     await s.stop();
     await ts.close();
   }

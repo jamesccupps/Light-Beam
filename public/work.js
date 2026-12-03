@@ -11,7 +11,7 @@
 const isWork = d => d?.work === true;
 const workFeature = () => serverHas('work-pcs') && me.trusted === true && !me.temporary;
 const workPcs = () => devices.filter(isWork).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
-let workState = null; // GET /api/work → { tag, enroll: [...] }, or { error }
+let workState = null; // GET /api/work → { tag, enroll: [...], feeds: [...] (1.48) }, or { error }
 let workLoading = null;
 let workRow = null;
 
@@ -69,6 +69,7 @@ function pageWork() {
     pcs.length ? listCard(null, pcs.map(deviceItem), { class: 'set-rows set-list dev-list' })
       : card(null, cardInfo('No work PCs yet. “Add work PCs” makes the key that Beam’s work agent signs in with.')),
     enrollCard(),
+    feedsCard(), // (1.48)
     card('Tailscale',
       cardInfo(`Every machine tagged ${tag} in Tailscale is a work PC here, whatever signs in on it. Give each work PC that tag (Tailscale’s admin console: an auth key with the tag, or Edit ACL tags), and let ${tag} reach only Beam: the steps and the rules are under “Work PCs” in Beam’s USING.md.`),
       cardInfo('One of your own PCs can become a work PC too: its Device info, “Work PC”.')),
@@ -85,6 +86,68 @@ function enrollCard() {
       el('span', { class: 'muted small' }, ` · runs out ${shortWhen(k.expires)}${k.anyMachine ? ' · any machine' : ` · ${workState.tag} machines only`}${k.by ? ` · made on ${k.by}` : ''}`)),
     smallBtn('Remove', () => removeEnroll(k), { kind: 'ghost' })));
   return listCard('Enrollment keys', rows.length ? rows : [el('li', { class: 'set-row muted small' }, 'None: “Add work PCs” makes one.')]);
+}
+
+// ---- (1.48) read-only feeds: a key for a program that watches your PCs (a building monitor) to read GET /api/monitor: every
+// device's state, health and history, changing nothing. Shown once; removed, it stops at once.
+function feedsCard() {
+  if (!workState || workState.error || !serverHas('monitor-feed')) return null;
+  const rows = (workState.feeds || []).map(f => el('li', { class: 'set-row' },
+    el('span', { class: 'grow' },
+      el('strong', {}, f.name),
+      el('span', { class: 'muted small' }, ` · ${f.lastUsed ? `read ${timeAgo(f.lastUsed)}${f.lastFrom ? ` from ${f.lastFrom}` : ''}` : 'not read yet'}${f.by ? ` · made on ${f.by}` : ''}`)),
+    smallBtn('Remove', () => removeFeed(f), { kind: 'ghost' })));
+  return listCard('Read-only feeds', [...rows,
+    el('li', { class: 'set-row' },
+      el('span', { class: 'grow muted small' }, 'For a program that watches your PCs, like a building monitor: it reads every device’s state, health and history, and can change nothing.'),
+      smallBtn('New feed key…', openNewFeed))]);
+}
+
+function openNewFeed() {
+  const name = el('input', { type: 'text', maxlength: '60', value: '', placeholder: 'What reads it (a monitoring program)', 'aria-label': 'What reads it', spellcheck: 'false' });
+  const make = el('button', { class: 'btn', type: 'button' }, 'Make the key');
+  const cancel = el('button', { class: 'btn ghost', type: 'button', onclick: () => $('#genDlg').close() }, 'Cancel');
+  make.addEventListener('click', async () => {
+    if (!name.value.trim()) { name.focus(); return; }
+    make.disabled = true;
+    try {
+      const f = await apiJson('api/work/feeds', jsonBody({ name: name.value.trim() }));
+      showFeedKey(f);
+      loadWork(true);
+    } catch (err) { make.disabled = false; toast(friendlyError(err), { error: true }); }
+  });
+  openDialog({ title: 'New feed key', body: [el('label', { class: 'set-row' }, el('span', { class: 'grow' }, 'What reads it'), name)], buttons: [cancel, make] });
+}
+
+async function showFeedKey(f) {
+  await loadServerInfo();
+  const address = `${(server.info?.publicUrl || BASE.href).replace(/\/$/, '')}/api/monitor`;
+  const box = (text, label) => el('textarea', { class: 'work-cmd', rows: '2', readonly: '', spellcheck: 'false', 'aria-label': label }, text);
+  const done = el('button', { class: 'btn ghost', type: 'button', onclick: () => $('#genDlg').close() }, 'Done');
+  openDialog({
+    title: `${f.name}’s feed key`,
+    wide: true,
+    body: [
+      el('p', {}, 'Shown only now: copy it into the program before closing. It reads GET with the key as a Bearer token, and nothing else.'),
+      el('h4', { class: 'work-cmd-h' }, 'The address'),
+      box(address, 'The feed’s address'),
+      buttonRow(smallBtn('Copy the address', () => copyText(address, 'Copied the address'))),
+      el('h4', { class: 'work-cmd-h' }, 'The key (Authorization: Bearer …)'),
+      box(f.key, 'The feed key'),
+      buttonRow(smallBtn('Copy the key', () => copyText(f.key, 'Copied the key'))),
+      el('p', { class: 'muted small' }, 'Each device: online and last seen, its status (storage, battery, health findings, Windows), MACs, hostname, Tailscale, 7 days of restarts and crashes, remote control sessions; and a link that opens it in Beam.'),
+    ],
+    buttons: [done],
+  });
+}
+
+async function removeFeed(f) {
+  const ok = await confirmDialog({ title: `Remove ${f.name}’s feed key?`, text: 'It stops reading your devices at once.', confirm: 'Remove', danger: true });
+  if (!ok) return;
+  try {
+    await api(`api/work/feeds/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
+    await loadWork(true);
+  } catch (err) { toast(friendlyError(err), { error: true }); }
 }
 
 async function removeEnroll(k) {

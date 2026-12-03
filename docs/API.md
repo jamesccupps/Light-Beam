@@ -474,6 +474,9 @@ can't pass for it.
 - **MAC addresses are never sent to clients.** Devices report them, but only the server uses them, to wake the device.
 - `settings` (1.5): the device's own settings, which any signed-in device may change (`PUT /api/devices/{id}/settings`):
   - `phoneNotifications`: it shows phone notifications (see Phone notifications). Always present, `false` by default.
+  - `notifications` (1.48, feature `device-notifications`): `"alerts"` (its Beam app pops up only alerts: Beam's own and
+    the inbox's) or `"none"` (none); absent: all. Set by any trusted sign-in, for any device; the Windows app 1.38
+    follows it at once.
   - `appearance` **(1.27)**: its own look, when it has one (see Appearance).
 - `user`: reserved.
 
@@ -557,7 +560,7 @@ an **All devices** conversation for broadcasts.
 | `GET /api/devices/{id}/phone` | **(1.45, feature `phone-health`)** a phone's health over the last 48 hours: `{ "device", "samples": [{ "at", "l"? (battery %), "c"? (1 charging, 0 not), "t"? (battery °C), "p"? (watts, + into the battery), "s"? (1 screen on, 0 off), "w"? (Wi-Fi dBm), "h"? (Android's heat step, 0 none … 6 shutdown) }...] (oldest first: one every 4 minutes, and at once when it's plugged in or unplugged or its screen goes on or off; 800 at most), "findings": [{ "id", "level": "bad" \| "warn", "title", "summary"? }...] (what's worth a look now, most serious first), "at" }`. A trusted sign-in signed in for good (`403`; reason `trusted` for one that isn't trusted). `samples` is empty for a device that never sent `phone` |
 | `PUT /api/devices/me/name` | **(1.23.2)** `{ "name" }`: a Beam for Linux computer renamed from its window (see Beam for Linux) → `200 { "name" }`; event `devices`, and `rename` to its app |
 | `PUT /api/devices/me/control` | **(1.27.1, feature `control-here`)** `{ "on": true\|false }`: a Beam for Linux computer's remote control switched from its own window (only its own sign-ins: the window, the app) → `202 { "on" }`, and `control-set { "on" }` to its app, which does what `beam control on\|off` does (Beam for Linux 1.4) and reports it in its status (`remoteControl`, or `controlProblem` when it can't). `400` for another kind of device or a body without `on`, `409` when its app isn't connected |
-| `PUT /api/devices/{id}/settings`, `PUT /api/devices/me/settings` | **(1.5)** `{ "phoneNotifications": true\|false }` and/or **(1.27)** `{ "appearance": {…}\|null }` (only the device itself) → `204`; event `devices`. When the value changes, the device itself gets the new list at once (see Phone notifications); switched off, also `notification-removed { "all": true }`. Any signed-in device may change any device's settings; **(1.25)** turning `phoneNotifications` on takes a trusted sign-in (`403 reason "trusted"`). `400` for unknown keys or a non-boolean, `404` unknown device |
+| `PUT /api/devices/{id}/settings`, `PUT /api/devices/me/settings` | **(1.5)** `{ "phoneNotifications": true\|false }` and/or **(1.27)** `{ "appearance": {…}\|null }` (only the device itself) → `204`; event `devices`. When the value changes, the device itself gets the new list at once (see Phone notifications); switched off, also `notification-removed { "all": true }`. Any signed-in device may change any device's settings; **(1.25)** turning `phoneNotifications` on takes a trusted sign-in (`403 reason "trusted"`). `400` for unknown keys or a non-boolean, `404` unknown device. **(1.48)** `{ "notifications": "all"\|"alerts"\|"none" }` (a trusted sign-in; `400` for another value): the device itself gets the new list at once |
 | `PUT /api/devices/me/backup` | **(1.8.1, feature `backups`)** an app keeps a copy of its own settings here: `{ "install": "<its id, 8–64 of A–Z a–z 0–9 _ ->", "app": "windows"\|"android", "version", "settings": {…} }` → `204`; event `devices`. Never a sign-in or a key. One per install (the same install replaces its own), the newest three per device; when a reinstall's new device is linked to the old one, they go along. `settings` is an object of at most 32 KB (`413` above). `403` for a session-only sign-in. What the apps keep: Windows (1.8.1) its Settings, hotkeys and remote control's devices; Android (1.8.2) `deviceName`, `stayConnected`, `autoCopy`, `autoDownload`, `wifiOnlyDownloads`, `maxDownloadMb`, `tileTarget` (`""` = ask), `mutedDevices`, `autoCopyDevices`, `shareNotifications`, `sharedApps` (package names), sent only when they changed. A reinstalled phone comes back with the same device id (from ANDROID_ID), so it finds its earlier install's here |
 | `GET /api/devices/{id}/backups`, `GET /api/devices/me/backups` | **(1.8.1)** `{ "device", "name", "backups": [{ "install", "app", "version", "at", "settings" }] }`, newest first: for an app to offer them back after a reinstall, or to set up a new PC like another. Any of the owner's devices signed in for good (`403` for a session-only sign-in). The device list says only when: `backup: { "at", "app" }` |
 | `POST /api/devices/{id}/ring` | **(1.3)** body `{ "stop"?: true }` → `202 { "online" }`; event `ring`. `404` unknown device, `409` a device that can't ring (`can.ring` is false) |
@@ -1011,15 +1014,26 @@ list too (the newest alert, and how many since the phone's read marker), kept up
 - Priorities 1-5 (`min`, `low`, `default`, `high`, `max`/`urgent`): 1-2 are only listed, 3 and up pop up on every
   device (not for a muted or snoozed app). Tags that are emoji names (gemoji's, as ntfy's) become `emojis`, shown
   before the title; the rest stay `tags`. `view` actions (3 at most, http(s)) are kept; an attachment's link is kept,
-  never fetched; icons, Markdown, delays, sequence ids, e-mail and calls aren't.
+  never fetched; icons, Markdown, delays, e-mail and calls aren't.
+- **(1.48, feature `inbox-sequence`) Sequence ids** (`[-_A-Za-z0-9]{1,64}`): `X-Sequence-ID`, `Sequence-ID` or `SID`
+  (header or `?sid=`), JSON `sequence_id`, or the path `POST|PUT /notify/<key>/<seq>`. The same app's alerts with that id
+  are replaced by the new one (`inbox { …, replaces: [ids] }`, then `inbox-changed`); the answer says `sequence_id`.
+  `PUT|POST|GET /notify/<key>/<seq>/clear` (or `/read`): those alerts get `cleared` (time); `DELETE /notify/<key>/<seq>`:
+  they go. Both answer `200 { id, time, event: "message_clear"|"message_delete", topic, sequence_id }` (also when none
+  matched). `/json`, `/sse`, `/raw`, `/ws`, `/auth` stay `404` (nothing to subscribe to).
+- **(1.48) `http` actions** (JSON `{ action: "http", label, url, method? (POST; GET, PUT, PATCH, DELETE), headers?,
+  body?, clear? }`, or the header format's `http, <label>, <url>, method=…, headers.<name>=…, body=…, clear=true`): kept
+  with the alert; devices see only `{ label, http: true, clear? }`. 10 headers (Host and framing ones dropped), a body
+  up to 4 KB; an action with another method is dropped.
 - Limits: the message 4,096 bytes (cut, with "…"), the title 250 characters, tags 512 bytes, a body 64 KB (413); 60
   alerts a minute an app (429 `42908`); 20 posts with a key that isn't one from an address in 10 minutes (429 `42901`).
 - Answers as ntfy: `200 { id, time, expires, event: "message", topic, message, title?, priority?, tags?, click? }`;
   errors `{ code, http, error }` (`40301` not a key of this Beam's, `40000` bad input, `40024` bad JSON at the root,
   `40401`, `40501`, `41301`).
 
-Alert: `{ id (16 hex), sender, at, title?, text, priority, emojis?, tags?, click?, actions? [{ label, url }], attach?
-{ url, name? }, from? (the Tailscale machine, or the server's own computer's name) }`. Sender: `{ id (8 hex, or
+Alert: `{ id (16 hex), sender, at, title?, text, priority, emojis?, tags?, click?, actions? [{ label, url } | { label,
+http: true, clear? }], attach? { url, name? }, from? (the Tailscale machine, or the server's own computer's name), seq?,
+cleared? (ms), pressed? { n, at, by, ok, status } }`. Sender: `{ id (8 hex, or
 "beam"), name, builtIn? (Beam's), at, by?, muted, snoozeUntil, lastAt, count, lastFrom? }` (never its key). Kept in
 `data/inbox.json` (in exports and backups): 30 days, 300 an app, 2000 in all. The log names the app that posted and
 from where, never an alert's words or a key.
@@ -1034,6 +1048,7 @@ from where, never an alert's words or a key.
 | `DELETE /api/inbox/senders/{id}` | `204`: the app and its alerts go |
 | `DELETE /api/inbox/alerts/{id}` | `{ deleted: 1 }` |
 | `DELETE /api/inbox/alerts?sender=<id>` | all of that app's (`beam`: Beam's own) → `{ deleted }` |
+| `POST /api/inbox/alerts/{id}/actions/{n}` | **(1.48)** one of its `http` actions (n 0-2), sent by Beam's server only to the machine the app posted it from (its Tailscale name, MagicDNS name or address; `localhost` for an app on the server's own PC; else `409 reason "host"`), no redirects, 15 s → `{ ok, status, cleared }` (`502` when it answers otherwise or not at all: `reason "unreachable"`); `clear` and 2xx: the alert's `cleared`; 30 a minute a device; the log never has its address, headers or body |
 
 All need a trusted sign-in (`403 { reason: "trusted" }`); changes one made to last. Events (trusted streams only):
 `inbox { alert, notify, sender }` (urgent for a background stream when `notify`), `inbox-changed { at }` (apps added,
@@ -1685,10 +1700,21 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   → `201 { "key": "be_…", …the same fields }` (the key only here; kept hashed); `DELETE /api/work/enroll/{id}` → `204`.
   `POST /api/login { "secret": "be_…", "client": "app" }` with the device's headers signs in a work PC while the key
   has uses left and hasn't run out, from a `tag:work` machine unless it was made for any (`403 { "reason": "work" }`
-  says why not).
+  says why not). (1.48) From a machine Beam doesn't know as tagged yet, a live key for tagged machines makes it ask
+  Tailscale again (up to 5 s) before refusing.
+- **Monitor feeds (1.48, feature `monitor-feed`):** `GET /api/work` also lists `feeds: [{ id, name, created, by,
+  lastUsed, lastFrom? }]`; `POST /api/work/feeds { name }` (trusted, lasting) → `201 { key: "bm_…", … }` (only here;
+  kept hashed; 10 at most); `DELETE /api/work/feeds/{id}` → `204`. `GET /api/monitor` with `Authorization: Bearer bm_…`
+  (no other route takes it; `401` without one of the keys, `429` after 20 wrong ones from an address in 10 minutes or 30
+  reads a minute) → `{ at, version, devices: [{ id, name, platform, work, online, lastSeen, appVersion?, hostname,
+  macs, tailscale: { name, dns, ip, online, lastSeen, keyExpiry, expired } | null, status (all of it as reported and
+  checked, a phone's app names left out), history (7 days, as `GET /api/devices/{id}/history`'s entries), up?, rc
+  (session ids), link? (`<Beam>/#device=<id>`: its Device info), control? (`#remote=<id>` or `#vnc=<id>` when it allows
+  control) }], sessions: [{ id, kind, host, viewer, state, since, liveSince? }] }`. Temporary sign-ins left out.
 - **The work agent** (`work-agent/`, `BeamWork.exe`, a Windows service): platform `work`, its device key and
   `X-Beam-Profile` like the Windows app's (key-bound: it may be the PC). Its status: `os`, `model`, `storage`, `battery`,
-  `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`; tied to its machine (`rcMachine`) at its
+  `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`, (1.2) `hostname`; (1.2) its history
+  (`/api/devices/me/history`, as the Windows app's: the System log's kinds) at connecting and hourly; tied to its machine (`rcMachine`) at its
   first report (a tagged machine's account isn't checked against the owners). `can.power`, `can.commands` (no switch
   at the PC), `can.log`, `can.remoteDesktop`, `can.remoteControl` (kind `vnc`, as for a Linux computer: the agent's own
   RFB server, also at the sign-in and lock screens). `/download/work`; `GET /api/updates` has `work` (signed over

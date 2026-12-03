@@ -123,7 +123,9 @@
   send to ntfy or post a webhook can send its alerts to Beam instead. Settings → Alerts gives each program its own
   key (it can send alerts and nothing else); point the program's ntfy server at `<your Beam>/notify` with the key as
   its topic (or post to `<your Beam>/notify/<key>`). They show up under Alerts on every device, with Beam's own:
-  newest first, one chip per program, a pop-up for the ones that matter (mute or snooze a program).
+  newest first, one chip per program, a pop-up for the ones that matter (mute or snooze a program). (Beam 1.48) A
+  program that sends an update with the same sequence id replaces its alert, and can mark it done ("Done") or remove
+  it; its `http` actions are buttons that Beam's server sends to that program's machine (an Acknowledge, a Snooze).
 - **Commands on a PC** (Beam 1.32, the Windows app 1.25, the Android app 1.18): run a PowerShell or Command Prompt
   command on one of your PCs from another device (Device info → Run a command) and see what it prints while it runs,
   with Stop and its exit code. Only for the devices that may control that PC, and only once "Allow commands too" is
@@ -166,7 +168,11 @@ with how many are online). Each one's Device info has:
 - **On the phone** (the Android app 1.26): a **Work PCs** row with the same cards; Control opens the app's own viewer.
 - Tailscale's tray icon is hidden on a work PC once Tailscale runs unattended (the install command makes it so): its
   service keeps the PC connected; Tailscale is still in the Start menu.
-- **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs.
+- **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs
+  (the agent 1.2 sends Windows' own records of its restarts, sign-ins and crashes).
+- **Read-only feeds** (Beam 1.48): Settings → Work PCs → **New feed key…** gives a program that watches your PCs (a
+  building or network monitor) a key for `<your Beam>/api/monitor` (`Authorization: Bearer <key>`): every device's
+  state, health, MACs, hostname, Tailscale and recent history, read only. Remove the key and it stops at once.
 - Its agent updates itself from your Beam, signed like the Windows app's updates.
 
 **Adding work PCs** (1.46.1): Settings → Work PCs → **Add work PCs…** makes one command for all of them. Give it
@@ -384,6 +390,9 @@ Funnel). If your policy is still Tailscale's default (everyone reaches everythin
     they're still arriving.
   - Clicking a notification opens a link or copies text. A picture or a video opens in its conversation; another file
     shows in its folder. A notification for several things at once opens their conversation at the newest.
+  - **Which notifications a PC shows** (Beam 1.48, Windows app 1.38): All notifications, Only alerts (Beam's own and
+    your apps') or None: Settings → Notifications on that PC, or its Device info on any of your devices (on the phone:
+    Settings → Devices → the PC). For a PC on a shared screen, say.
   - **Windows' own notifications** (Windows app 1.21): a text that comes has a **Reply** box (what you type goes back
     to whoever sent it) and **Copy** or **Open link**; a file **Open** and **Show in folder** (or **Save**). They work
     from the notification centre later too. Settings → Notifications → "Notifications with Reply and Copy" (off: the

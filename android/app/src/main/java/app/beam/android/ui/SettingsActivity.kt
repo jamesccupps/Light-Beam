@@ -446,6 +446,14 @@ class SettingsActivity : BaseActivity() {
         } else {
             emptyList()
         }
+        // (1.27, server 1.48) A Windows PC's notifications: all, only alerts, none (its Beam app follows at once).
+        val notifyEntry = if (canApprove() && d.platform == "windows" && !d.work && app.repo.state.value.info?.lists("device-notifications") == true) {
+            listOf(
+                ActionSheet.Entry(R.drawable.ic_tile_pc_notifications, getString(R.string.notify_entry, notifyLabel(d.notifications))) { chooseNotifications(d) },
+            )
+        } else {
+            emptyList()
+        }
         // Server 1.25: a device that signed in by itself (Tailscale) controls PCs, installs apps and sees the phone's
         // notifications only once a trusted device (this phone, say) lets it.
         val trustEntry = if (canApprove() && d.trusted != null) {
@@ -464,7 +472,7 @@ class SettingsActivity : BaseActivity() {
         }
         ActionSheet.show(
             this, d.name,
-            DeviceActions.entries(this, d, b.root) + alertEntry + phoneEntry + trustEntry + listOf(
+            DeviceActions.entries(this, d, b.root) + alertEntry + phoneEntry + notifyEntry + trustEntry + listOf(
                 ActionSheet.Entry(R.drawable.ic_mute, getString(if (muted) R.string.unmute else R.string.mute)) {
                     app.prefs.mutedDevices = if (muted) app.prefs.mutedDevices - d.id else app.prefs.mutedDevices + d.id
                     bindDevices(app.repo.state.value.devices)
@@ -476,6 +484,31 @@ class SettingsActivity : BaseActivity() {
                 ActionSheet.Entry(R.drawable.ic_delete, getString(R.string.forget_device)) { forgetDevice(d) },
             ),
         )
+    }
+
+    // ---------------------------------------------------------------- a PC's notifications (1.27, server 1.48)
+
+    private val notifyLevels = listOf("all", "alerts", "none")
+
+    private fun notifyLabel(level: String): String = getString(when (level) { "alerts" -> R.string.notify_alerts; "none" -> R.string.notify_none; else -> R.string.notify_all })
+
+    private fun chooseNotifications(d: Device) {
+        val labels = notifyLevels.map { notifyLabel(it) }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.notify_title, d.name))
+            .setSingleChoiceItems(labels, notifyLevels.indexOf(d.notifications).coerceAtLeast(0)) { dialog, which ->
+                dialog.dismiss()
+                val level = notifyLevels[which]
+                if (level == d.notifications) return@setSingleChoiceItems
+                val api = app.api ?: return@setSingleChoiceItems
+                lifecycleScope.launch {
+                    val error = withContext(Dispatchers.IO) { runCatching { api.setNotifications(d.id, level) }.exceptionOrNull() }
+                    if (error != null) toast(getString(R.string.pc_notifications_change_failed, Format.error(error)))
+                    else toast(getString(R.string.notify_changed, d.name, notifyLabel(level).lowercase()))
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // ---------------------------------------------------------------- approving devices (server 1.25 `trust`)

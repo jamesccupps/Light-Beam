@@ -37,6 +37,8 @@ data class Device(
     val tailscaleOnline: Boolean? = null,
     /** (server 1.46 `work-pcs`) A work PC: it sees nothing of this Beam; no conversation, never a send target. */
     val work: Boolean = false,
+    /** (server 1.48 `device-notifications`) Which notifications its Beam app pops up: all, alerts or none. */
+    val notifications: String = "all",
 ) {
     /**
      * (1.22; server 1.42.1, the user: "tailscale showed it online, beam didn't though") The PC is on while its Beam app
@@ -65,7 +67,9 @@ data class Device(
                 put("tailscale", JSONObject().apply { tailscaleDns?.let { put("dns", it) }; tailscaleOnline?.let { put("online", it) } })
             }
             appVersion?.let { put("appVersion", it) }
-            if (phoneNotifications) put("settings", JSONObject().put("phoneNotifications", true))
+            if (phoneNotifications || notifications != "all") {
+                put("settings", JSONObject().apply { if (phoneNotifications) put("phoneNotifications", true); if (notifications != "all") put("notifications", notifications) })
+            }
             backupAt?.let { put("backup", JSONObject().put("at", it)) }
             trusted?.let { put("trusted", it) }
             if (host) put("host", true)
@@ -92,6 +96,7 @@ data class Device(
             tailscaleDns = o.optJSONObject("tailscale")?.let { t -> t.str("dns") ?: t.str("ip") }?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() },
             appVersion = o.str("appVersion") ?: o.str("version"),
             phoneNotifications = o.optJSONObject("settings")?.optBoolean("phoneNotifications") == true,
+            notifications = o.optJSONObject("settings")?.str("notifications")?.takeIf { it == "alerts" || it == "none" } ?: "all",
             backupAt = o.optJSONObject("backup")?.optLong("at")?.takeIf { it > 0 },
             trusted = o.optBool("trusted"),
             look = Look.parse(o.optJSONObject("settings")?.optJSONObject("appearance")),

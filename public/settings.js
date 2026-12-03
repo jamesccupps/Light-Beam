@@ -488,6 +488,7 @@ function pageNotifications() {
     if (!s) return hostLoading();
     const phone = typeof s.phoneNotifications === 'boolean'; // the app owns this PC's switch (null: the server is older than 1.5)
     parts.push(card('On this PC',
+      notifyLevelRow(deviceById(me.id), true), // (1.48: all, only alerts, none; also in its Device info elsewhere)
       phone && switchRow('Show phone notifications on this PC', s.phoneNotifications, (v, box) => setHostSettings({ phoneNotifications: v }, box),
         { hint: 'From the apps picked on your phone (Beam there: Settings → Notifications on your PCs). A pop-up for each; reply, act on or dismiss them in the Phone panel.' }),
       // This PC's own (not a server setting); it can be turned off before the notifications go on.

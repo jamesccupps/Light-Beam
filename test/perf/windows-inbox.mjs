@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Beam for Windows 1.26 (server 1.33): the alerts inbox's notifications. An app's alert of priority 3 and up is a
 // notification (beam.log names the app, never the alert's words); a quiet one (1-2) and a muted app's aren't; a click
-// opens the window on the Alerts list. Exits 1 if a check fails.
+// opens the window on the Alerts list. (Windows 1.38, server 1.48) The PC's notifications setting, changed from another
+// device: only alerts, none, all. Exits 1 if a check fails.
 //
 //   node test/perf/windows-inbox.mjs [--exe <Beam.exe>] [--keep]
 //
@@ -109,7 +110,7 @@ try {
   await waitLog(/First sync/, 0, 30000);
   await waitLog(/Switched to a device token/, 0, 5000); // (its stream reconnects with it: an alert meanwhile isn't heard)
   await waitLog(/Events: connected/, logLines().findIndex(l => /Switched to a device token/.test(l)) + 1, 10000);
-  const words = ['UniFi U7 Pro', 'Morning check-in', 'muted words', 'click me'];
+  const words = ['UniFi U7 Pro', 'Morning check-in', 'muted words', 'click me', 'quiet words', 'alert words', 'none words'];
 
   // 1. Priority 4: a notification, naming the app only.
   let from = logLines().length;
@@ -123,7 +124,24 @@ try {
   await sleep(2500);
   check(muted.status === 200 && !logLines().slice(from).some(l => /Notification: alert from/.test(l)), 'none for a quiet one or a muted app');
   await call('PATCH', `/api/inbox/senders/${made.data.sender.id}`, { muted: false });
-  // 3. A click opens the window on the Alerts list.
+  // 3. (Windows 1.38) This PC's notifications, set from the phone: only alerts (a text that came isn't shown, an alert
+  // is), then none (not even an alert), then all again. beam.log says what wasn't shown, never its words.
+  const level = async l => (await call('PUT', `/api/devices/${pcId}/settings`, { notifications: l })).status === 204;
+  check(await level('alerts'), 'only alerts, set from the phone');
+  await sleep(1500); // (the PC gets the new device list at once)
+  from = logLines().length;
+  const sent = await call('POST', '/api/text', { text: 'quiet words', to: [pcId] });
+  check(!!(await waitLog(/Notification not shown \(this PC shows only alerts\): text item/, from, 10000)), `a text that came: not shown (${sent.status})`);
+  await post(sendKey, { title: 'Door forced', message: 'alert words', priority: 4 });
+  check(!!(await waitLog(/Notification: alert from Stock Watcher$/, from, 10000)), 'an alert: shown');
+  check(await level('none'), 'none');
+  await sleep(1500);
+  from = logLines().length;
+  await post(sendKey, { title: 'UPS', message: 'none words', priority: 5 });
+  check(!!(await waitLog(/Notification not shown \(this PC shows none\): alert from Stock Watcher/, from, 10000)), 'none: not even an alert');
+  check(await level('all'), 'all again');
+  await sleep(1500);
+  // 4. A click opens the window on the Alerts list.
   from = logLines().length;
   await post(sendKey, { title: 'Price drop', message: 'click me', priority: 3 });
   check(!!(await waitLog(/Notification: alert from Stock Watcher$/, from, 10000)), 'priority 3: a notification');
@@ -131,10 +149,11 @@ try {
   const win = await windowPage();
   check(!!win, 'the window opened (DevTools)');
   if (win) {
-    const open = await waitFor(() => win.evaluate(`typeof inboxOpen === 'function' && inboxOpen() && document.querySelectorAll('#inboxPanel .inbox-alert').length === 4`), 20000, 300);
-    check(!!open, `on the Alerts list, all four alerts there${open ? '' : ` (${await win.evaluate(`JSON.stringify({ open: typeof inboxOpen === 'function' && inboxOpen(), trusted: me.trusted, temporary: me.temporary, pending: alertsBox.pendingOpen, has: serverHas('inbox'), loaded: alertsBox.loaded, n: alertsBox.list.length, host: Boolean(HOST), err: alertsBox.error })`)})`}`);
-    const titles = await win.evaluate(`[...document.querySelectorAll('#inboxPanel .inbox-title')].map(t => t.textContent)`);
-    check(JSON.stringify(titles) === JSON.stringify(['Price drop', '📦 Back in stock']), `the titles (${JSON.stringify(titles)})`);
+    const open = await waitFor(() => win.evaluate(`typeof inboxOpen === 'function' && inboxOpen() && document.querySelectorAll('#inboxPanel .inbox-alert').length >= 6`), 20000, 300);
+    check(!!open, `on the Alerts list, all six alerts there${open ? '' : ` (${await win.evaluate(`JSON.stringify({ open: typeof inboxOpen === 'function' && inboxOpen(), trusted: me.trusted, temporary: me.temporary, pending: alertsBox.pendingOpen, has: serverHas('inbox'), loaded: alertsBox.loaded, n: alertsBox.list.length, host: Boolean(HOST), err: alertsBox.error })`)})`}`);
+    // (Beam's own alerts may be there too: this PC's storage running low, say)
+    const titles = (await win.evaluate(`[...document.querySelectorAll('#inboxPanel .inbox-title')].map(t => t.textContent)`)).filter(t => !/Storage|Server disk|Battery|Power loss/.test(t));
+    check(JSON.stringify(titles) === JSON.stringify(['Price drop', 'UPS', 'Door forced', '📦 Back in stock']), `the titles (${JSON.stringify(titles)})`);
     win.close();
   }
   const log = fs.readFileSync(logPath, 'utf8');

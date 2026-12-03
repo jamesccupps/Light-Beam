@@ -19,6 +19,7 @@ namespace BeamWork
         {
             var d = new Dictionary<string, object>();
             d["os"] = WindowsName();
+            d["hostname"] = Machine.Name; // (1.2: a building monitor matches PCs by it)
             string m = Model();
             if (!string.IsNullOrEmpty(m)) d["model"] = m;
             try

@@ -1769,7 +1769,8 @@ function deviceList() {
         ...(d.status && { status: publicStatus(d.status) }),
         ...(ts && { tailscale: { ...ts, ...tsStateOf(ts.ip) } }), // (1.17: + online, lastSeen, keyExpiry, expired)
         can: capabilitiesOf(d, ts),
-        settings: { phoneNotifications: d.settings?.phoneNotifications === true, ...(appearanceOf(d.settings?.appearance) && { appearance: appearanceOf(d.settings.appearance) }) },
+        settings: { phoneNotifications: d.settings?.phoneNotifications === true, ...(appearanceOf(d.settings?.appearance) && { appearance: appearanceOf(d.settings.appearance) }),
+          ...(NOTIFY_LEVELS.includes(d.settings?.notifications) && d.settings.notifications !== 'all' && { notifications: d.settings.notifications }) }, // (1.48; absent: all)
         // (1.8.1) when its app last backed up its settings (only that: the settings are at /backups)
         ...(d.backups?.length && { backup: { at: d.backups[0].at, app: d.backups[0].app } }),
       };
@@ -2035,6 +2036,22 @@ function enrollSecret(secret, req) {
   persistSettings();
   return { via: 'enroll', work: true, trusted: false };
 }
+// (1.48) A live key for tagged machines, from a machine Beam doesn't know as tagged yet: Tailscale is asked again first
+// (the access control laptop's first try was refused: tagged a moment before, Beam's copy of the tailnet older). Only for
+// one of the keys (made-up ones never make Beam ask Tailscale).
+function enrollWaits(secret, req) {
+  if (typeof secret !== 'string' || !secret.startsWith('be_')) return false;
+  const hash = sha256hex(secret);
+  const e = (settings.workEnroll || []).find(x => x.hash === hash);
+  return Boolean(e && !e.anyMachine && e.expires > now() && e.used < e.max && !workMachine(req));
+}
+// (1.48) Tailscale's list as it is now, within `ms`: a refresh already on its way may have begun before the change
+// that matters, so after it, one more.
+async function freshTailnet(ms) {
+  const deadline = sleep(ms);
+  if (tsRefreshing) await Promise.race([tsRefreshing, deadline]);
+  await Promise.race([refreshTailnet(true), deadline]);
+}
 const publicEnroll = e => ({ id: e.id, created: e.created, expires: e.expires, used: e.used, max: e.max, anyMachine: Boolean(e.anyMachine), by: e.by || null });
 
 function requireWorkOwner(req, url, what) {
@@ -2046,7 +2063,7 @@ function requireWorkOwner(req, url, what) {
 // GET /api/work: the tag and the enrollment keys (never their secrets).
 function getWork(req, res, _m, url) {
   requireWorkOwner(req, url, 'look after work PCs');
-  send(res, 200, { tag: workTag(), enroll: (settings.workEnroll || []).filter(e => e.expires > now()).map(publicEnroll) });
+  send(res, 200, { tag: workTag(), enroll: (settings.workEnroll || []).filter(e => e.expires > now()).map(publicEnroll), feeds: (settings.monitorKeys || []).map(publicFeed) });
 }
 
 // POST /api/work/enroll { days?: 1-30 (7), max?: 1-100 (10), anyMachine?: bool } → { key, … }, shown this once.
@@ -2077,6 +2094,113 @@ function deleteWorkEnroll(req, res, [id], url) {
     log.info(`${nameOf(deviceIdOf(req, url)) || 'A device'} removed a work enrollment key`);
   }
   send(res, 204);
+}
+
+// ---------------------------------------------------------------- monitor feeds (1.48)
+// The user (2026-12-03), on his hub (the program that watches a building's network and systems): Beam's monitoring in
+// it; then "make sure when we add more info, we feed what we have to the hub too". A read-only feed key (`bm_`, made in Settings → Work PCs by a trusted sign-in, shown
+// once, kept hashed) reads GET /api/monitor and nothing else (Authorization: Bearer; no other route takes it, it never
+// signs in). The feed: every device (work or not) with its whole status as reported (checked as for Device info; a
+// phone's app names left out), its MACs, hostname, Tailscale name, address and state, 7 days of its history, its remote
+// control sessions. RULE: a status field added later reaches the feed by itself (feedStatus takes them all): only a
+// private one is left out here, on purpose.
+const MONITOR_KEY = /^bm_[A-Za-z0-9_-]{32}$/;
+const monitorReads = new Limiter(30, 60_000); // per key (the hub reads every 2 minutes)
+const monitorBadKeys = new Limiter(20, 10 * 60_000); // per address
+const publicFeed = f => ({ id: f.id, name: f.name, created: f.created, by: f.by || null, lastUsed: f.lastUsed || 0, ...(f.lastFrom && { lastFrom: f.lastFrom }) });
+
+// POST /api/work/feeds { name } → 201 { key, … } (the key only now).
+async function postMonitorFeed(req, res, _m, url) {
+  requireWorkOwner(req, url, 'make a monitor feed key');
+  requireLasting(req, url, 'make a monitor feed key');
+  const body = await readJson(req);
+  const name = inboxLib.oneLine(body.name, 60);
+  if (!name) throw httpError(400, 'Expected {"name": "<what reads it>"}');
+  const list = settings.monitorKeys || [];
+  if (list.length >= 10) throw httpError(409, 'This Beam has 10 monitor feed keys: remove one first');
+  const key = randomSecret('bm_', 24);
+  const f = { id: crypto.randomBytes(4).toString('hex'), name, hash: sha256hex(key), created: now(), by: nameOf(deviceIdOf(req, url)) || null };
+  settings.monitorKeys = [...list, f];
+  persistSettings();
+  log.info(`${f.by || 'A device'} made a monitor feed key (${name})`);
+  send(res, 201, { key, ...publicFeed(f) }, { 'Cache-Control': 'no-store' });
+}
+
+// DELETE /api/work/feeds/{id}: that key stops working.
+function deleteMonitorFeed(req, res, [id], url) {
+  requireWorkOwner(req, url, 'remove a monitor feed key');
+  const f = (settings.monitorKeys || []).find(x => x.id === id);
+  if (f) {
+    settings.monitorKeys = settings.monitorKeys.filter(x => x !== f);
+    persistSettings();
+    log.info(`${nameOf(deviceIdOf(req, url)) || 'A device'} removed the monitor feed key ${f.name}`);
+  }
+  send(res, 204);
+}
+
+// A device's status for the feed: all of it, as checked when it came, but a phone's app names and its usage by app.
+function feedStatus(status) {
+  if (!status) return null;
+  const out = { ...status };
+  if (out.phone) { const { apps, usage, ...phone } = out.phone; out.phone = phone; }
+  return out;
+}
+
+function feedDevice(d, sessions, base) {
+  const ts = tailscaleOf(d);
+  const h = history[d.id];
+  const { entries, up } = pcHistory.explain(h?.events || [], h?.spells || [], { at: now(), days: 7 });
+  return {
+    id: d.id, name: d.name, platform: d.platform, work: Boolean(d.work), online: isOnline(d.id), lastSeen: d.lastSeen || 0,
+    ...(d.appVersion && { appVersion: d.appVersion }),
+    hostname: d.status?.hostname || (d.machine === 'host' ? os.hostname() : null),
+    macs: d.status?.macs || [],
+    tailscale: ts ? { name: ts.name, dns: ts.dns, ip: ts.ip, ...tsStateOf(ts.ip) } : null,
+    status: feedStatus(d.status),
+    history: entries, ...(up && { up }),
+    rc: sessions.filter(s => s.host === d.id || s.viewer === d.id).map(s => s.id),
+    ...(base && { link: `${base}/#device=${encodeURIComponent(d.id)}` }),
+    ...(base && feedControl(d) && { control: `${base}/#${feedControl(d)}=${encodeURIComponent(d.id)}` }),
+  };
+}
+
+// The viewer that controls it (when it allows that): a Windows PC's own (#remote=), else VNC (#vnc=: a work agent, a
+// Linux computer).
+function feedControl(d) {
+  if (d.status?.remoteControl !== true) return null;
+  return d.platform === 'windows' ? 'remote' : d.platform === 'work' || d.platform === 'linux' ? 'vnc' : null;
+}
+
+// GET /api/monitor (Authorization: Bearer bm_…): { at, version, devices, sessions }. No Beam sign-in: the key is it.
+async function handleMonitor(req, res) {
+  req.routeName = 'monitor';
+  const ip = clientIp(req);
+  const reply = (status, body, headers = {}) => send(res, status, body, { 'Cache-Control': 'no-store', ...headers });
+  if (req.method !== 'GET' && req.method !== 'HEAD') return reply(405, { error: 'GET only' });
+  if (monitorBadKeys.blocked(ip)) return reply(429, { error: 'Too many wrong keys from this address' }, { 'Retry-After': String(monitorBadKeys.retryAfter(ip)) });
+  const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+  const key = bearer && MONITOR_KEY.test(bearer[1]) ? bearer[1] : null;
+  const hash = key ? sha256hex(key) : null;
+  const f = hash ? (settings.monitorKeys || []).find(x => x.hash === hash) : null;
+  if (!f) {
+    monitorBadKeys.hit(ip);
+    logOnce(`monitor-key ${ip}`, `Refused a monitor feed read from ${describeWhereSync(req)}: not one of this Beam's feed keys`, n => `Refused ${n} more monitor feed reads from ${describeWhereSync(req)}`);
+    return reply(401, { error: 'Not one of this Beam’s monitor feed keys (Beam: Settings → Work PCs)' });
+  }
+  if (monitorReads.blocked(f.id)) return reply(429, { error: 'Too many reads (30 a minute)' }, { 'Retry-After': String(monitorReads.retryAfter(f.id)) });
+  monitorReads.hit(f.id);
+  const from = inboxFrom(req);
+  if (now() - (f.lastUsed || 0) > 3600e3 || f.lastFrom !== (from || undefined)) {
+    if (!f.lastUsed) log.info(`${f.name} read its monitor feed for the first time${from ? ` (from ${from})` : ''}`);
+    f.lastUsed = now();
+    if (from) f.lastFrom = from; else delete f.lastFrom;
+    persistSettings();
+  } else f.lastUsed = now();
+  await Promise.race([refreshTailnet(), sleep(2000)]);
+  const base = await publicBase().catch(() => null);
+  const sessions = [...rcSessions.values()].map(s => ({ id: s.id, kind: s.kind, host: s.host, viewer: s.viewer, state: s.state, since: s.since, ...(s.liveSince && { liveSince: s.liveSince }) }));
+  const list = Object.values(devices).filter(d => !d.temporary).sort((a, b) => a.name.localeCompare(b.name));
+  reply(200, { at: now(), version: VERSION, devices: list.map(d => feedDevice(d, sessions, base)), sessions });
 }
 
 // ---------------------------------------------------------------- power (1.46, the work agent)
@@ -2614,7 +2738,8 @@ function forgetSitesOf(id) {
 // (1.20) startsWithWindows: the PC's Beam app is in Windows' own startup list; startWanted: its user wants it there
 // (1.22) model, bootedAt, temperature, throttled: Beam for Linux (a Raspberry Pi first)
 const STATUS_FIELDS = new Set(['battery', 'storage', 'os', 'macs', 'remoteDesktop', 'remoteControl', 'locked', 'update', 'startsWithWindows', 'startWanted',
-  'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect', 'phone']);
+  'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect', 'phone',
+  'hostname']); // (1.48) the PC's own name (the work agent 1.2, Windows 1.38): a building monitor matches PCs by it
 // (1.38, Windows 1.30, the 2026-11-21 audit's RD2) status `rdpGraphics`: the Group Policy settings that decide Remote
 // Desktop's picture there (true/false when set, absent when not) and its frame-rate limit when set (DWMFRAMEINTERVAL)
 const RDP_GRAPHICS_FLAGS = ['gpu', 'avc444', 'hwEncode'];
@@ -2843,6 +2968,9 @@ function parseStatus(body) {
       const name = typeof value === 'string' ? value.toWellFormed().replace(/[\u0000-\u001f\u007f]/g, '').replace(BIDI, '').trim() : '';
       if (!name || [...name].length > 60) throw bad(`${key} must be a name of 1 to 60 characters`);
       out[key] = name;
+    } else if (key === 'hostname') {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(value)) throw bad('hostname must be a computer name (letters, digits, - . _)');
+      out.hostname = value;
     } else if (key === 'bootedAt') {
       // (1.22) when the device last started, in ms: its "Up since"
       if (!Number.isSafeInteger(value) || value < Date.UTC(2000, 0, 1) || value > now() + 86400e3) throw bad('bootedAt must be a time in milliseconds');
@@ -2910,7 +3038,7 @@ function parseStatus(body) {
 
 // What other devices see of a status report (no MAC addresses).
 function publicStatus(status) {
-  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, at } = status;
+  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, hostname, at } = status;
   return {
     ...(battery && { battery }), ...(storage && { storage }), ...(os && { os }),
     ...(remoteControl !== undefined && { remoteControl }), ...(locked !== undefined && { locked }), ...(update && { update }),
@@ -2922,6 +3050,7 @@ function publicStatus(status) {
     ...(hwBlackbox && { hwBlackbox }), // (1.35) HW Blackbox's findings there
     ...(rdpGraphics && { rdpGraphics }), // (1.38) how Remote Desktop's picture is set up there (the audit's RD2)
     ...(phone && { phone }), // (1.45) a phone's health (Android 1.24)
+    ...(hostname && { hostname }), // (1.48)
     at: at || 0,
   };
 }
@@ -4663,14 +4792,23 @@ function trimInbox() {
   }).slice(0, INBOX_MAX);
 }
 
-// An alert in: kept, and to every trusted stream (urgent, a pop-up, when `notify`).
+// (1.48) What devices see of an alert: an http action's label (and whether it clears), never its request.
+function publicAlert(a) {
+  if (!a.actions?.some(x => x.http)) return a;
+  return { ...a, actions: a.actions.map(x => (x.http ? { label: x.label, http: true, ...(x.clear && { clear: true }) } : x)) };
+}
+
+// An alert in: kept, and to every trusted stream (urgent, a pop-up, when `notify`). (1.48) With a sequence id, the
+// same app's alerts with it go (an update replaces it: `replaces`, their ids).
 function addInboxAlert(senderId, a, from = null) {
   const sender = senderId === BEAM_SENDER ? null : inbox.senders.find(s => s.id === senderId);
   const alert = {
     id: crypto.randomBytes(8).toString('hex'), sender: senderId, at: now(), ...(a.title && { title: a.title }), text: a.text, priority: a.priority,
     ...(a.emojis && { emojis: a.emojis }), ...(a.tags && { tags: a.tags }), ...(a.click && { click: a.click }), ...(a.actions && { actions: a.actions }),
-    ...(a.attach && { attach: a.attach }), ...(from && { from }),
+    ...(a.attach && { attach: a.attach }), ...(from && { from }), ...(a.seq && { seq: a.seq }),
   };
+  const replaces = a.seq ? inbox.alerts.filter(x => x.sender === senderId && x.seq === a.seq).map(x => x.id) : [];
+  if (replaces.length) inbox.alerts = inbox.alerts.filter(x => !replaces.includes(x.id));
   inbox.alerts.unshift(alert);
   trimInbox();
   if (sender) {
@@ -4680,8 +4818,20 @@ function addInboxAlert(senderId, a, from = null) {
   }
   persistInbox();
   const notify = Boolean(sender) && alert.priority >= 3 && !inboxQuiet(sender);
-  broadcast('inbox', { alert, notify, sender: sender ? senderPublic(sender) : BEAM_SENDER_PUBLIC() }, () => notify, c => c.trusted && !c.temporary);
+  broadcast('inbox', { alert: publicAlert(alert), notify, sender: sender ? senderPublic(sender) : BEAM_SENDER_PUBLIC(), ...(replaces.length && { replaces }) }, () => notify, c => c.trusted && !c.temporary);
+  if (replaces.length) inboxChanged();
   return alert;
+}
+
+// (1.48) ntfy's clear (the alerts with that sequence id done: `cleared`, shown as such) and delete (gone).
+function clearInboxSeq(senderId, seq, del) {
+  const hit = inbox.alerts.filter(x => x.sender === senderId && x.seq === seq);
+  if (!hit.length) return 0;
+  if (del) inbox.alerts = inbox.alerts.filter(x => !hit.includes(x));
+  else for (const x of hit) x.cleared ||= now();
+  persistInbox();
+  inboxChanged();
+  return hit.length;
 }
 
 // Beam's own alerts (raiseAlert) are in the inbox too, as "Beam" (they pop up as before: `alert`).
@@ -4731,11 +4881,37 @@ async function handleNotify(req, res, url) {
   const fail = (status, code, error, headers) => reply(status, inboxLib.ntfyError(status, code, error), headers);
   const parts = url.pathname.split('/').filter(Boolean);
   const topic = parts[1] || '';
-  const verb = parts[2] || '';
-  if (parts.length > 3 || (verb && !['publish', 'send', 'trigger'].includes(verb)) || (topic && !/^[-_A-Za-z0-9]{1,64}$/.test(topic))) return fail(404, 40401, 'page not found');
+  let verb = parts[2] || '';
+  // (1.48) /<topic>/<seq>: a publish with that sequence id (POST, PUT) or its delete (DELETE); /<topic>/<seq>/clear|read:
+  // its clear (PUT, POST; GET too, as ntfy's own links).
+  let seqPath = null;
+  let clearing = false;
+  if (verb && !['publish', 'send', 'trigger', 'json', 'sse', 'raw', 'ws', 'auth'].includes(verb) && inboxLib.SEQ.test(verb)) {
+    seqPath = verb;
+    verb = '';
+    if (parts.length === 4 && (parts[3] === 'clear' || parts[3] === 'read')) clearing = true;
+    else if (parts.length > 3 || req.method === 'GET' || req.method === 'HEAD') return fail(404, 40401, 'page not found');
+  }
+  if ((!seqPath && parts.length > 3) || (verb && !['publish', 'send', 'trigger'].includes(verb)) || (topic && !/^[-_A-Za-z0-9]{1,64}$/.test(topic))) return fail(404, 40401, 'page not found');
   const ip = clientIp(req);
   if (inboxBadKeys.blocked(ip)) return fail(429, 42901, 'too many requests from this address', { 'Retry-After': String(inboxBadKeys.retryAfter(ip)) });
   const isGet = req.method === 'GET' || req.method === 'HEAD';
+  if (seqPath && (clearing || req.method === 'DELETE')) {
+    if (!clearing && parts.length !== 3) return fail(404, 40401, 'page not found');
+    if (clearing && !['PUT', 'POST', 'GET'].includes(req.method)) return fail(405, 40501, 'method not allowed');
+    if (!isGet) { try { await readBody(req, INBOX_BODY_MAX); } catch { return fail(413, 41301, 'message too large'); } }
+    const key = inboxKeyOf(topic, req, url);
+    const sender = key ? inboxKeys.get(sha256hex(key)) : null;
+    if (!sender) {
+      inboxBadKeys.hit(ip);
+      return fail(403, 40301, 'forbidden: not the key of one of this Beam\'s apps (Beam: Settings → Alerts)');
+    }
+    if (inboxPosts.blocked(sender.id)) return fail(429, 42908, `too many alerts from ${sender.name} (60 a minute)`, { 'Retry-After': String(inboxPosts.retryAfter(sender.id)) });
+    inboxPosts.hit(sender.id);
+    const n = clearInboxSeq(sender.id, seqPath, !clearing);
+    if (n) logOnce(`inbox-clear ${sender.id}`, `${sender.name} ${clearing ? 'cleared' : 'deleted'} an alert`, k => `${sender.name} cleared or deleted ${k} more alerts`);
+    return reply(200, { id: crypto.randomBytes(6).toString('hex'), time: Math.floor(now() / 1000), event: clearing ? 'message_clear' : 'message_delete', topic, sequence_id: seqPath });
+  }
   if (isGet && !(verb && topic)) return fail(405, 40501, 'this Beam takes alerts only (they show in Beam: nothing to subscribe to here)');
   if (!isGet && req.method !== 'POST' && req.method !== 'PUT') return fail(405, 40501, 'method not allowed');
   let body;
@@ -4771,6 +4947,7 @@ async function handleNotify(req, res, url) {
     if (err instanceof inboxLib.InboxError) return fail(err.status, err.code, err.message);
     throw err;
   }
+  if (seqPath) parsed.seq = seqPath;
   const from = inboxFrom(req);
   const alert = addInboxAlert(sender.id, parsed, from);
   logOnce(`inbox-post ${sender.id}`, `${sender.name} posted an alert${from ? ` (from ${from})` : ''}`, n => `${sender.name} posted ${n} more alert${n === 1 ? '' : 's'}`);
@@ -4789,7 +4966,7 @@ function getInbox(req, res, _m, url) {
   const me = inboxCaller(req, url, 'see the alerts');
   send(res, 200, {
     senders: [BEAM_SENDER_PUBLIC(), ...inbox.senders.map(senderPublic)],
-    alerts: inbox.alerts.slice(0, INBOX_LIST),
+    alerts: inbox.alerts.slice(0, INBOX_LIST).map(publicAlert),
     read: (me && inbox.read[me]) || 0,
   }, { 'Cache-Control': 'no-store' });
 }
@@ -4911,6 +5088,57 @@ function deleteInboxAlerts(req, res, m, url) {
   if (id && !gone) throw httpError(404, 'No such alert');
   if (gone) { persistInbox(); inboxChanged(); }
   send(res, 200, { deleted: gone });
+}
+
+// POST /api/inbox/alerts/{id}/actions/{n} (a trusted, lasting sign-in): one of an alert's http actions, made by Beam's
+// server, only to the machine the app posted the alert from (its Tailscale name, MagicDNS name or address; this PC's
+// own for an app here): an app's buttons reach nowhere else. No redirects followed; the answer's body isn't kept.
+// `clear`: the alert is cleared once it's answered 2xx. Never in the log: the action's address, headers or body.
+// { ok, status, cleared }.
+const inboxPresses = new Limiter(30, 60_000); // per device
+function inboxActionHostOk(alert, u) {
+  const from = String(alert.from || '').toLowerCase();
+  if (!from) return false;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (from === os.hostname().slice(0, 60).toLowerCase() && (host === 'localhost' || host === '127.0.0.1' || host === '::1')) return true;
+  if (host === from || (host.endsWith('.ts.net') && host.split('.')[0] === from)) return true;
+  const entry = tsIndex.get(host) || [...tsIndex.values()].find(e => e.dns && e.dns.toLowerCase() === host);
+  return Boolean(entry && !entry.self && String(entry.name || '').toLowerCase() === from);
+}
+
+async function pressInboxAction(req, res, [id, n], url) {
+  const me = inboxCaller(req, url, 'press an alert’s buttons', { change: true });
+  await readJson(req, { optional: true });
+  const alert = inbox.alerts.find(a => a.id === id);
+  if (!alert) throw httpError(404, 'No such alert');
+  const action = alert.actions?.[Number(n)];
+  if (!action?.http) throw httpError(404, 'That alert has no such button');
+  const sender = inbox.senders.find(s => s.id === alert.sender);
+  const app = sender?.name || 'the app';
+  let u;
+  try { u = new URL(action.url); } catch { throw httpError(409, 'That button’s address isn’t one'); }
+  if (!inboxActionHostOk(alert, u)) throw httpError(409, `That button would reach another machine than the one ${app} posts from: Beam doesn’t send it`, { reason: 'host' });
+  const key = me || clientIp(req);
+  if (inboxPresses.blocked(key)) throw httpError(429, 'Too many; try again in a minute');
+  inboxPresses.hit(key);
+  let status = 0;
+  try {
+    const headers = { 'User-Agent': `Beam/${VERSION}`, ...(action.http.headers || {}) };
+    if (action.http.body && !Object.keys(headers).some(h => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'text/plain; charset=utf-8';
+    const r = await outbound.request(u.href, { method: action.http.method, headers, body: action.http.body || undefined, timeout: FAST_TIMEOUTS ? 4000 : 15_000 });
+    status = r.status;
+    r.stream.resume();
+  } catch (err) {
+    log.info(`${whoName(me, 'A device')} pressed a button on an alert from ${app}: no answer (${err.code || 'failed'})`);
+    throw httpError(502, `${app} didn’t answer (${err.code === 'ECONNREFUSED' ? 'nothing listening there' : err.message === 'timed out' ? 'timed out' : 'couldn’t connect'})`, { reason: 'unreachable' });
+  }
+  const ok = status >= 200 && status < 300;
+  alert.pressed = { n: Number(n), at: now(), by: nameOf(me) || null, ok, status };
+  if (ok && action.clear) alert.cleared ||= now();
+  persistInbox();
+  inboxChanged();
+  log.info(`${whoName(me, 'A device')} pressed a button on an alert from ${app} (answered ${status})`);
+  send(res, ok ? 200 : 502, { ok, status, cleared: Boolean(alert.cleared), ...(!ok && { error: `${app} answered ${status}` }) });
 }
 
 // ---------------------------------------------------------------- shared folders (1.26)
@@ -5964,14 +6192,36 @@ async function answerPhoneRequest(req, res, [id], url) {
 
 // PUT /api/devices/{id|me}/settings { phoneNotifications }: any signed-in device may set it for any device; (1.25) on,
 // only a trusted one. (1.27) { appearance }: a device's own look (null: like all the devices), set by that device only.
+// (1.48) { notifications: all | alerts | none }: the notifications a PC's Beam app pops up (alerts: Beam's alerts and
+// the apps' only; none: nothing), set by any trusted device for any device; its app follows at once.
+const NOTIFY_LEVELS = ['all', 'alerts', 'none'];
+const NOTIFY_WORDS = { all: 'all its notifications', alerts: 'only alerts', none: 'no notifications' };
+const notifyLevel = d => (NOTIFY_LEVELS.includes(d?.settings?.notifications) ? d.settings.notifications : 'all');
 async function putDeviceSettings(req, res, [id], url) {
   const target = id ? targetDevice(id) : devices[deviceIdOf(req, url)];
   if (!target) throw httpError(400, 'X-Beam-Device-Id is required');
   if (authOf(req).work && target.id !== resolveAlias(deviceIdOf(req, url) || '')) throw httpError(403, WORK_REFUSED, { reason: 'work' }); // (1.46)
   const body = await readJson(req);
-  const unknown = Object.keys(body).filter(k => k !== 'phoneNotifications' && k !== 'appearance');
+  const unknown = Object.keys(body).filter(k => k !== 'phoneNotifications' && k !== 'appearance' && k !== 'notifications');
   if (unknown.length) throw httpError(400, `Unknown device setting: ${unknown.join(', ')}`);
-  if (!('phoneNotifications' in body) && !('appearance' in body)) throw httpError(400, 'Expected {"phoneNotifications": true|false} or {"appearance": {…}|null}');
+  if (!('phoneNotifications' in body) && !('appearance' in body) && !('notifications' in body)) throw httpError(400, 'Expected {"phoneNotifications": true|false}, {"appearance": {…}|null} or {"notifications": "all"|"alerts"|"none"}');
+  if ('notifications' in body) {
+    if (!NOTIFY_LEVELS.includes(body.notifications)) throw httpError(400, 'notifications must be "all", "alerts" or "none"');
+    if (!isTrusted(authOf(req))) throw notTrusted('change which notifications a device shows');
+    if (notifyLevel(target) !== body.notifications) {
+      const next = { ...(target.settings || {}) };
+      if (body.notifications === 'all') delete next.notifications; else next.notifications = body.notifications;
+      target.settings = next;
+      persistDevices();
+      log.info(`${target.name} shows ${NOTIFY_WORDS[body.notifications]} now (set on ${whoName(deviceIdOf(req, url), 'a device')})`);
+      // Its own app at once (as for phone notifications below).
+      const own = new Set([target.id]);
+      for (const c of clients) if (own.has(c.deviceId)) c.held = c.held.filter(h => h.key !== 'devices');
+      sendTo(own, 'devices', { devices: deviceList() });
+      broadcastDevices();
+    }
+    if (!('phoneNotifications' in body) && !('appearance' in body)) return send(res, 204);
+  }
   if ('appearance' in body) {
     const look = cleanAppearance(body.appearance);
     if (target.id !== resolveAlias(deviceIdOf(req, url) || '')) throw httpError(403, 'A device’s own look is chosen on that device');
@@ -9081,6 +9331,9 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
+  'device-notifications', // (1.48.0: device setting `notifications`: all | alerts | none (PUT /api/devices/{id}/settings, a trusted sign-in); status `hostname`)
+  'monitor-feed', // (1.48.0: read-only feeds for another program (a building monitor): `bm_` keys (POST/DELETE /api/work/feeds), GET /api/monitor)
+  'inbox-sequence', // (1.48.0: the inbox's ntfy sequence ids (an update replaces the alert), /notify/<topic>/<seq>/clear and DELETE, http actions: POST /api/inbox/alerts/{id}/actions/{n})
   'work-files', // (1.47.0: a work PC's files: its drives through shared folders' requests, and POST /api/devices/{id}/files/put|mkdir|new|rename|delete, can.write)
   'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
@@ -9363,6 +9616,7 @@ async function login(req, res) {
   } else {
     let key = secret;
     try { key = new URL(secret).searchParams.get('key') || secret; } catch {}
+    if (enrollWaits(key, req)) await freshTailnet(FAST_TIMEOUTS ? 4000 : 5000); // (1.48)
     const enrolled = enrollSecret(key, req); // (1.46)
     if (enrolled?.refused) return send(res, 403, { error: enrolled.refused, reason: 'work' });
     const linked = enrolled || linkSecret(key);
@@ -10522,6 +10776,7 @@ const routes = [
   ['POST', '/api/inbox/senders/([a-f0-9]{8})/key', newInboxSenderKey],
   ['DELETE', `/api/inbox/alerts/${ID}`, deleteInboxAlerts],
   ['DELETE', '/api/inbox/alerts', deleteInboxAlerts],
+  ['POST', `/api/inbox/alerts/${ID}/actions/([0-2])`, pressInboxAction], // (1.48)
   ['POST', '/api/devices/me/commands', postCommandOutput], // (1.32) commands on a PC
   ['POST', `/api/devices/${DEV}/commands`, runCommand],
   ['GET', `/api/commands/${ID}`, watchCommand],
@@ -10583,6 +10838,8 @@ const routes = [
   ['GET', '/api/work', getWork],
   ['POST', '/api/work/enroll', postWorkEnroll],
   ['DELETE', '/api/work/enroll/([a-f0-9]{8})', deleteWorkEnroll],
+  ['POST', '/api/work/feeds', postMonitorFeed], // (1.48)
+  ['DELETE', '/api/work/feeds/([a-f0-9]{8})', deleteMonitorFeed],
   ['POST', `/api/devices/${DEV}/ring`, ringDevice],
   ['POST', `/api/devices/${DEV}/wake`, wakeDevice],
   ['GET', `/api/devices/${DEV}/remote-desktop\\.rdp`, remoteDesktopFile],
@@ -10808,6 +11065,7 @@ async function handle(req, res) {
   if (setting('movedTo')) return handleMoved(req, res, url);
   // (1.33) an app posting to the alerts inbox, the ntfy way: its key is its sign-in
   if (pathname === '/notify' || pathname.startsWith('/notify/')) return handleNotify(req, res, url);
+  if (pathname === '/api/monitor') return handleMonitor(req, res); // (1.48) a monitor feed: its key is its sign-in
   const isApi = pathname.startsWith('/api/') || pathname.startsWith('/download/');
 
   if (!isApi) {

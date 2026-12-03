@@ -315,7 +315,9 @@ async function main() {
   const started = Date.now();
   browserProc = await launchBrowser(8829, path.join(TMP, 'browser-profile'));
   browser = new Browser(8829);
-  srv = await new Scratch(path.join(BEAM, 'server.js'), 8821).start();
+  // (1.48) no setup check: it looks at this PC's real tasks and, two minutes in, its alert's toast (9 s) could still be
+  // up when the pages are hidden (a DOM change counted against the hidden page)
+  srv = await new Scratch(path.join(BEAM, 'server.js'), 8821, { BEAM_SETUP_CHECK: 'off' }).start();
   proxy = await new WireProxy(8822, 8821, RTT).start();
   proxyApp = await new WireProxy(8823, 8821, RTT).start(); // the Windows app's window, counted on its own
   const base = proxy.base;

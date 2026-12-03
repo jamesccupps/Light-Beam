@@ -495,6 +495,12 @@
     <string name="pc_notifications_setup_title">Show this phone\'s notifications on</string>
     <string name="pc_notifications_setup_ok">Switch on</string>
     <string name="pc_notifications_change_failed">Couldn\'t change it: %1$s</string>
+    <string name="notify_entry">Notifications on it: %1$s</string>
+    <string name="notify_title">Notifications on %1$s</string>
+    <string name="notify_all">All notifications</string>
+    <string name="notify_alerts">Only alerts</string>
+    <string name="notify_none">None</string>
+    <string name="notify_changed">%1$s: %2$s now</string>
     <!-- (server 1.25) approving a device that signed in by itself -->
     <string name="trust_not_yet">not approved: can\'t control PCs or install apps</string>
     <string name="trust_allow">Let it control PCs and install apps</string>

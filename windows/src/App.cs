@@ -163,6 +163,7 @@ namespace Beam
             tray.Visible = !cfg.Quiet;
             notifier = new Notifier(tray, () => ShowMain(null, null), cfg.Quiet);
             notifier.OpenItem = OpenItem;
+            notifier.Level = () => { var me = DeviceById(Me); return me != null ? me.Notifications : "all"; }; // (1.38)
             Toasts.Start(this); // (1.21) Windows' own notifications, when Windows has them on for Beam
             phone = new PhoneNotices(this, notifier);
             phoneGrace = new Timer();
@@ -1183,7 +1184,7 @@ namespace Beam
             if (id != null && !alertsShown.Add(id)) return;
             bool warn = Json.Str(d, "level") == "warn";
             string conv = device != null && device != Me && DeviceById(device) != null ? device : null;
-            notifier.Show(warn ? "Beam alert" : "Beam", text, () => ShowMain(conv, null), "alert " + kind, warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            notifier.ShowAlert(warn ? "Beam alert" : "Beam", text, () => ShowMain(conv, null), "alert " + kind, warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
         }
 
         // (1.26, Beam 1.33) An alert from one of the user's apps (the alerts inbox): a notification when the server says it
@@ -1203,7 +1204,7 @@ namespace Beam
             string app = (s != null ? Json.Str(s, "name") : null) ?? "An app";
             string head = ((Json.Str(a, "emojis") ?? "") + " " + (Json.Str(a, "title") ?? "")).Trim();
             bool high = Json.Long(a, "priority", 3) >= 4;
-            notifier.Show(head.Length > 0 ? app + ": " + head : app, text, () => OpenAlerts(), "alert from " + app, high ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            notifier.ShowAlert(head.Length > 0 ? app + ": " + head : app, text, () => OpenAlerts(), "alert from " + app, high ? ToolTipIcon.Warning : ToolTipIcon.Info);
         }
 
         // The page's Alerts list is on screen (it says `viewing { conversation: "alerts" }`).
@@ -3919,6 +3920,9 @@ namespace Beam
         // Opens an item's conversation at that item: a click on several merged notifications about items that came
         // (Beam 1.7.1; it used to just bring Beam up, wherever it was).
         public Action<string> OpenItem;
+        // (1.38, Beam 1.48) This PC's notifications setting (all | alerts | none), asked as they're about to show: set
+        // here or from another device, it counts from the next one.
+        public Func<string> Level;
 
         class Note
         {
@@ -3930,6 +3934,14 @@ namespace Beam
             public ToolTipIcon Icon;
             public string ItemId; // about an item that came (1.7.1)
             public ToastExtras Extras; // (1.21) its buttons and Reply box, for Windows' own notifications
+            public bool Alert;    // (1.38) Beam's alert or an app's: still shown when the PC shows only alerts
+        }
+
+        // (1.38) An alert (Beam's, or an app's from the alerts inbox).
+        public void ShowAlert(string title, string text, Action onClick, string logLine, ToolTipIcon icon)
+        {
+            Show(title, text, onClick, logLine, false, icon);
+            pending[pending.Count - 1].Alert = true;
         }
 
         // A phone notification's balloon. Merged with others due at the same time, a click still opens the Phone panel
@@ -4024,6 +4036,18 @@ namespace Beam
         {
             timer.Stop();
             if (pending.Count == 0) return;
+            // (1.38) This PC's setting: none shows nothing, alerts only the alerts (beam.log says what wasn't shown).
+            string level = Level != null ? Level() : "all";
+            if (level == "none" || level == "alerts")
+            {
+                var held = pending.Where(p => level == "none" || !p.Alert).ToList();
+                if (held.Count > 0)
+                {
+                    Log.Write("Notification not shown (this PC shows " + (level == "none" ? "none" : "only alerts") + "): " + string.Join(", ", held.Select(p => p.LogLine)));
+                    pending.RemoveAll(p => held.Contains(p));
+                }
+                if (pending.Count == 0) return;
+            }
             string title, text;
             var tipIcon = ToolTipIcon.None;
             ToastExtras extras = null;

@@ -254,6 +254,59 @@ function refreshDeviceInfo() {
 
 // Everything about one device, with its actions (the "Device info" item in the conversation menu). While it's open
 // it follows the device (ringing, coming online, a new status report) in place, keeping the focus where it was.
+// (1.48) Which notifications a PC's Beam app pops up: all, only alerts (Beam's own and your apps'), none (the user:
+// "I want to turn off windows notification from showing on certain computers, like the shop and office desktop").
+// A server setting of that PC: set in its Device info on any trusted device, or on the PC itself (Settings →
+// Notifications); the PC follows at once. Beam for Windows 1.38 and later.
+const NOTIFY_CHOICES = [['all', 'All notifications'], ['alerts', 'Only alerts'], ['none', 'None']];
+const notifyLevelOf = d => d?.settings?.notifications || 'all';
+// True when a reported app version is at least `min` (numbers only; none: false).
+function versionAtLeast(version, min) {
+  if (!version) return false;
+  const parts = v => String(v).split(/[-+]/)[0].split('.').map(x => Number(x) || 0);
+  const a = parts(version), b = parts(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
+const notifyShowable = d => Boolean(d) && serverHas('device-notifications') && me.trusted === true && d.platform === 'windows' && !d.work;
+function notifyLevelRow(d, here = false) {
+  if (!notifyShowable(d)) return null;
+  const old = d.appVersion && !versionAtLeast(d.appVersion, '1.38.0');
+  const box = el('select', { 'aria-label': 'Notifications that pop up', onchange: () => setNotifyLevel(d, box.value, box) },
+    ...NOTIFY_CHOICES.map(([v, text]) => el('option', { value: v, selected: v === notifyLevelOf(d) }, text)));
+  const hint = old ? `Its Beam app (${d.appVersion}) shows all of them until it updates to 1.38`
+    : `Windows notifications from Beam ${here ? 'on this PC' : 'there'}. Only alerts: Beam’s own and your apps’ (Settings → Alerts).`;
+  return el('label', { class: 'check switch set-row choice-row' }, el('span', {}, 'Notifications', el('small', { class: 'muted block' }, hint)), box);
+}
+
+async function setNotifyLevel(d, level, box) {
+  const was = notifyLevelOf(d);
+  try {
+    await api(`api/devices/${d.id === me.id ? 'me' : encodeURIComponent(d.id)}/settings`, jsonBody({ notifications: level }, 'PUT'));
+    const x = deviceById(d.id);
+    if (x) { const s = { ...(x.settings || {}) }; if (level === 'all') delete s.notifications; else s.notifications = level; x.settings = s; } // (the devices event confirms it)
+    toast(`${d.id === me.id ? 'This PC' : d.name} shows ${level === 'all' ? 'all notifications' : level === 'alerts' ? 'only alerts' : 'no notifications'} now`);
+  } catch (err) {
+    if (box) box.value = was;
+    toast(friendlyError(err), { error: true });
+  }
+}
+
+// (1.48) index.html#device=<id> (a monitoring program's link to a device): its Device info, once the app knows the device.
+function openDeviceLink() {
+  const id = (/^#device=([A-Za-z0-9_-]{1,64})$/.exec(location.hash) || [])[1];
+  if (!id) return;
+  history.replaceState(history.state, '', BASE.pathname + location.search);
+  const until = Date.now() + 20000;
+  const tryOpen = () => {
+    const d = deviceById(id);
+    if (d) return openDeviceInfo(d);
+    if (Date.now() < until) setTimeout(tryOpen, 300);
+    else if (devices.length) toast('That device isn’t one of this Beam’s', { error: true });
+  };
+  tryOpen();
+}
+
 function openDeviceInfo(d, { refresh = false } = {}) {
   if (!d) return;
   const dlg = $('#genDlg');
@@ -305,7 +358,8 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   const rc = rcDeviceRows(d);
   const body = [facts,
     card(null, trustToggle(d), typeof workToggle === 'function' && workToggle(d), alertsSupported() && offlineAlertToggle(d), // (1.46)
-      other && phoneFeature() && phoneShowable(d) && switchRow('Show phone notifications', phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box))),
+      other && phoneFeature() && phoneShowable(d) && switchRow('Show phone notifications', phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box)),
+      notifyLevelRow(d)), // (1.48)
     rc.length > 0 && el('div', { class: 'dev-rc' }, ...rc),
     hwbSection(d),
     phoneSection(d),
