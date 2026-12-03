@@ -9044,8 +9044,9 @@ test('1.49 a work PC’s health (the work agent 1.3): status `health` checked an
     assert.equal(list[0].text, 'Front Desk: A disk is about to fail (WDC WD10: its SMART check predicts a failure.)');
     const inbox = (await s.req('GET', '/api/inbox', { headers: own })).json.alerts[0];
     assert.deepEqual([inbox.sender, inbox.title], ['beam', 'Health']);
-    await waitFor(() => /Front Desk's health: a problem \(its Device info says which\)/.test(s.out), 5000);
-    assert.doesNotMatch(s.out, /SMART|WDC WD10/, 'never its words in the log');
+    // (1.49.1, the user: "it should be logged") its words in the log: the alert, and the list when it changes
+    await waitFor(() => /Alert: Front Desk: A disk is about to fail \(WDC WD10: its SMART check predicts a failure\.\)/.test(s.out), 5000);
+    await waitFor(() => /Front Desk's health: bad: A disk is about to fail \(WDC WD10: its SMART check predicts a failure\.\); warn: A drive is getting full/.test(s.out), 5000);
     // 2. The same again, a warning more: nothing new.
     assert.equal((await put({ ...health, checks: [disk, low, { id: 'disk-hot:x', level: 'warn', title: 'A disk is hot' }] })).status, 204);
     assert.equal((await alerts()).length, 1, 'still one');

@@ -2859,9 +2859,17 @@ function healthFindings(device, before) {
   }
   const one = c => `${c.title}${c.summary ? ` (${c.summary})` : ''}`;
   const text = `${device.name}: ${n === 1 ? one(fresh[0]) : `${n} problems: ${fresh.map(one).join('; ')}`}`;
-  const logText = `${device.name}'s health: ${n === 1 ? 'a problem' : `${n} problems`} (its Device info says which)`;
-  if (alertSettings().health) raiseAlert('health', device.id, 'warn', text, { logText, title: 'Health' });
-  else log.warn(logText);
+  // (1.49.1, the user: "it should be logged") with its words: hardware facts, not messages
+  if (alertSettings().health) raiseAlert('health', device.id, 'warn', text, { title: 'Health' });
+  else log.warn(`Health (its alert is off): ${text}`);
+}
+
+// (1.49.1) The whole list in the log whenever it changes (problems, warnings, worth a look; or that all is fine).
+function healthLogged(device, before) {
+  const key = cs => (cs || []).map(c => `${c.level}|${c.id || c.title}|${c.summary || ''}`).join('\n');
+  const now_ = device.status?.health?.checks || [];
+  if (key(before) === key(now_)) return;
+  log.info(`${device.name}'s health: ${now_.length ? now_.map(c => `${c.level}: ${c.title}${c.summary ? ` (${c.summary})` : ''}`).join('; ') : 'nothing to look at'}`);
 }
 
 function parseHwBlackbox(v) {
@@ -3263,6 +3271,7 @@ async function putStatus(req, res, _m, url) {
   const first = !device.status;
   const hwbBefore = Boolean(device.status?.hwBlackbox); // (1.39) its findings were on its page already
   const healthBefore = Boolean(device.status?.health); // (1.49)
+  const healthChecksBefore = device.status?.health?.checks; // (1.49.1)
   const allowed = device.status?.remoteControl === true;
   const commandsWere = device.status?.commands === true; // (1.32)
   const collectWas = device.status?.collect === true; // (1.41)
@@ -3294,6 +3303,7 @@ async function putStatus(req, res, _m, url) {
   if (changes.hwBlackbox) hwbReported(device); // (1.35.1) a power loss's alert may be waiting for it
   if (changes.hwBlackbox) hwbFindings(device, hwbBefore); // (1.39, the audit's F9) a new problem alerts
   if (changes.health) healthFindings(device, healthBefore); // (1.49) a work PC's new problem alerts
+  if (changes.health) healthLogged(device, healthChecksBefore); // (1.49.1) the list, when it changes
   if (changes.phone) phoneReported(device); // (1.45) a sample for its chart; its findings, a new problem alerts
   persistDevices();
   broadcastDevicesThrottled();

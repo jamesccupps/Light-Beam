@@ -193,7 +193,8 @@ export default function register(test) {
     // The PCs' viewer for it (what the Windows app's viewer window opens) moves over to this one
     await page.goto('about:blank');
     await page.goto(`${ctx.srv.base}/#remote=${pi.id}`);
-    await page.waitFor(`location.hash === '#vnc=${pi.id}' && document.querySelector('#remote')?.dataset.state === 'live'`, 15000, 'moved over, and on');
+    // (1.49.1: `&remote=` kept for the Android app's viewer screen, which hosts #remote=<PC>)
+    await page.waitFor(`location.hash === '#vnc=${pi.id}&remote=${pi.id}' && document.querySelector('#remote')?.dataset.state === 'live'`, 15000, 'moved over, and on');
     await page.evaluate(`document.querySelector('.rc-tool.danger').click()`);
     await page.waitFor(`document.querySelector('#remote')?.dataset.state === 'ended'`, 5000, 'ended again');
 

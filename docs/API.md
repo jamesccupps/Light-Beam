@@ -1722,7 +1722,8 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   events?: { days, hardware, hardwareFatal, disk, badBlocks, diskResets, corruption, unexpected, serviceCrashes },
   checks: [{ id?, level: bad|warn|info, title, summary? }] (12) }`: unknown fields dropped, the rest checked and cut
   (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
-  the inbox; the log says how many, never its words); tied to its machine (`rcMachine`) at its
+  the inbox; (1.49.1) in the log with its words, and the whole list whenever it changes; only the system drive's space
+  is `bad`/`warn`, another drive nearly full is `info`); tied to its machine (`rcMachine`) at its
   first report (a tagged machine's account isn't checked against the owners). `can.power`, `can.commands` (no switch
   at the PC), `can.log`, `can.remoteDesktop`, `can.remoteControl` (kind `vnc`, as for a Linux computer: the agent's own
   RFB server, also at the sign-in and lock screens). `/download/work`; `GET /api/updates` has `work` (signed over

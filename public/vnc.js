@@ -6,7 +6,7 @@
 import RFB from './novnc/core/rfb.js';
 
 const vnc = {
-  id: (/^#vnc=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1] || '',
+  id: (/^#vnc=([A-Za-z0-9_-]{8,64})(?:&remote=[A-Za-z0-9_-]{8,64})?$/.exec(location.hash) || [])[1] || '', // (1.49.1: + &remote=, for an app's viewer screen)
   name: '', session: '', rfb: null, events: null,
   state: 'connecting', step: '', end: null, fit: true, piClip: '', live: false,
   fast: false, // (2026-10-21) Fast: less data per change (across the internet), Sharp: the best picture

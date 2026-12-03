@@ -12,6 +12,19 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.49.1 (2026-12-03): Control from the phone; health tuned
+
+**Versions:** server 1.49.1; the work agent 1.3.1; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0
+unchanged.
+
+- **Control from the phone** opens a work PC (or a Linux computer) again: the app's viewer screen closed at once when the
+  page moved to its VNC viewer (`#vnc=<id>&remote=<id>` now).
+- **Health findings tuned** after the first real reports (a camera server: 8 problems at once): only the system drive's
+  free space is a problem (another drive nearly full is worth a look: recording drives are kept full on purpose);
+  SMART's prediction marks the disk whose model it names, else one finding for the PC; records below a warning (Windows'
+  "this volume is healthy") aren't counted.
+- A work PC's health is in the server's log with its words: a new problem's alert, and the whole list when it changes.
+
 ## 1.49.0 (2026-12-03): a work PC's health
 
 **Versions:** server 1.49.0; the work agent 1.3.0; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0

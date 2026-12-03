@@ -134,11 +134,11 @@ namespace BeamWork
                     counters[Str(c, "DeviceId")] = c;
             }
             catch (Exception ex) { if (said.Add("counters")) Log.Write("Health: no disk reliability counters (" + ex.Message + ")"); }
-            bool anyFailing = false;
+            var failingInstances = new List<string>();
             try
             {
-                foreach (ManagementBaseObject p in Query(@"\\.\root\wmi", "SELECT PredictFailure FROM MSStorageDriver_FailurePredictStatus"))
-                    if (p["PredictFailure"] is bool && (bool)p["PredictFailure"]) anyFailing = true;
+                foreach (ManagementBaseObject p in Query(@"\\.\root\wmi", "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus"))
+                    if (p["PredictFailure"] is bool && (bool)p["PredictFailure"]) failingInstances.Add(Norm(Str(p, "InstanceName")));
             }
             catch { /* (no SMART through this driver: NVMe's often) */ }
             foreach (ManagementBaseObject o in Query(@"\\.\root\Microsoft\Windows\Storage", "SELECT DeviceId, FriendlyName, MediaType, Size, HealthStatus, BusType FROM MSFT_PhysicalDisk"))
@@ -164,16 +164,21 @@ namespace BeamWork
                 }
                 list.Add(d);
             }
-            // SMART says which only by its driver instance: a failing prediction marks the disks it could be (one disk:
-            // that one; several: those not known healthy by Windows' own check, else all).
-            if (anyFailing && list.Count > 0)
+            // (1.3.1) SMART names a disk only by its driver instance (e.g. SCSI\Disk&Ven_WDC&Prod_WD10EZEX\...): a failing
+            // prediction marks the disk whose model is in it, or the only disk; one it can't place is one finding for the
+            // PC (1.3.0 marked every disk Windows called healthy: the camera server's 8 alerts at once).
+            smartUnplaced = 0;
+            foreach (var inst in failingInstances)
             {
-                var suspects = list.Count == 1 ? list : list.Where(x => (string)x["health"] != "healthy").ToList();
-                if (suspects.Count == 0) suspects = list;
-                foreach (var d in suspects) d["failing"] = true;
+                var hit = list.Count == 1 ? list[0] : list.FirstOrDefault(x => { string m = Norm((string)x["model"]); return m.Length >= 6 && inst.Contains(m); });
+                if (hit == null) hit = list.FirstOrDefault(x => { string m = Norm((string)x["model"]); return m.Length >= 10 && inst.Contains(m.Substring(m.Length - 10)); });
+                if (hit != null) hit["failing"] = true; else smartUnplaced++;
             }
             return list;
         }
+
+        static int smartUnplaced;
+        static string Norm(string s) { return new string((s ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray()); }
 
         // A laptop battery's wear: what it holds when full against what it was made to hold.
         static Dictionary<string, object> BatteryWear()
@@ -244,6 +249,7 @@ namespace BeamWork
                 for (EventRecord e = reader.ReadEvent(); e != null && n < 20000; e = reader.ReadEvent(), n++)
                     using (e)
                     {
+                        if (e.Level.HasValue && e.Level.Value >= 4) continue; // (1.3.1) information (Ntfs 98: "this volume is healthy") isn't a problem
                         string p = e.ProviderName ?? "";
                         int id = e.Id;
                         if (p == "Microsoft-Windows-WHEA-Logger") { hardware++; if (id == 18 || id == 1 || id == 20 || id == 46) hardwareFatal++; }
@@ -299,9 +305,15 @@ namespace BeamWork
                 string name = (string)d["name"];
                 bool sys = string.Equals(name, system, StringComparison.OrdinalIgnoreCase);
                 string summary = name + " has " + Size(free) + " free of " + Size(total) + ".";
-                if (pct < 5 || (sys && free < 5L * 1024 * 1024 * 1024)) add("drive-low:" + name, "bad", sys ? "The system drive is nearly full" : "A drive is nearly full", summary);
-                else if (pct < 10) add("drive-low:" + name, "warn", "A drive is getting full", summary);
+                if (sys)
+                {
+                    if (pct < 5 || free < 5L * 1024 * 1024 * 1024) add("drive-low:" + name, "bad", "The system drive is nearly full", summary);
+                    else if (pct < 10) add("drive-low:" + name, "warn", "The system drive is getting full", summary);
+                }
+                // (1.3.1) another drive: worth a look only (a camera server's recording drives are kept full on purpose)
+                else if (pct < 5) add("drive-low:" + name, "info", "A drive is nearly full", summary + " (A recording or data drive may be kept full on purpose.)");
             }
+            if (smartUnplaced > 0) add("disk-failing", "bad", "A disk is about to fail", "SMART predicts a failure on " + (smartUnplaced == 1 ? "one of its disks" : smartUnplaced + " of its disks") + " (Windows doesn't say which).");
             var e = h.ContainsKey("events") ? (Dictionary<string, object>)h["events"] : null;
             if (e != null)
             {

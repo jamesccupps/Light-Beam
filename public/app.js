@@ -286,7 +286,7 @@ function offerNotifications() {
 // index.html#remote=<PC id>: this page is the remote control viewer (remote.js).
 const RC_ID = (/^#remote=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1] || '';
 // (1.23) index.html#vnc=<device id>: the viewer for a Linux computer's screen (vnc.js, a module that brings noVNC).
-const VNC_ID = (/^#vnc=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1] || '';
+const VNC_ID = (/^#vnc=([A-Za-z0-9_-]{8,64})(?:&remote=[A-Za-z0-9_-]{8,64})?$/.exec(location.hash) || [])[1] || ''; // (1.49.1: + &remote=)
 // (1.28.1) index.html#files=<PC id>: only that PC's shared folders, full screen (files.js; the Android app's screen).
 const FILES_ID = (/^#files=([A-Za-z0-9_-]{8,64})$/.exec(location.hash) || [])[1] || '';
 // (1.32) index.html#commands=<PC id>: only the panel that runs commands on that PC (commands.js; the Android app's screen).
