@@ -155,6 +155,7 @@ function hostViewing() {
   // The Phone panel counts as a conversation of its own: while it's on screen the app shows no phone balloons.
   if (phonePanelOpen()) hostPost('viewing', { conversation: 'phone', visible: !document.hidden && !$('#app').hidden && (!NARROW.matches || $('#app').classList.contains('in-thread')) });
   else if (inboxOpen()) hostPost('viewing', { conversation: 'alerts', visible: !document.hidden && inboxVisible() }); // (1.33: no alert balloons meanwhile)
+  else if (typeof workOpen === 'function' && workOpen()) hostPost('viewing', { conversation: 'work', visible: false }); // (1.46.2: no conversation on screen)
   else hostPost('viewing', { conversation: current, visible: !document.hidden && threadVisible() });
 }
 

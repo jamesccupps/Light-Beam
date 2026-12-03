@@ -398,6 +398,7 @@ function applyDevices(list) {
   phoneAudienceChanged(); // shown here (or not any more)?
   lookChanged(); // (1.27) this device's own look, set or dropped
   refreshDeviceInfo();
+  if (typeof workOpen === 'function' && workOpen()) { renderWork(); renderWorkHeader(); } // (1.46.2)
   if (HOST && !$('#settingsDlg').open) return;
   if ($('#settingsDlg').open && settingsShowsDevices()) renderSettings();
 }

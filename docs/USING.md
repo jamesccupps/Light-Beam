@@ -163,7 +163,11 @@ with how many are online). Each one's Device info has:
 - **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs.
 - Its agent updates itself from your Beam, signed like the Windows app's updates.
 
-**Adding work PCs.** Each one needs Tailscale and the work agent:
+**Adding work PCs** (1.46.1): Settings → Work PCs → **Add work PCs…** makes one command for all of them. Give it
+Tailscale's auth key (optional, below: it goes only into the command, never to Beam) and the command installs Tailscale
+and joins your tailnet tagged, then downloads the work agent from Beam and installs it. Run it on each PC in PowerShell
+as an administrator, or give its one-line form to ESET PROTECT (a Run Command task) or a Command Prompt as
+administrator. The PC shows up under Work PCs a minute or two later. By hand, the same in steps:
 
 1. **Tailscale, tagged.** In Tailscale's admin console, make an auth key with the tag `tag:work` (Settings → Keys →
    Generate auth key: reusable for several PCs, Tags: `tag:work`; the tag must be in your policy's `tagOwners` first,
@@ -172,8 +176,8 @@ with how many are online). Each one's Device info has:
    `tailscale up --unattended=true --auth-key=<the key>` as an administrator. A PC already on your Tailscale as you:
    its machine's menu in the admin console → **Edit ACL tags…** → `tag:work`.
 2. **The agent.** In Beam: Settings → Work PCs → **Add work PCs…**: how many PCs and for how many days. Beam shows a
-   key (once) and the command. Download `BeamWork.exe` from `<your Beam>/download/work` and, on each PC as an
-   administrator, run `BeamWork.exe install --server <your Beam's address> --key <the key>`. The PC shows up under
+   key (once) and the command. Download `BeamWork.exe` from `<your Beam>/install/work/BeamWork.exe` (no sign-in
+   needed) and, on each PC as an administrator, run `BeamWork.exe install --server <your Beam's address> --key <the key>`. The PC shows up under
    Work PCs a few seconds later. The key only works from a `tag:work` machine (unless you made it for any machine).
 3. **Through ESET PROTECT** (or another tool that runs commands as SYSTEM), the same two steps as tasks: Software
    Install with Tailscale's MSI (`TS_UNATTENDEDMODE=always`), then Run Command tasks for `tailscale up …` and for

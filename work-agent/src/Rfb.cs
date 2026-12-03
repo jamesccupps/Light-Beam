@@ -78,7 +78,7 @@ namespace BeamWork
             ReadExactly(1);
             Write(new byte[] { 0, 0, 0, 0 });
             ReadExactly(1); // ClientInit
-            var name = Encoding.UTF8.GetBytes(Environment.MachineName);
+            var name = Encoding.UTF8.GetBytes(Machine.Name);
             var init = new MemoryStream();
             U16(init, width); U16(init, height);
             init.Write(new byte[] { 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0 }, 0, 16);

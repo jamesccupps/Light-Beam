@@ -1692,7 +1692,9 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   first report (a tagged machine's account isn't checked against the owners). `can.power`, `can.commands` (no switch
   at the PC), `can.log`, `can.remoteDesktop`, `can.remoteControl` (kind `vnc`, as for a Linux computer: the agent's own
   RFB server, also at the sign-in and lock screens). `/download/work`; `GET /api/updates` has `work` (signed over
-  `beam-work-update\n<version>\n<sha256>\n<size>`); it's told at connect when a newer one is there.
+  `beam-work-update\n<version>\n<sha256>\n<size>`); it's told at connect when a newer one is there. (1.46.1)
+  `GET /install/work/BeamWork.exe`: the same build without a sign-in (as `/install/linux/beam.js`), only through https
+  or a Tailscale address (else 403).
 - **Commands** on a work PC: `POST /api/devices/{id}/commands { "shell", "command", "as"?: "user" }`: as SYSTEM, or as
   whoever is signed in at the screen (`command-run` carries `as`).
 - `POST /api/devices/{id}/power { "action": "restart"|"shutdown"|"signout"|"lock"|"cancel", "delay"?: 0-3600 (60),

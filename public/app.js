@@ -163,7 +163,7 @@ function bindUI() {
 let clockTimer = null;
 function runClocks() {
   clearInterval(clockTimer);
-  clockTimer = document.hidden ? null : setInterval(() => { if (paired) { renderSidebar(); renderHeader(); if (phone.open) renderPhone(); if (inboxOpen()) renderInbox(); } }, 60000);
+  clockTimer = document.hidden ? null : setInterval(() => { if (paired) { renderSidebar(); renderHeader(); if (phone.open) renderPhone(); if (inboxOpen()) renderInbox(); if (typeof workOpen === 'function' && workOpen()) renderWork(); } }, 60000);
 }
 
 function onThreadScroll() {

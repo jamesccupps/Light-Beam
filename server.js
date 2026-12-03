@@ -8571,6 +8571,22 @@ async function linuxInstall(req, res, pathname) {
   send(res, 200, script.replace(/\r\n/g, '\n').replace('__BEAM_URL__', base), { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
 }
 
+// (1.46.1, the user: "i want this to be as easy as it can to add") The work agent for a new work PC, without a sign-in,
+// as Beam for Linux's app is: GET /install/work/BeamWork.exe (dist's signed build). Nothing in it that isn't in its
+// source (the update key's public half); it signs in with an enrollment key as it installs. Only through https or a
+// Tailscale address (installAddressOk), so nothing on a local network can swap it on the way.
+async function workInstall(req, res) {
+  req.routeName = 'workInstall';
+  const text = { 'Content-Type': 'text/plain; charset=utf-8' };
+  if (!installAddressOk(originOf(req))) return send(res, 403, 'Beam’s work agent installs only through Beam’s https address or its Tailscale address.\n', text);
+  const file = path.join(DIST_DIR, APPS.work);
+  if (!fs.existsSync(file)) return send(res, 404, 'The work agent hasn’t been built on this Beam yet (work-agent\\build.cmd).\n', text);
+  if (req.method !== 'HEAD' && !/^bytes=[1-9]/.test(req.headers.range || '')) {
+    log.info(`A computer at ${describeWhereSync(req)} is downloading the work agent ${readJsonQuiet(`${file}.json`)?.version || '?'} to install it`);
+  }
+  return serveFile(req, res, file, 'BeamWork.exe', MIME.exe, false, { cache: 'no-cache' });
+}
+
 // ---------------------------------------------------------------- app updates
 // Each build drops a sidecar next to the app in dist/ (beam.apk.json, Beam.exe.json) with its version; apps
 // compare it with their own and update themselves, verifying the SHA-256.
@@ -9003,7 +9019,7 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
-  'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
+  'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
   'collect', // (1.41.0: POST /api/devices/{id}/collect (events, folders, files, file, processes, services, system: read only), the `collect-request` event, POST /api/devices/me/collect, status `collect`, `can.collect`; 1.42.0: pull, counters, processes' sample, file's grep/since/after/gunzip)
@@ -10752,6 +10768,7 @@ async function handle(req, res) {
     if (pathname === '/share' && req.method === 'POST') return send(res, 303, '', { Location: './' });
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', { 'Content-Type': 'text/plain' });
     if (pathname === '/install/linux' || pathname === '/install/linux/beam.js') return linuxInstall(req, res, pathname); // (1.22)
+    if (pathname === '/install/work/BeamWork.exe') return workInstall(req, res); // (1.46.1)
     return serveStatic(req, res, pathname, url.searchParams.get('v'));
   }
 

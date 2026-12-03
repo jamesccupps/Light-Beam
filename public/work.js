@@ -5,7 +5,8 @@
 // monitor the computers and remote in"; then a separate work-only agent (a system service on each work PC), "connected to
 // and controllable from the current app". A work PC sees nothing of his Beam (the server holds it to its own business);
 // here: Settings → Work PCs (the PCs, the enrollment keys their installer uses, Tailscale's tag), the Work PCs row under
-// All devices (opens that page), the switch in a PC's Device info, and what a browser on a work PC gets (nothing).
+// All devices (1.46.2: opens them where the chat goes, a card each with everything), the switch in a PC's Device info,
+// and what a browser on a work PC gets (nothing).
 
 const isWork = d => d?.work === true;
 const workFeature = () => serverHas('work-pcs') && me.trusted === true && !me.temporary;
@@ -38,7 +39,7 @@ function placeWorkRow(list, cursor) {
     const button = el('button', { class: 'conv work-row', type: 'button', 'data-conv': 'work' },
       el('span', { class: 'av-slot' }, el('span', { class: 'avatar work' }, icon('server'))),
       el('span', { class: 'conv-body' }, el('span', { class: 'conv-top' }, name, time), el('span', { class: 'conv-bottom' }, preview)));
-    button.addEventListener('click', () => openSettings('work'));
+    button.addEventListener('click', () => openWorkPcs()); // (1.46.2: where the chat goes)
     workRow = { li: el('li', {}, button), button, time, preview };
   }
   const on = pcs.filter(d => d.online).length;
@@ -47,7 +48,9 @@ function placeWorkRow(list, cursor) {
   if (workRow.time.textContent !== `${on}/${pcs.length}`) workRow.time.textContent = `${on}/${pcs.length}`;
   if (workRow.preview.textContent !== line) workRow.preview.textContent = line;
   workRow.preview.classList.toggle('warn', off.length > 0);
-  workRow.button.setAttribute('aria-label', `Work PCs: ${line}. Opens them in Settings.`);
+  workRow.button.setAttribute('aria-label', `Work PCs: ${line}. Opens them.`);
+  workRow.button.classList.toggle('active', workBox.open);
+  if (workBox.open) workRow.button.setAttribute('aria-current', 'true'); else workRow.button.removeAttribute('aria-current');
   if (workRow.li === cursor) return cursor.nextElementSibling;
   list.insertBefore(workRow.li, cursor);
   return cursor;
@@ -93,48 +96,94 @@ async function removeEnroll(k) {
   } catch (err) { toast(friendlyError(err), { error: true }); }
 }
 
-// "Add work PCs": a key for N PCs (reusable until it runs out), then what to run on each (or give ESET).
+// "Add work PCs" (1.46.1, the user: "i want this to be as easy as it can to add"): a key for N PCs (reusable until it runs
+// out), and one command for each PC that does it all. With Tailscale's auth key (optional; typed here and put only into
+// the command: never sent to Beam) it installs Tailscale and joins your tailnet tagged; then it downloads the agent
+// from Beam (/install/work/BeamWork.exe) and installs it with the enrollment key.
+const TAILSCALE_KEY = /^tskey-[A-Za-z0-9_-]{10,200}$/;
+const TAILSCALE_KEYS_PAGE = 'https://login.tailscale.com/admin/settings/keys';
+
 function openAddWork() {
   const count = el('input', { type: 'number', min: '1', max: '100', value: '6', class: 'num', 'aria-label': 'How many PCs' });
   const days = el('input', { type: 'number', min: '1', max: '30', value: '7', class: 'num', 'aria-label': 'Days it works' });
   const any = el('input', { type: 'checkbox' });
+  const tskey = el('input', { type: 'password', class: 'work-tskey', autocomplete: 'off', spellcheck: 'false', placeholder: 'tskey-auth-… (optional)', 'aria-label': 'Tailscale auth key (optional)' });
   const tag = workState?.tag || 'tag:work';
+  const keysLink = el('a', { href: TAILSCALE_KEYS_PAGE, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (HOST) { e.preventDefault(); openLink(TAILSCALE_KEYS_PAGE); } } }, 'Tailscale’s admin console → Settings → Keys');
   const form = el('div', { class: 'work-add' },
-    el('p', {}, 'Each work PC needs Tailscale (tagged ', el('code', {}, tag), ') and Beam’s work agent, which signs in with a key from here. One key can add several PCs, until it runs out.'),
+    el('p', {}, 'Beam makes one command for your work PCs: run it on each as an administrator, or give it to ESET. One key adds several PCs, until it runs out.'),
     el('label', { class: 'set-row' }, el('span', { class: 'grow' }, 'How many PCs'), count),
     el('label', { class: 'set-row' }, el('span', { class: 'grow' }, 'Works for (days)'), days),
+    el('label', { class: 'set-row work-tskey-row' }, el('span', { class: 'grow' }, 'Tailscale auth key, so the command installs Tailscale too'), tskey),
+    el('p', { class: 'muted small' }, 'Make it in ', keysLink, ': Generate auth key…, Reusable, Tags: ', el('code', {}, tag), '. It goes only into the command, never to Beam. Without it, install Tailscale on each PC first (tagged ', el('code', {}, tag), ').'),
     el('label', { class: 'set-row' }, any, el('span', { class: 'grow' }, ` Also on machines without ${tag} (not recommended: anyone with the key could add a PC)`)));
-  const make = el('button', { class: 'btn', type: 'button' }, 'Make the key');
+  const make = el('button', { class: 'btn', type: 'button' }, 'Make the command');
   const cancel = el('button', { class: 'btn ghost', type: 'button', onclick: () => $('#genDlg').close() }, 'Cancel');
   make.addEventListener('click', async () => {
+    const ts = tskey.value.trim();
+    if (ts && !TAILSCALE_KEY.test(ts)) { toast('That isn’t a Tailscale auth key (tskey-auth-…).', { error: true }); return; }
     make.disabled = true;
     try {
       const k = await apiJson('api/work/enroll', jsonBody({ max: Number(count.value), days: Number(days.value), anyMachine: any.checked }));
-      showWorkKey(k);
+      showWorkKey(k, ts);
       loadWork(true);
     } catch (err) { make.disabled = false; toast(friendlyError(err), { error: true }); }
   });
   openDialog({ title: 'Add work PCs', body: [form], buttons: [cancel, make] });
 }
 
-// The key, shown this once, with the agent's install command (by hand, or as ESET's Run Command task).
-async function showWorkKey(k) {
+// What runs on a work PC (Windows PowerShell 5.1, as an administrator or SYSTEM): Tailscale (when its key is given:
+// installed if it isn't, joined unattended), then the agent from Beam (tried for 5 minutes while Tailscale connects),
+// installed with the enrollment key. Every value in it is checked first (no quotes can get in).
+function workScript(base, key, tskey) {
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+    `$b = '${base}'; $k = '${key}'`,
+  ];
+  if (tskey) {
+    lines.push(
+      "$pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }; $ts = \"$pf\\Tailscale\\tailscale.exe\"",
+      "if (-not (Test-Path $ts)) { $m = \"$env:TEMP\\tailscale-setup.msi\"; Invoke-WebRequest https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi -OutFile $m -UseBasicParsing; Start-Process msiexec.exe -Wait -ArgumentList \"/i `\"$m`\" /qn TS_UNATTENDEDMODE=always\" }",
+      `for ($i = 0; $i -lt 30; $i++) { & $ts up --unattended=true --auth-key=${tskey}; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }`);
+  }
+  lines.push(
+    "$e = \"$env:TEMP\\BeamWork.exe\"",
+    "for ($i = 0; $i -lt 60; $i++) { try { Invoke-WebRequest \"$b/install/work/BeamWork.exe\" -OutFile $e -UseBasicParsing; break } catch { Start-Sleep 5 } }",
+    '& $e install --server $b --key $k');
+  return lines.join('\n');
+}
+
+// PowerShell's -EncodedCommand: the script as UTF-16LE in base64 (one line, nothing for cmd or ESET to quote).
+function encodedCommand(script) {
+  let bin = '';
+  for (let i = 0; i < script.length; i++) { const c = script.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); }
+  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${btoa(bin)}`;
+}
+
+// The key, shown this once, in the two commands.
+async function showWorkKey(k, tskey = '') {
   await loadServerInfo();
   const address = (server.info?.publicUrl || BASE.href).replace(/\/$/, '');
-  const command = `BeamWork.exe install --server ${address} --key ${k.key}`;
-  const box = el('textarea', { class: 'work-cmd', rows: '3', readonly: '', spellcheck: 'false', 'aria-label': 'The install command' }, command);
-  const copy = el('button', { class: 'btn', type: 'button', onclick: () => copyText(command, 'Copied the command') }, 'Copy the command');
+  if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(address) || !/^be_[A-Za-z0-9_-]+$/.test(k.key)) { toast('Beam’s address or the key looks wrong: no command made.', { error: true }); return; }
+  const script = workScript(address, k.key, tskey);
+  const oneLine = encodedCommand(script);
+  const box = (text, label, rows) => el('textarea', { class: 'work-cmd', rows: String(rows), readonly: '', spellcheck: 'false', 'aria-label': label }, text);
   const done = el('button', { class: 'btn ghost', type: 'button', onclick: () => $('#genDlg').close() }, 'Done');
   openDialog({
-    title: 'The key for your work PCs',
+    title: 'Add your work PCs',
     wide: true,
     body: [
-      el('p', {}, `For ${k.max} PC${k.max === 1 ? '' : 's'}, until ${new Date(k.expires).toLocaleString()}. It’s shown only now: copy it before closing.`),
-      el('p', {}, 'On each work PC, as an administrator (or in ESET PROTECT, a Run Command task), after Tailscale is on with the tag:'),
-      box,
-      el('p', { class: 'muted small' }, el('a', { href: 'download/work', download: 'BeamWork.exe' }, 'Download BeamWork.exe'), ` (also at ${address}/download/work). The PC shows up under Work PCs a few seconds later.`),
+      el('p', {}, `For ${k.max} PC${k.max === 1 ? '' : 's'}, until ${new Date(k.expires).toLocaleString()}. Shown only now: copy what you need before closing. ${tskey ? 'It installs Tailscale (tagged), then Beam’s work agent.' : 'Tailscale must be on each PC first (tagged), then this installs Beam’s work agent.'}`),
+      el('h4', { class: 'work-cmd-h' }, 'In ESET PROTECT (a Run Command task), or a Command Prompt as administrator'),
+      box(oneLine, 'One line for ESET or a Command Prompt', 3),
+      buttonRow(smallBtn('Copy this line', () => copyText(oneLine, 'Copied: give it to ESET or run it as administrator'))),
+      el('h4', { class: 'work-cmd-h' }, 'Or in PowerShell as administrator'),
+      box(script, 'The PowerShell for an administrator window', Math.min(10, script.split('\n').length + 1)),
+      buttonRow(smallBtn('Copy the PowerShell', () => copyText(script, 'Copied: paste it into PowerShell as administrator'))),
+      el('p', { class: 'muted small' }, `Both hold the keys: keep them out of chats and tickets. The PC shows up under Work PCs a minute or two after it runs. The agent alone: ${address}/install/work/BeamWork.exe.`),
     ],
-    buttons: [done, copy],
+    buttons: [done],
   });
 }
 
@@ -197,6 +246,89 @@ function openPower(d) {
       el('p', { class: 'muted small' }, 'Whoever is at the PC sees Windows’ own notice with the time left. Unsaved work there may be lost.'))],
     buttons: [cancel, go],
   });
+}
+
+// ---- the Work PCs panel (1.46.2): where the chat goes, a card per work PC with everything on it
+
+const workBox = { open: false };
+const workOpen = () => workBox.open;
+
+function openWorkPcs() {
+  if (!paired || !workFeature()) return false;
+  closeGallery();
+  stopPicking();
+  closePhone();
+  closeInbox();
+  if (!workBox.open && view.conv !== null) saveComposerDraft(view.conv);
+  workBox.open = true;
+  $('#app').classList.add('work-open');
+  closeThreadSearch();
+  if (NARROW.matches && !$('#app').classList.contains('in-thread')) {
+    $('#app').classList.add('in-thread');
+    history.pushState({ conv: 'work' }, '');
+  }
+  renderHeader();
+  renderSidebar();
+  renderWork();
+  if (!workState && !workLoading) loadWork();
+  hostViewing();
+  return true;
+}
+
+function closeWorkPcs({ render = false } = {}) {
+  if (!workBox.open) return;
+  workBox.open = false;
+  $('#app').classList.remove('work-open');
+  $('#workPanel')?.replaceChildren();
+  if (render) { renderAll(); hostViewing(); }
+}
+
+function renderWorkHeader() {
+  const slot = $('#threadAvatar');
+  if (!slot.classList.contains('work')) slot.replaceWith(Object.assign(el('span', { class: 'avatar work' }, icon('server')), { id: 'threadAvatar' }));
+  $('#threadName').textContent = 'Work PCs';
+  const pcs = workPcs();
+  const on = pcs.filter(d => d.online).length;
+  $('#threadSub').textContent = pcs.length ? `${on} of ${pcs.length} online · they see nothing of yours` : 'PCs at work you look after from here';
+  $('#threadSub').title = '';
+}
+
+// The panel: Add work PCs and the keys on top, then a card per PC (online first, then by name).
+function renderWork() {
+  const box = $('#workPanel');
+  if (!box || !workBox.open) return;
+  if (renderingPaused()) { hiddenWork.all = true; return; }
+  const pcs = workPcs();
+  const bar = el('div', { class: 'inbox-bar work-bar' },
+    smallBtn('Add work PCs…', openAddWork, { ic: 'server' }),
+    smallBtn('Keys and Tailscale…', () => openSettings('work'), { kind: 'ghost', ic: 'gear', title: 'Enrollment keys, the Tailscale tag (Settings → Work PCs)' }));
+  if (!pcs.length) {
+    box.replaceChildren(bar, el('div', { class: 'thread-empty inbox-empty' }, icon('server', 'i big'), el('strong', {}, 'No work PCs yet'),
+      el('span', { class: 'muted small' }, '“Add work PCs” makes one command for each PC: it installs Tailscale and Beam’s work agent. Or make one of your own PCs a work PC in its Device info.')));
+    return;
+  }
+  box.replaceChildren(bar, ...pcs.map(workCard));
+}
+
+function workCard(d) {
+  const s = d.status || {};
+  const why = !d.online ? offlineWhy(d) : null;
+  const state = d.online ? 'Online' : why?.on ? why.short : `Offline, last seen ${timeAgo(d.lastSeen)}`;
+  const up = d.online && Number.isFinite(s.bootedAt) ? `up ${timeAgo(s.bootedAt).replace(/ ago$/, '')}` : '';
+  const lines = [
+    [s.os, s.model].filter(Boolean).join(' · '),
+    s.storage && Number.isFinite(s.storage.free) ? `${formatSize(s.storage.free)} free of ${formatSize(s.storage.total)}` : '',
+  ].filter(Boolean);
+  const acts = deviceActions(d).map(a => el('button', { class: 'btn small-btn', type: 'button', title: a.sub || null, disabled: Boolean(a.disabled), onclick: () => a.action() }, icon(a.icon), a.label));
+  acts.push(el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => openDeviceInfo(d) }, icon('eye'), 'Details'));
+  return el('article', { class: `work-card${d.online ? '' : ' off'}`, 'data-device': d.id },
+    el('div', { class: 'work-card-head' },
+      avatar(d.id),
+      el('div', { class: 'work-card-title' },
+        el('strong', {}, d.name),
+        el('span', { class: `small ${d.online ? 'ok-text' : 'muted'}` }, [state, up].filter(Boolean).join(' · '))),
+      ...lines.map(l => el('span', { class: 'muted small work-card-line' }, l))),
+    el('div', { class: 'work-card-acts' }, ...acts));
 }
 
 // ---- a browser (or Beam) on a work PC: nothing to see

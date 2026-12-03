@@ -194,6 +194,7 @@ function renderHeader() {
   if (renderingPaused()) { hiddenWork.all = true; return; }
   if (phonePanelOpen()) { renderPhoneHeader(); return; }
   if (inboxOpen()) { renderInboxHeader(); return; } // (1.33)
+  if (typeof workOpen === 'function' && workOpen()) { renderWorkHeader(); return; } // (1.46.2)
   const d = deviceById(current);
   const slot = $('#threadAvatar');
   const fresh = Object.assign(avatar(current), { id: 'threadAvatar' });
@@ -235,6 +236,7 @@ function renderComposerState() {
 function openConv(conv, { push = true, focus = true } = {}) {
   closePhone();
   closeInbox(); // (1.33)
+  if (typeof closeWorkPcs === 'function') closeWorkPcs(); // (1.46.2)
   closeGallery();
   if (conv !== current) endCompose(); // (1.14.0: a reply or an edit belongs to the conversation it was started in)
   if (devicesKnown && !isFixedConv(conv) && !deviceById(conv) && !itemsIn(conv).length) conv = 'all';

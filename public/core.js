@@ -13,8 +13,8 @@ const url = path => new URL(path, BASE).href;
 const FINE_POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 const NARROW = matchMedia('(max-width: 760px)');
 const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)');
-const PLATFORM_ICON = { windows: 'monitor', mac: 'monitor', linux: 'monitor', android: 'phone', ios: 'phone', web: 'globe', cli: 'terminal' };
-const PLATFORM_NAME = { windows: 'Windows', mac: 'Mac', linux: 'Linux', android: 'Android', ios: 'iPhone', web: 'Browser', cli: 'Command line', other: 'Script' };
+const PLATFORM_ICON = { windows: 'monitor', work: 'server', mac: 'monitor', linux: 'monitor', android: 'phone', ios: 'phone', web: 'globe', cli: 'terminal' };
+const PLATFORM_NAME = { windows: 'Windows', work: 'Windows (work agent)', mac: 'Mac', linux: 'Linux', android: 'Android', ios: 'iPhone', web: 'Browser', cli: 'Command line', other: 'Script' };
 // Where Tailscale's relay servers are, by region code (remote control's details and Settings → Connections).
 const RELAY_CITIES = {
   nyc: 'New York', sfo: 'San Francisco', sea: 'Seattle', ord: 'Chicago', dfw: 'Dallas', den: 'Denver', mia: 'Miami', lax: 'Los Angeles',

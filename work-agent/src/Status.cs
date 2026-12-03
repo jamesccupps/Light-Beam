@@ -68,12 +68,19 @@ namespace BeamWork
                 using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
                     foreach (ManagementObject o in s.Get())
                     {
-                        string maker = Convert.ToString(o["Manufacturer"]).Trim(), name = Convert.ToString(o["Model"]).Trim();
-                        model = name.StartsWith(maker, StringComparison.OrdinalIgnoreCase) || maker.Length == 0 ? name : maker + " " + name;
+                        string maker = Placeholder(Convert.ToString(o["Manufacturer"])), name = Placeholder(Convert.ToString(o["Model"]));
+                        model = (name.StartsWith(maker, StringComparison.OrdinalIgnoreCase) || maker.Length == 0 ? name : maker + " " + name).Trim();
                     }
             }
             catch { model = ""; }
             return model ?? "";
+        }
+
+        // (1.0.1) What a board maker left unfilled says nothing: "To Be Filled By O.E.M.", "System manufacturer"…
+        static string Placeholder(string s)
+        {
+            string t = (s ?? "").Trim();
+            return System.Text.RegularExpressions.Regex.IsMatch(t, @"^(to be filled by o\.?e\.?m\.?|system (manufacturer|product name)|default string|o\.?e\.?m\.?|not applicable|none|unknown)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? "" : t;
         }
 
         static Dictionary<string, object> Battery()

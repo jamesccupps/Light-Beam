@@ -11,7 +11,20 @@ using System.Web.Script.Serialization;
 
 namespace BeamWork
 {
-    static class Version { public const string Text = "1.0.0"; }
+    static class Version { public const string Text = "1.0.1"; }
+
+    static class Machine
+    {
+        // (1.0.1) The PC's whole name: Environment.MachineName is the NetBIOS one, 15 characters at most.
+        public static string Name
+        {
+            get
+            {
+                try { string n = System.Net.Dns.GetHostName(); if (!string.IsNullOrEmpty(n)) return n; } catch { }
+                return Environment.MachineName;
+            }
+        }
+    }
 
     static class Log
     {

@@ -12,6 +12,24 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.46.2 (2026-12-03): work PCs where the chat goes; the work agent 1.0.1
+
+- The **Work PCs** row opens them in place of a conversation (like the Alerts list): a card per PC with its state, Windows,
+  hardware and free space, and every action on it (Control, Remote Desktop, Run a command, Restart or shut down…, its log,
+  Details). Settings → Work PCs keeps the keys and the Tailscale tag. A work agent's own icon (a server) and name.
+- **The work agent 1.0.1** (updates itself from Beam): the PC's whole name (Windows' short name stops at 15 characters:
+  an agent installed under it takes the whole one), and no board maker's placeholder ("To Be Filled By O.E.M.") in its
+  hardware.
+
+## 1.46.1 (2026-12-03): adding a work PC is one command
+
+- **Add work PCs** makes one command for every PC (an administrator's PowerShell, or one line for ESET PROTECT's Run
+  Command or a Command Prompt: `powershell -EncodedCommand …`, the same script). With Tailscale's auth key (optional,
+  typed in the dialog and put only into the command, never sent to Beam) it installs Tailscale and joins your tailnet
+  tagged; then it downloads the work agent from Beam and installs it with the enrollment key.
+- `GET /install/work/BeamWork.exe`: the work agent without a sign-in (as Beam for Linux's app), only through https or a
+  Tailscale address.
+
 ## 1.46.0 (2026-12-03): work PCs and Beam's work agent
 
 **Versions:** server 1.46.0; the work agent 1.0.0 (new, `BeamWork.exe`); the Windows app 1.37.0, the Android app

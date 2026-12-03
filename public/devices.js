@@ -34,7 +34,7 @@ const rdpHost = d => d.tailscale?.dns || d.tailscale?.ip || '';
 // (1.42.1, the user: "tailscale showed it online, beam didn't though") `on`: the PC is on while its Beam app isn't (an
 // amber dot, this in place of "Last seen", Remote Desktop first). This server's own PC (`host`) the server knows itself:
 // at once when nobody has signed in since it started (`pcOn.signedIn` false), else after a minute (an app restarting).
-const WHY_PLATFORMS = new Set(['windows', 'android', 'ios', 'mac', 'linux']);
+const WHY_PLATFORMS = new Set(['windows', 'work', 'android', 'ios', 'mac', 'linux']); // (1.46.2: the work agent)
 const SIGN_IN_HINT = 'Its Beam app starts when someone signs in there: Remote Desktop can sign in.';
 function offlineWhy(d) {
   if (!d.online && d.host && d.pcOn && WHY_PLATFORMS.has(d.platform)) {

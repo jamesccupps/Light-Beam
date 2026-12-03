@@ -41,7 +41,7 @@ namespace BeamWork
             var h = new List<KeyValuePair<string, string>>();
             if (!string.IsNullOrEmpty(cfg.Token)) h.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + cfg.Token));
             h.Add(new KeyValuePair<string, string>("X-Beam-Device-Id", cfg.DeviceId));
-            h.Add(new KeyValuePair<string, string>("X-Beam-Device", Uri.EscapeDataString(cfg.Name ?? Environment.MachineName)));
+            h.Add(new KeyValuePair<string, string>("X-Beam-Device", Uri.EscapeDataString(cfg.Name ?? Machine.Name)));
             h.Add(new KeyValuePair<string, string>("X-Beam-Platform", "work"));
             h.Add(new KeyValuePair<string, string>("X-Beam-App-Version", Version.Text));
             if (!string.IsNullOrEmpty(cfg.DeviceKey)) h.Add(new KeyValuePair<string, string>("X-Beam-Device-Key", cfg.DeviceKey));
@@ -129,6 +129,13 @@ namespace BeamWork
                 Log.Write("Not set up: run BeamWork.exe install --server <Beam's address> --key <enrollment key>");
                 loop = Task.FromResult(0);
                 return;
+            }
+            // (1.0.1) installed under the short NetBIOS name (cut at 15 characters): the whole one from now on (Beam renames it)
+            string whole = Machine.Name;
+            if (Cfg.Name == Environment.MachineName && whole.Length > Cfg.Name.Length && whole.StartsWith(Cfg.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                Cfg.Name = whole;
+                Cfg.Save();
             }
             Log.Write("Beam's work agent " + Version.Text + " starts (" + Cfg.Name + ", " + Cfg.Server + (TestMode ? ", test mode: no power actions" : "") + ")");
             loop = Task.Run(() => Run());

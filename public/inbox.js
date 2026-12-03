@@ -113,6 +113,7 @@ function openInbox({ sender = '' } = {}) {
   closeGallery();
   stopPicking();
   closePhone();
+  if (typeof closeWorkPcs === 'function') closeWorkPcs(); // (1.46.2)
   if (!alertsBox.open && view.conv !== null) saveComposerDraft(view.conv);
   alertsBox.open = true;
   alertsBox.filter = sender && alertsBox.senders.has(sender) ? sender : '';

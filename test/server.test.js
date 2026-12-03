@@ -8717,6 +8717,11 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     r = await s.req('GET', '/download/work', { headers: own, raw: true });
     assert.equal(r.status, 200);
     assert.equal(r.body.length, fs.statSync(exe).size);
+    // (1.46.1) and for a new work PC without a sign-in, as Beam for Linux's app is
+    r = await s.req('GET', '/install/work/BeamWork.exe', { raw: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.length, fs.statSync(exe).size);
+    assert.match(s.out, /is downloading the work agent \d+\.\d+\.\d+ to install it/);
     assert.ok(!s.out.includes(key));
   } finally {
     if (agent) agent.kill();

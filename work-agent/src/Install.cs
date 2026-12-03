@@ -46,7 +46,7 @@ namespace BeamWork
             if (string.IsNullOrEmpty(cfg.DeviceKey)) cfg.DeviceKey = Config.Base64Url(Config.RandomBytes(32));
             if (!string.Equals(cfg.Server, server, StringComparison.OrdinalIgnoreCase)) cfg.Token = null; // (another Beam: sign in there)
             cfg.Server = server;
-            cfg.Name = name.Length > 0 ? name : (string.IsNullOrEmpty(cfg.Name) ? Environment.MachineName : cfg.Name);
+            cfg.Name = name.Length > 0 ? name : (string.IsNullOrEmpty(cfg.Name) ? Machine.Name : cfg.Name);
             cfg.EnrollKey = key;
             cfg.Save();
             if (test) { Console.WriteLine("Set up in " + Config.Dir + " (test mode: no service)"); return 0; }

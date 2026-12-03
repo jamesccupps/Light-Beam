@@ -216,6 +216,7 @@ function openPhone({ select = '', focus = false } = {}) {
   closeGallery();
   stopPicking();
   closeInbox(); // (1.33)
+  if (typeof closeWorkPcs === 'function') closeWorkPcs(); // (1.46.2)
   if (!phone.open && view.conv !== null) saveComposerDraft(view.conv);
   phone.open = true;
   phone.selected = select || '';

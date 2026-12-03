@@ -980,6 +980,22 @@ export default function register(test) {
     await page.waitFor(`$('.work-row') !== null`, 8000, 'the Work PCs row');
     const row = await page.evaluate(`$('.work-row').textContent`);
     assert(/Work PCs/.test(row) && /\d\/1/.test(row), `the row: ${row}`);
+    // (1.46.2) The row opens them where the chat goes: a card each, with its actions on it; a conversation closes it
+    await page.evaluate(`$('.work-row').click()`);
+    await page.waitFor(`$('#app').classList.contains('work-open') && $('#workPanel .work-card[data-device="${desk.id}"]') !== null`, 8000, 'the panel with its card');
+    eq(await page.evaluate(`$('#threadName').textContent`), 'Work PCs');
+    eq(await page.evaluate(`$('.work-row').getAttribute('aria-current')`), 'true', 'its row is the current one');
+    assert(await page.evaluate(`[...$$('#workPanel .work-card button')].some(b => /Details/.test(b.textContent))`), 'Details on the card');
+    // As the work agent's card looks (online, its facts, power, commands, control: set here, there's no agent in this test)
+    await page.evaluate(`(() => { const d = deviceById('${desk.id}'); d.platform = 'work'; d.online = true;
+      d.can = { ...(d.can || {}), power: true, commands: true, remoteControl: true, remoteDesktop: true, log: true };
+      d.status = { ...(d.status || {}), os: 'Windows 10 IoT Enterprise LTSC 2021 21H2 (build 19044.7663)', model: 'H410E1T', storage: { free: 124e9, total: 222e9 }, bootedAt: Date.now() - 3 * 3600e3, remoteControl: true, commands: true, remoteDesktop: true };
+      renderWork(); renderWorkHeader(); })()`);
+    await page.waitFor(`[...$$('#workPanel .work-card button')].some(b => /Restart or shut down/.test(b.textContent)) && [...$$('#workPanel .work-card button')].some(b => /Run a command/.test(b.textContent))`, 8000, 'the agent’s actions on its card');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-panel.png`);
+    await page.evaluate(`openConv('all')`);
+    await page.waitFor(`!$('#app').classList.contains('work-open') && $('#threadName').textContent === 'All devices'`, 8000, 'a conversation closes it');
+    await page.evaluate(`(() => { const d = deviceById('${desk.id}'); d.platform = 'windows'; d.online = false; })()`);
     // Settings → Devices points to it; Settings → Work PCs lists it
     await page.evaluate(`openSettings('devices')`);
     await page.waitFor(`/1 work PC/.test($('#settingsBody').textContent)`, 8000, 'Devices says where it went');
@@ -987,11 +1003,21 @@ export default function register(test) {
     await page.evaluate(`openSettings('work')`);
     await page.waitFor(`[...document.querySelectorAll('#settingsBody .dev-item strong')].some(s => s.textContent === 'Front Desk') && /Enrollment keys/.test($('#settingsBody').textContent)`, 8000, 'Work PCs lists it');
     if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-pcs.png`);
-    // Add work PCs: a key, shown once, with the install command
+    // Add work PCs (1.46.1): a key, shown once, in one command that also installs Tailscale when its key is given (typed
+    // here, never sent to Beam): an admin PowerShell's and one line for ESET (-EncodedCommand, the same script)
     await page.evaluate(`openAddWork()`);
-    await page.waitFor(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Make the key')`, 8000, 'the dialog');
-    await page.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make the key').click()`);
-    await page.waitFor(`/BeamWork\\.exe install --server \\S+ --key be_/.test(document.querySelector('dialog[open] textarea')?.value || '')`, 8000, 'the command with the key');
+    await page.waitFor(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Make the command')`, 8000, 'the dialog');
+    const sent = [];
+    await page.evaluate(`(() => { const f = window.fetch; window.__sent = []; window.fetch = (u, o) => { window.__sent.push(String(o?.body || '')); return f(u, o); }; })()`);
+    await page.evaluate(`(() => { const i = document.querySelector('dialog[open] .work-tskey'); i.value = 'tskey-auth-kTESTtest1CNTRL-TESTTESTTESTTEST'; [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Make the command').click(); })()`);
+    await page.waitFor(`document.querySelectorAll('dialog[open] textarea.work-cmd').length === 2`, 8000, 'the two forms');
+    const cmds = await page.evaluate(`[...document.querySelectorAll('dialog[open] textarea.work-cmd')].map(t => t.value)`);
+    assert(/^powershell\.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand [A-Za-z0-9+/=]+$/.test(cmds[0]), `the one line: ${cmds[0].slice(0, 80)}`);
+    eq(Buffer.from(cmds[0].split(' ').at(-1), 'base64').toString('utf16le'), cmds[1], 'the one line is the same script');
+    assert(/& [$]ts up --unattended=true --auth-key=tskey-auth-kTESTtest1CNTRL-TESTTESTTESTTEST/.test(cmds[1]) && /TS_UNATTENDEDMODE=always/.test(cmds[1]), 'it installs Tailscale');
+    assert(/\$k = 'be_[A-Za-z0-9_-]+'/.test(cmds[1]) && /\/install\/work\/BeamWork\.exe/.test(cmds[1]) && /& \$e install --server \$b --key \$k/.test(cmds[1]), 'then the agent');
+    sent.push(...await page.evaluate('window.__sent'));
+    assert(!sent.some(b => b.includes('tskey')), 'Tailscale’s key never goes to Beam');
     if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-key.png`);
     await page.evaluate(`$('#genDlg').close()`);
     await page.evaluate(`openSettings('work')`);
