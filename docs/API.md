@@ -1714,7 +1714,15 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
 - **The work agent** (`work-agent/`, `BeamWork.exe`, a Windows service): platform `work`, its device key and
   `X-Beam-Profile` like the Windows app's (key-bound: it may be the PC). Its status: `os`, `model`, `storage`, `battery`,
   `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`, (1.2) `hostname`; (1.2) its history
-  (`/api/devices/me/history`, as the Windows app's: the System log's kinds) at connecting and hourly; tied to its machine (`rcMachine`) at its
+  (`/api/devices/me/history`, as the Windows app's: the System log's kinds) at connecting and hourly; (1.3, feature
+  `work-health`) `health`: `{ at, cpu?: { load 0-100 }, memory?: { used, total }, drives?: [{ name, label?, free,
+  total }] (26), disks?: [{ model, media: SSD|HDD|unknown, health: healthy|warning|unhealthy|unknown, failing?: true
+  (SMART), size?, temp? (°C), wear? (%), hours?, readErrors?, writeErrors? }] (16), battery?: { health (% of design),
+  cycles? }, antivirus?: [{ name, on, current }] (Security Center; not on Windows Server), restartPending?: true,
+  events?: { days, hardware, hardwareFatal, disk, badBlocks, diskResets, corruption, unexpected, serviceCrashes },
+  checks: [{ id?, level: bad|warn|info, title, summary? }] (12) }`: unknown fields dropped, the rest checked and cut
+  (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
+  the inbox; the log says how many, never its words); tied to its machine (`rcMachine`) at its
   first report (a tagged machine's account isn't checked against the owners). `can.power`, `can.commands` (no switch
   at the PC), `can.log`, `can.remoteDesktop`, `can.remoteControl` (kind `vnc`, as for a Linux computer: the agent's own
   RFB server, also at the sign-in and lock screens). `/download/work`; `GET /api/updates` has `work` (signed over

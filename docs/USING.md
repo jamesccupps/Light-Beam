@@ -170,6 +170,10 @@ with how many are online). Each one's Device info has:
   service keeps the PC connected; Tailscale is still in the Start menu.
 - **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs
   (the agent 1.2 sends Windows' own records of its restarts, sign-ins and crashes).
+- **Health** (Beam 1.49, the agent 1.3): its Device info's Health section and its card's line: what needs a look (a
+  disk about to fail, a drive nearly full, hardware or disk errors, unexpected restarts, a worn battery, no antivirus
+  on, a restart waiting), then the readings (processor, memory, drives, each disk's health, temperature and wear, the
+  last 7 days). A new problem is an alert (Settings → Alerts → health), like HW Blackbox's on your own PCs.
 - **Read-only feeds** (Beam 1.48): Settings → Work PCs → **New feed key…** gives a program that watches your PCs (a
   building or network monitor) a key for `<your Beam>/api/monitor` (`Authorization: Bearer <key>`): every device's
   state, health, MACs, hostname, Tailscale and recent history, read only. Remove the key and it stops at once.

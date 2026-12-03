@@ -647,6 +647,7 @@ namespace BeamWork
                     if ((x > 0 && inverts[i - 1]) || (x < w - 1 && inverts[i + 1]) || (y > 0 && inverts[i - w]) || (y < h - 1 && inverts[i + w]))
                         argb[i] = unchecked((int)0xFFFFFFFF);
                 }
+            if (!argb.Any(x => x != 0)) return null; // (nothing shows: an app's invisible pointer, or one that can't be drawn here: the arrow)
             return new CursorImage { W = w, H = h, HotX = Math.Min(Math.Max(0, ii.xHotspot), w - 1), HotY = Math.Min(Math.Max(0, ii.yHotspot), h - 1), Argb = argb };
         }
 

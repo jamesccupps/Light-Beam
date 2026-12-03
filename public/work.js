@@ -382,6 +382,10 @@ function workCard(d) {
     [s.os, s.model].filter(Boolean).join(' · '),
     s.storage && Number.isFinite(s.storage.free) ? `${formatSize(s.storage.free)} free of ${formatSize(s.storage.total)}` : '',
   ].filter(Boolean);
+  // (1.49) its health: the worst finding, or that all is fine
+  const checks = s.health?.checks || [];
+  const worst = checks.find(c => c.level === 'bad') || checks.find(c => c.level === 'warn');
+  const healthLine = s.health && (worst ? `${worst.title}${checks.filter(c => c.level !== 'info').length > 1 ? ` (+${checks.filter(c => c.level !== 'info').length - 1} more)` : ''}` : 'Healthy');
   const acts = deviceActions(d).map(a => el('button', { class: 'btn small-btn', type: 'button', title: a.sub || null, disabled: Boolean(a.disabled), onclick: () => a.action() }, icon(a.icon), a.label));
   acts.push(el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => openDeviceInfo(d) }, icon('eye'), 'Details'));
   return el('article', { class: `work-card${d.online ? '' : ' off'}`, 'data-device': d.id },
@@ -390,7 +394,8 @@ function workCard(d) {
       el('div', { class: 'work-card-title' },
         el('strong', {}, d.name),
         el('span', { class: `small ${d.online ? 'ok-text' : 'muted'}` }, [state, up].filter(Boolean).join(' · '))),
-      ...lines.map(l => el('span', { class: 'muted small work-card-line' }, l))),
+      ...lines.map(l => el('span', { class: 'muted small work-card-line' }, l)),
+      healthLine && el('span', { class: `small work-card-line ${worst ? (worst.level === 'bad' ? 'bad-text' : 'warn-text') : 'ok-text'}` }, healthLine)),
     el('div', { class: 'work-card-acts' }, ...acts));
 }
 

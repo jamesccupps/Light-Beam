@@ -362,6 +362,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
       notifyLevelRow(d)), // (1.48)
     rc.length > 0 && el('div', { class: 'dev-rc' }, ...rc),
     hwbSection(d),
+    healthSection(d), // (1.49)
     phoneSection(d),
     historySection(d),
     other && el('div', { class: 'dev-end' }, el('button', { class: 'btn small-btn ghost danger', type: 'button', onclick: () => removeDevice(d) }, serverHas('tokens') ? 'Sign out…' : 'Forget…'))].filter(Boolean);
@@ -390,6 +391,46 @@ const HWB_ICON = { bad: 'alert', warn: 'alert', info: 'eye' };
 const HWB_LEVEL = { bad: 'Problem', warn: 'Warning', info: 'Worth a look' };
 // (a rail and its reading never split across lines: no-break spaces)
 const railReading = (rail, v) => `${rail}\u00a0V\u00a0rail\u00a0${Number(v).toFixed(2)}\u00a0V`;
+
+// (1.49, the work agent 1.3) A work PC's health: its findings first (as HW Blackbox's), then what it read: processor,
+// memory, each drive, each disk, the battery, the antivirus, a restart waiting, the System log's last 7 days.
+const healthPct = (a, b) => (b > 0 ? Math.round(100 * a / b) : 0);
+function healthSection(d) {
+  const h = d.status?.health;
+  if (!h) return null;
+  const checks = Array.isArray(h.checks) ? h.checks : [];
+  const rows = checks.map(x => el('li', { class: x.level === 'bad' ? 'warn-row bad-row' : x.level === 'info' ? '' : 'warn-row' },
+    icon(HWB_ICON[x.level] || 'eye'),
+    el('span', { class: 'alert-text history-text' }, el('span', {}, x.title), x.summary && el('span', { class: 'muted small' }, x.summary)),
+    el('span', { class: 'muted small' }, HWB_LEVEL[x.level] || '')));
+  const facts = [];
+  if (h.cpu) facts.push(['Processor', `${h.cpu.load}% busy`]);
+  if (h.memory) facts.push(['Memory', `${formatSize(h.memory.used)} of ${formatSize(h.memory.total)} in use (${healthPct(h.memory.used, h.memory.total)}%)`, healthPct(h.memory.used, h.memory.total) >= 95]);
+  for (const x of h.drives || []) {
+    facts.push([`Drive ${x.name}${x.label ? ` (${x.label})` : ''}`, `${formatSize(x.free)} free of ${formatSize(x.total)}`, healthPct(x.free, x.total) < 10]);
+  }
+  for (const x of h.disks || []) {
+    const bits = [x.media !== 'unknown' && x.media, x.size && formatSize(x.size), x.failing ? 'SMART predicts a failure' : x.health !== 'unknown' && x.health,
+      Number.isFinite(x.temp) && `${x.temp} °C (${cToFDeg(x.temp)} °F)`, Number.isFinite(x.wear) && `${x.wear}% worn`, Number.isFinite(x.hours) && `${Math.round(x.hours).toLocaleString()} h on`,
+      (x.readErrors || x.writeErrors) && `${(x.readErrors || 0) + (x.writeErrors || 0)} errors`].filter(Boolean);
+    facts.push([x.model, bits.join(' · '), x.failing || x.health === 'unhealthy' || x.health === 'warning']);
+  }
+  if (h.battery) facts.push(['Battery', `holds ${h.battery.health}% of what it was made to${h.battery.cycles ? ` · ${h.battery.cycles} cycles` : ''}`, h.battery.health < 70]);
+  if (h.antivirus?.length) facts.push(['Antivirus', h.antivirus.map(a => `${a.name}${a.on ? (a.current ? '' : ' (out of date)') : ' (off)'}`).join(', '), !h.antivirus.some(a => a.on)]);
+  if (h.restartPending) facts.push(['Restart', 'One is waiting (Windows Update or a servicing step)']);
+  const e = h.events;
+  if (e) {
+    const parts = [e.hardware && `${e.hardware} hardware`, e.disk && `${e.disk} disk`, e.unexpected && `${e.unexpected} unexpected start${e.unexpected === 1 ? '' : 's'}`,
+      e.serviceCrashes && `${e.serviceCrashes} service crash${e.serviceCrashes === 1 ? '' : 'es'}`].filter(Boolean);
+    facts.push([`Last ${e.days || 7} days`, parts.length ? parts.join(' · ') : 'No hardware, disk or crash records', parts.length > 0 && (e.hardwareFatal || e.badBlocks || e.corruption)]);
+  }
+  return el('div', { class: 'history hwb health' },
+    el('h4', {}, 'Health'),
+    note([`Read by its work agent`, Number.isFinite(h.at) && `${timeAgo(h.at)}`].filter(Boolean).join(' ')),
+    !checks.length && note('Nothing to look at.'),
+    rows.length > 0 && el('ul', { class: 'alert-list history-list' }, ...rows),
+    facts.length > 0 && el('dl', { class: 'facts health-facts' }, ...facts.flatMap(([k, v, low]) => [el('dt', {}, k), el('dd', { class: low ? 'low' : null }, v)])));
+}
 
 function hwbSection(d) {
   const h = d.status?.hwBlackbox;

@@ -1181,6 +1181,39 @@ export default function register(test) {
     eq(page.errors, [], 'no page errors');
   });
 
+  test('Work PC health (1.49): a work PC’s Device info has a Health section (its findings first, then disks, drives, memory, the last 7 days) and its card says the worst finding', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('work-pcs')`, 8000, 'the server offers work PCs');
+    const PC = 'work-fake000149';
+    await page.evaluate(`(() => {
+      window.__healthPc = { id: '${PC}', name: 'Front Desk', platform: 'work', online: true, lastSeen: Date.now(), work: true, can: {}, status: { os: 'Windows 11 Pro', health: {
+        at: Date.now(), cpu: { load: 7 }, memory: { used: 6e9, total: 8e9 },
+        drives: [{ name: 'C:', free: 120e9, total: 256e9 }, { name: 'D:', free: 9e9, total: 100e9 }],
+        disks: [{ model: 'WDC WD10EZEX', media: 'HDD', size: 1e12, health: 'warning', failing: true, temp: 41, hours: 40000 }],
+        events: { days: 7, hardware: 0, disk: 3, badBlocks: 1, diskResets: 2, corruption: 0, unexpected: 1, serviceCrashes: 0 },
+        checks: [{ id: 'disk-failing', level: 'bad', title: 'A disk is about to fail', summary: 'WDC WD10EZEX: its SMART check predicts a failure.' }, { id: 'drive-low:D:', level: 'warn', title: 'A drive is getting full' }] } } };
+      setDevices([...devices, window.__healthPc]);
+      openDeviceInfo(deviceById('${PC}'));
+      return true;
+    })()`);
+    await page.waitFor(`[...document.querySelectorAll('#genBody .health h4')].some(h => h.textContent === 'Health')`, 6000, 'the Health section');
+    eq(await page.evaluate(`[...document.querySelectorAll('#genBody .health .alert-list li')].map(li => li.querySelector('.history-text span').textContent)`), ['A disk is about to fail', 'A drive is getting full']);
+    const facts = await page.evaluate(`[...document.querySelectorAll('#genBody .health-facts dt')].map(d => d.textContent)`);
+    eq(facts, ['Processor', 'Memory', 'Drive C:', 'Drive D:', 'WDC WD10EZEX', 'Last 7 days']);
+    assert(/SMART predicts a failure/.test(await page.evaluate(`$('#genBody .health-facts').textContent`)), 'the disk’s line');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-health.png`);
+    // (one step: the server's next device list would take the made-up PC away again)
+    const line = await page.evaluate(`(() => {
+      $('#genDlg').close();
+      if (!deviceById('${PC}')) setDevices([...devices, window.__healthPc]);
+      openWorkPcs();
+      const l = [...document.querySelectorAll('.work-card[data-device="${PC}"] .work-card-line')].find(x => x.classList.contains('bad-text'));
+      return l ? l.textContent : null;
+    })()`);
+    eq(line, 'A disk is about to fail (+1 more)', 'the card’s line');
+    eq(page.errors, [], 'no page errors');
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

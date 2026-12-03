@@ -8744,8 +8744,12 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     let m = await msg();
     assert.equal(m.t, 0, 'a frame without asking');
     const cur = m.rects.find(x => x.e === -239);
-    assert.ok(cur && cur.w > 0 && cur.h > 0 && cur.x < cur.w && cur.y < cur.h, `the pointer's shape, its hotspot inside it: ${JSON.stringify(cur && { x: cur.x, y: cur.y, w: cur.w, h: cur.h })}`);
-    assert.ok(cur.mask.some(b => b), 'some of it shows');
+    assert.ok(cur, 'the pointer shape');
+    // (a session where Windows draws no pointer, its display asleep say: an empty one, the viewer shows its dot)
+    if (cur.w > 0) {
+      assert.ok(cur.h > 0 && cur.x < cur.w && cur.y < cur.h, `its hotspot inside it: ${JSON.stringify({ x: cur.x, y: cur.y, w: cur.w, h: cur.h })}`);
+      assert.ok(cur.mask.some(b => b), 'some of it shows');
+    } else assert.equal(cur.h, 0);
     assert.ok(m.rects.some(x => x.e === 7 && x.w === w && x.h === h), 'the whole screen again, at the new quality');
     const fence = await msg();
     assert.deepEqual([fence.t, fence.flags, fence.payload.readUInt32BE(0)], [248, 0x80000000, 1], 'a fence after the frame');
@@ -8766,6 +8770,9 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     v.close();
     await waitFor(() => /Screen: .*session ended/.test(out), 15000).catch(() => {});
     assert.match(out, /Screen: Robin Laptop is controlling this PC/);
+    // (1.49, the agent 1.3) its health: memory, the drives, the findings (as this user, not SYSTEM: some parts left out).
+    const hl = (await list()).find(d => d.id === pc.id).status.health;
+    assert.ok(hl && hl.memory?.total > 0 && hl.drives?.length > 0 && Array.isArray(hl.checks), JSON.stringify(hl));
     // (1.48, the agent 1.2) its hostname in its status; Windows' restarts and sign-ins sent for its history.
     assert.equal(String((await list()).find(d => d.id === pc.id).status.hostname).toLowerCase(), os.hostname().toLowerCase());
     await waitFor(() => /History: (sent \d+ new record|nothing new)/.test(out), 15000).catch(() => {});
@@ -9003,6 +9010,55 @@ test('1.48 the hub and quiet PCs: status hostname; a device’s notifications (a
     await s.stop();
     await ts.close();
   }
+});
+
+test('1.49 a work PC’s health (the work agent 1.3): status `health` checked and cut (unknown fields dropped), a new bad finding alerts once (“Health” in the inbox; the log says how many), warnings don’t; in Device info’s list and the monitor feed', async () => {
+  const s = await startServer('health149', 8791);
+  try {
+    const K = s.key;
+    const pc = app(K, 'frontdesk0149', 'Front Desk', 'windows', { 'X-Beam-App-Version': '1.38.0', ...from('100.64.49.2') });
+    const own = app(K, 'ownpc000149', 'Owner Laptop', 'windows', from('100.64.49.4'));
+    for (const h of [pc, own]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    assert.ok((await s.req('GET', '/api/info', { headers: own })).json.features.includes('work-health'));
+    const put = health => s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify({ health }) });
+    const alerts = async () => (await s.req('GET', '/api/alerts', { headers: own })).json.alerts.filter(a => a.kind === 'health');
+    const disk = { id: 'disk-failing:WDC WD10', level: 'bad', title: 'A disk is about to fail', summary: 'WDC WD10: its SMART check predicts a failure.' };
+    const low = { id: 'drive-low:D:', level: 'warn', title: 'A drive is getting full', summary: 'D: has 9 GB free of 100 GB.' };
+    const health = {
+      at: Date.now(), cpu: { load: 12.6 }, memory: { used: 6e9, total: 8e9 },
+      drives: [{ name: 'C:', label: 'System', free: 120e9, total: 256e9 }, { name: 'D:', free: 9e9, total: 100e9 }, { name: 'E:', free: 5, total: 1 }],
+      disks: [{ model: 'WDC WD10 ' + 'x'.repeat(100), media: 'HDD', size: 1e12, health: 'warning', failing: true, temp: 41, wear: 3, hours: 40000, readErrors: 2, made: 'up' }],
+      battery: { health: 64, cycles: 300 }, antivirus: [{ name: 'ESET Endpoint Security', on: true, current: true }], restartPending: true,
+      events: { days: 7, hardware: 0, disk: 3, badBlocks: 1, diskResets: 2, corruption: 0, unexpected: 1, serviceCrashes: 0 },
+      checks: [disk, low], future: { anything: 1 },
+    };
+    // 1. Checked and kept: cut, the unknown left out; a bad finding alerts once with its words, "Health" in the inbox.
+    assert.equal((await put(health)).status, 204);
+    const d = (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    const h = d.status.health;
+    assert.deepEqual([h.cpu, h.memory.used, h.drives.map(x => x.name), h.disks[0].model.length, h.disks[0].failing, h.disks[0].made, h.future],
+      [{ load: 13 }, 6e9, ['C:', 'D:'], 80, true, undefined, undefined]);
+    assert.deepEqual([h.battery, h.restartPending, h.events.badBlocks, h.checks.length], [{ health: 64, cycles: 300 }, true, 1, 2]);
+    let list = await alerts();
+    assert.equal(list.length, 1, 'one alert');
+    assert.equal(list[0].text, 'Front Desk: A disk is about to fail (WDC WD10: its SMART check predicts a failure.)');
+    const inbox = (await s.req('GET', '/api/inbox', { headers: own })).json.alerts[0];
+    assert.deepEqual([inbox.sender, inbox.title], ['beam', 'Health']);
+    await waitFor(() => /Front Desk's health: a problem \(its Device info says which\)/.test(s.out), 5000);
+    assert.doesNotMatch(s.out, /SMART|WDC WD10/, 'never its words in the log');
+    // 2. The same again, a warning more: nothing new.
+    assert.equal((await put({ ...health, checks: [disk, low, { id: 'disk-hot:x', level: 'warn', title: 'A disk is hot' }] })).status, 204);
+    assert.equal((await alerts()).length, 1, 'still one');
+    // 3. Refused: checks that aren't a list, a level that isn't one.
+    assert.equal((await put({ ...health, checks: 'bad' })).status, 400);
+    assert.equal((await put({ ...health, checks: [{ level: 'awful', title: 'x' }] })).status, 400);
+    assert.equal((await put('nope')).status, 400);
+    // 4. In the monitor feed, whole.
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
+    const feed = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
+    const f = feed.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    assert.deepEqual([f.status.health.checks.map(c => c.id), f.status.health.disks[0].temp], [['disk-failing:WDC WD10', 'drive-low:D:', 'disk-hot:x'], 41]);
+  } finally { await s.stop(); }
 });
 
 test('1.40 a SHA-256 for every upload (the 2026-11-21 audit’s F1): kept while it arrives (a chunk that breaks off, a restart), the sender’s checked before it becomes an item (422 checksum, upload-cancelled damaged), the one-shot upload too, a forward keeps it, Repr-Digest on GET /api/file (a 206 too), lists and events leave it out; the partial file cut under the server is caught', async () => {

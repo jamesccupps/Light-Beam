@@ -39,6 +39,7 @@ namespace BeamWork
             d["bootedAt"] = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds - (long)Native.GetTickCount64();
             d["commands"] = true;
             d["remoteControl"] = true; // (the agent's screen: always, the sign-in screen too)
+            d["health"] = Health.Read(); // (1.3, Beam 1.49: disks, drives, memory, the System log's records, the findings)
             return d;
         }
 

@@ -824,6 +824,8 @@ html.files-mode .shared-stage img { max-height: 70vh; }
 .work-card-line { grid-column: 2; overflow-wrap: anywhere; }
 .work-card-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .ok-text { color: var(--ok); }
+.warn-text { color: var(--warn, #b26a00); } /* (1.49) a work PC's health line */
+.bad-text { color: var(--danger); }
 .work-add .work-tskey { width: 14rem; max-width: 100%; }
 .work-cmd-h { margin: 0.75rem 0 0.25rem; font-size: 0.875rem; }
 /* (1.47) a work PC's files: its toolbar, the name it asks for, the list as a drop target */

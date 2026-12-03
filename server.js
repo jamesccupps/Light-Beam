@@ -840,9 +840,9 @@ let tsSelfDns = ''; // this machine's MagicDNS name (e.g. pc.tailnet.ts.net), fo
 let tsFacts = new Map(); // (1.17) tailnet address -> { online, lastSeen, keyExpiry, expired, path, self } (lib/tailscale.js machineFacts)
 const tsPaths = new Map(); // (1.17) machine key -> the path tailscaled last took to it: { via, lan?, relay?, at, ms?, tested? }
 
-function refreshTailnet(force = false) {
+function refreshTailnet(force = false, fresh = false) {
   if (tsRefreshing || (!force && now() - tsIndexAt < 15_000)) return tsRefreshing || Promise.resolve();
-  tsRefreshing = ts.status().then(status => {
+  tsRefreshing = (fresh && ts.status.renew ? ts.status.renew() : ts.status()).then(status => { // (1.49) fresh: past the client's cache
     if (status) {
       tsIndex = tailscale.machineIndex(status);
       tsSelfName = statusText(status.Self?.HostName || '');
@@ -2050,7 +2050,7 @@ function enrollWaits(secret, req) {
 async function freshTailnet(ms) {
   const deadline = sleep(ms);
   if (tsRefreshing) await Promise.race([tsRefreshing, deadline]);
-  await Promise.race([refreshTailnet(true), deadline]);
+  await Promise.race([refreshTailnet(true, true), deadline]); // (1.49: past lib/tailscale's cache too)
 }
 const publicEnroll = e => ({ id: e.id, created: e.created, expires: e.expires, used: e.used, max: e.max, anyMachine: Boolean(e.anyMachine), by: e.by || null });
 
@@ -2739,7 +2739,7 @@ function forgetSitesOf(id) {
 // (1.22) model, bootedAt, temperature, throttled: Beam for Linux (a Raspberry Pi first)
 const STATUS_FIELDS = new Set(['battery', 'storage', 'os', 'macs', 'remoteDesktop', 'remoteControl', 'locked', 'update', 'startsWithWindows', 'startWanted',
   'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect', 'phone',
-  'hostname']); // (1.48) the PC's own name (the work agent 1.2, Windows 1.38): a building monitor matches PCs by it
+  'hostname', 'health']); // (1.48) hostname; (1.49) health: a work PC's (the work agent 1.3) the PC's own name (the work agent 1.2, Windows 1.38): a building monitor matches PCs by it
 // (1.38, Windows 1.30, the 2026-11-21 audit's RD2) status `rdpGraphics`: the Group Policy settings that decide Remote
 // Desktop's picture there (true/false when set, absent when not) and its frame-rate limit when set (DWMFRAMEINTERVAL)
 const RDP_GRAPHICS_FLAGS = ['gpu', 'avc444', 'hwEncode'];
@@ -2764,6 +2764,106 @@ function normalizeMac(value) {
 // supply's last readings), its dashboard's port (for its own PC's window), when it looked. Keys it doesn't know are
 // left out (newer apps may say more).
 const HWB_LEVELS = new Set(['bad', 'warn', 'info']);
+// (1.49, the work agent 1.3) A work PC's health, read as SYSTEM: readings and findings (`checks`, as HW Blackbox's).
+// Lenient for what it doesn't know (a newer agent's fields are dropped until this server knows them), strict for what it
+// keeps: numbers in range, text cut, lists capped.
+function parseHealth(v) {
+  const bad = what => httpError(400, `health: ${what}`);
+  if (!isPlainObject(v)) throw bad('must be an object');
+  const n = (x, lo, hi) => (typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi ? x : undefined);
+  const int = (x, lo, hi) => (Number.isSafeInteger(x) && x >= lo && x <= hi ? x : undefined);
+  const text = (x, max) => { const s = statusText(x); return s ? [...s].slice(0, max).join('') : ''; };
+  const TB = 1024 ** 5;
+  const out = { at: int(v.at, Date.UTC(2000, 0, 1), now() + 86400e3) || now() };
+  if (isPlainObject(v.cpu) && n(v.cpu.load, 0, 100) !== undefined) out.cpu = { load: Math.round(v.cpu.load) };
+  if (isPlainObject(v.memory)) {
+    const used = int(v.memory.used, 0, TB), total = int(v.memory.total, 1, TB);
+    if (used !== undefined && total !== undefined && used <= total) out.memory = { used, total };
+  }
+  if (Array.isArray(v.drives)) {
+    out.drives = v.drives.slice(0, 26).filter(isPlainObject).map(d => {
+      const name = text(d.name, 8), label = text(d.label, 60), free = int(d.free, 0, 64 * TB), total = int(d.total, 1, 64 * TB);
+      return name && free !== undefined && total !== undefined && free <= total ? { name, ...(label && { label }), free, total } : null;
+    }).filter(Boolean);
+    if (!out.drives.length) delete out.drives;
+  }
+  if (Array.isArray(v.disks)) {
+    out.disks = v.disks.slice(0, 16).filter(isPlainObject).map(d => {
+      const model = text(d.model, 80);
+      if (!model) return null;
+      const media = ['SSD', 'HDD'].includes(d.media) ? d.media : 'unknown';
+      const health = ['healthy', 'warning', 'unhealthy'].includes(d.health) ? d.health : 'unknown';
+      const size = int(d.size, 1, 64 * TB), temp = int(d.temp, 1, 119), wear = int(d.wear, 0, 100), hours = int(d.hours, 0, 1e6);
+      const readErrors = int(d.readErrors, 0, 1e12), writeErrors = int(d.writeErrors, 0, 1e12);
+      return { model, media, health, ...(d.failing === true && { failing: true }), ...(size !== undefined && { size }), ...(temp !== undefined && { temp }),
+        ...(wear !== undefined && { wear }), ...(hours !== undefined && { hours }), ...(readErrors && { readErrors }), ...(writeErrors && { writeErrors }) };
+    }).filter(Boolean);
+    if (!out.disks.length) delete out.disks;
+  }
+  if (isPlainObject(v.battery) && int(v.battery.health, 1, 100) !== undefined) {
+    out.battery = { health: v.battery.health, ...(int(v.battery.cycles, 1, 1e5) !== undefined && { cycles: v.battery.cycles }) };
+  }
+  if (Array.isArray(v.antivirus)) {
+    out.antivirus = v.antivirus.slice(0, 6).filter(a => isPlainObject(a) && text(a.name, 60)).map(a => ({ name: text(a.name, 60), on: a.on === true, current: a.current !== false }));
+    if (!out.antivirus.length) delete out.antivirus;
+  }
+  if (v.restartPending === true) out.restartPending = true;
+  if (isPlainObject(v.events)) {
+    const e = {};
+    for (const k of ['days', 'hardware', 'hardwareFatal', 'disk', 'badBlocks', 'diskResets', 'corruption', 'unexpected', 'serviceCrashes']) {
+      const x = int(v.events[k], 0, 1e6);
+      if (x !== undefined) e[k] = x;
+    }
+    if (Object.keys(e).length) out.events = e;
+  }
+  if (v.checks !== undefined) {
+    if (!Array.isArray(v.checks) || v.checks.length > 12) throw bad('checks: a list of at most 12');
+    out.checks = v.checks.map(c => {
+      if (!isPlainObject(c) || !HWB_LEVELS.has(c.level)) throw bad('checks: each {"id", "level": "bad"|"warn"|"info", "title", "summary"?}');
+      const id = text(c.id, 80), title = text(c.title, 80), summary = text(c.summary, 300);
+      if (!title) throw bad('checks: each needs a title');
+      return { ...(id && { id }), level: c.level, title, ...(summary && { summary }) };
+    });
+  } else out.checks = [];
+  return out;
+}
+
+// (1.49) A work PC's findings: a new `bad` one raises the `health` alert (as HW Blackbox's: once until gone for 6 hours,
+// forgotten after 7 days gone); those already there at its first report are taken as known.
+function healthFindings(device, before) {
+  const checks = device.status?.health?.checks;
+  if (!Array.isArray(checks)) return;
+  const flags = (device.alerted ||= {});
+  const quiet = !isPlainObject(flags.health) && before;
+  const known = isPlainObject(flags.health) ? flags.health : {};
+  const t = now();
+  const badOnes = new Map(checks.filter(c => c.level === 'bad').map(c => [c.id || c.title, c]));
+  const fresh = [];
+  for (const [key, c] of badOnes) {
+    const k = known[key];
+    if (k && !(k.gone && t - k.gone >= HWB_REARM_MS)) { delete k.gone; continue; }
+    known[key] = { at: t };
+    fresh.push(c);
+  }
+  for (const [key, k] of Object.entries(known)) {
+    if (badOnes.has(key)) continue;
+    if (!k.gone) k.gone = t;
+    else if (t - k.gone > HWB_FORGET_MS) delete known[key];
+  }
+  flags.health = known;
+  if (!fresh.length) return;
+  const n = fresh.length;
+  if (quiet) {
+    log.info(`${device.name}: ${n} health problem${n === 1 ? '' : 's'} on its page already ${n === 1 ? 'is' : 'are'} taken as known (no alert until gone and back)`);
+    return;
+  }
+  const one = c => `${c.title}${c.summary ? ` (${c.summary})` : ''}`;
+  const text = `${device.name}: ${n === 1 ? one(fresh[0]) : `${n} problems: ${fresh.map(one).join('; ')}`}`;
+  const logText = `${device.name}'s health: ${n === 1 ? 'a problem' : `${n} problems`} (its Device info says which)`;
+  if (alertSettings().health) raiseAlert('health', device.id, 'warn', text, { logText, title: 'Health' });
+  else log.warn(logText);
+}
+
 function parseHwBlackbox(v) {
   const bad = () => httpError(400, 'hwBlackbox must be {"version", "counts"?, "checks"?: [{"level": "bad"|"warn"|"info", "title", "summary"?, "id"?}], "powerOff"?: {"up", "down"?, "why"?, "rails"?}, "port"?, "at"?}');
   if (!isPlainObject(v)) throw bad();
@@ -3007,6 +3107,8 @@ function parseStatus(body) {
       out.sites = list;
     } else if (key === 'hwBlackbox') {
       out.hwBlackbox = parseHwBlackbox(value); // (1.35)
+    } else if (key === 'health') {
+      out.health = parseHealth(value); // (1.49)
     } else if (key === 'phone') {
       out.phone = parsePhone(value); // (1.45)
     } else if (key === 'rdpGraphics') {
@@ -3038,7 +3140,7 @@ function parseStatus(body) {
 
 // What other devices see of a status report (no MAC addresses).
 function publicStatus(status) {
-  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, hostname, at } = status;
+  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, hostname, health, at } = status;
   return {
     ...(battery && { battery }), ...(storage && { storage }), ...(os && { os }),
     ...(remoteControl !== undefined && { remoteControl }), ...(locked !== undefined && { locked }), ...(update && { update }),
@@ -3051,6 +3153,7 @@ function publicStatus(status) {
     ...(rdpGraphics && { rdpGraphics }), // (1.38) how Remote Desktop's picture is set up there (the audit's RD2)
     ...(phone && { phone }), // (1.45) a phone's health (Android 1.24)
     ...(hostname && { hostname }), // (1.48)
+    ...(health && { health }), // (1.49) a work PC's health
     at: at || 0,
   };
 }
@@ -3068,6 +3171,11 @@ function describeStatus(status) {
   if (status.hwBlackbox) { // (1.35) counts only: its findings' words stay out of the log
     const c = status.hwBlackbox.counts || {};
     parts.push(`HW Blackbox ${status.hwBlackbox.version}${c.bad || c.warn ? ` (${[c.bad && `${c.bad} problem${c.bad === 1 ? '' : 's'}`, c.warn && `${c.warn} warning${c.warn === 1 ? '' : 's'}`].filter(Boolean).join(', ')})` : ''}`);
+  }
+  if (status.health) { // (1.49) counts only
+    const cs = status.health.checks || [];
+    const nb = cs.filter(c => c.level === 'bad').length, nw = cs.filter(c => c.level === 'warn').length;
+    parts.push(`health${nb || nw ? ` (${[nb && `${nb} problem${nb === 1 ? '' : 's'}`, nw && `${nw} warning${nw === 1 ? '' : 's'}`].filter(Boolean).join(', ')})` : ': fine'}`);
   }
   if (status.phone) parts.push(`phone health${status.phone.battery?.tempC !== undefined ? ` (battery ${status.phone.battery.tempC} °C)` : ''}`); // (1.45; no app names)
   if (status.remoteControl !== undefined) parts.push(`remote control ${status.remoteControl ? 'allowed' : 'off'}`);
@@ -3154,6 +3262,7 @@ async function putStatus(req, res, _m, url) {
   await rcStatusFrom(device, req, url, changes);
   const first = !device.status;
   const hwbBefore = Boolean(device.status?.hwBlackbox); // (1.39) its findings were on its page already
+  const healthBefore = Boolean(device.status?.health); // (1.49)
   const allowed = device.status?.remoteControl === true;
   const commandsWere = device.status?.commands === true; // (1.32)
   const collectWas = device.status?.collect === true; // (1.41)
@@ -3184,6 +3293,7 @@ async function putStatus(req, res, _m, url) {
   checkStatusAlerts(device);
   if (changes.hwBlackbox) hwbReported(device); // (1.35.1) a power loss's alert may be waiting for it
   if (changes.hwBlackbox) hwbFindings(device, hwbBefore); // (1.39, the audit's F9) a new problem alerts
+  if (changes.health) healthFindings(device, healthBefore); // (1.49) a work PC's new problem alerts
   if (changes.phone) phoneReported(device); // (1.45) a sample for its chart; its findings, a new problem alerts
   persistDevices();
   broadcastDevicesThrottled();
@@ -3408,14 +3518,14 @@ function alertSettings() {
 }
 
 // (1.39) logText: what the log says instead of the text (HW Blackbox's findings: their words stay out of the log).
-function raiseAlert(kind, deviceId, level, text, { logText = '' } = {}) {
+function raiseAlert(kind, deviceId, level, text, { logText = '', title = '' } = {}) {
   text = statusText(String(text)).slice(0, 1000); // (1.25, security review L-3: one line in the log and in ntfy, whatever a device sent)
   const alert = { id: crypto.randomBytes(6).toString('hex'), kind, device: deviceId || null, level, text, at: now() };
   alerts.unshift(alert);
   if (alerts.length > MAX_ALERTS) alerts.length = MAX_ALERTS;
   persistAlerts();
   broadcast('alert', alert);
-  inboxFromBeam(alert); // (1.33) in the alerts inbox too, as "Beam"
+  inboxFromBeam(alert, title); // (1.33) in the alerts inbox too, as "Beam" ((1.49) with its own title when given)
   (level === 'warn' ? log.warn : log.info)(`Alert: ${logText ? statusText(String(logText)).slice(0, 300) : text}`);
   ntfyPost({ title: level === 'warn' ? 'Beam alert' : 'Beam', message: text, tags: [level === 'warn' ? 'warning' : 'information_source'], priority: level === 'warn' ? 4 : 3 });
   return alert;
@@ -4843,9 +4953,9 @@ const ALERT_TITLES = {
   phone: 'Phone', // (1.45) a phone's health
 };
 
-function inboxFromBeam(alert) {
+function inboxFromBeam(alert, given = '') {
   try {
-    const title = ALERT_TITLES[alert.kind] || 'Beam';
+    const title = given || ALERT_TITLES[alert.kind] || 'Beam';
     addInboxAlert(BEAM_SENDER, { title, text: inboxLib.multiline(alert.text), priority: alert.level === 'warn' ? 4 : 3, ...(alert.level === 'warn' && { emojis: '⚠️' }) });
   } catch (err) { log.warn(`The inbox didn't take Beam's alert: ${err.message}`); }
 }
@@ -9331,6 +9441,7 @@ const FEATURES = [
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
+  'work-health', // (1.49.0: status `health`: a work PC's readings and findings from the work agent 1.3; a new bad finding: the `health` alert)
   'device-notifications', // (1.48.0: device setting `notifications`: all | alerts | none (PUT /api/devices/{id}/settings, a trusted sign-in); status `hostname`)
   'monitor-feed', // (1.48.0: read-only feeds for another program (a building monitor): `bm_` keys (POST/DELETE /api/work/feeds), GET /api/monitor)
   'inbox-sequence', // (1.48.0: the inbox's ntfy sequence ids (an update replaces the alert), /notify/<topic>/<seq>/clear and DELETE, http actions: POST /api/inbox/alerts/{id}/actions/{n})

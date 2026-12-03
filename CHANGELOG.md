@@ -12,6 +12,21 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.49.0 (2026-12-03): a work PC's health
+
+**Versions:** server 1.49.0; the work agent 1.3.0; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0
+unchanged.
+
+- **A work PC's health** (the work agent 1.3, read as SYSTEM with each status report): processor load, memory, every
+  drive's free space, each disk's health (Windows' storage check, SMART's failure prediction, temperature, wear, hours,
+  errors), a laptop battery's wear, the antivirus Windows knows, a restart waiting, and the last 7 days of hardware
+  (WHEA), disk and service-crash records; then its findings (problems, warnings, worth a look). In the PC's Device info
+  (Health) and on its Work PCs card (the worst finding). A new problem raises the `health` alert (the same switch as HW
+  Blackbox's; "Health" in the inbox). Status `health`, feature `work-health`; the monitor feed has it too.
+- The enrollment key's second look at Tailscale (1.48) asks Tailscale itself, past the client's cached answer (Light
+  Beam's CI caught it refusing a machine tagged a moment before).
+- The work agent: a pointer that draws nothing (an app's invisible one) is sent as Windows' arrow.
+
 ## 1.48.0 (2026-12-03): quiet PCs, a read-only feed, smoother work PC control
 
 **Versions:** server 1.48.0; the work agent 1.2.0; the Windows app 1.38.0; the Android app 1.27.0; Beam for Linux 1.9.0
