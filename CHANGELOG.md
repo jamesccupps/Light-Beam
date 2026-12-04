@@ -12,6 +12,17 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.51.1 (2026-12-04): a work PC's picture stayed black
+
+**Versions:** the web app only (no server restart); the server stays 1.51.0, the work agent 1.4.1, the Windows app
+1.39.0, the Android app 1.28.0 and Beam for Linux 1.9.0.
+
+- Controlling a work PC showed a black screen once its agent sent H.264 (1.50's faster picture). Windows' encoder
+  splits each picture into slices (one per processor core); noVNC's parser gave the decoder each slice as a frame of
+  its own, the decoder made nothing of them, and the screen waited for good for a picture that never came (the
+  sharp JPEG pictures behind it too). The viewer now gives noVNC a picture's slices together (noVNC itself is
+  unchanged).
+
 ## 1.51.0 (2026-12-04): the Building row
 
 **Versions:** server 1.51.0; the work agent 1.4.1, the Windows app 1.39.0, the Android app 1.28.0 and Beam for Linux

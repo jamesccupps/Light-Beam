@@ -4,6 +4,28 @@
 // first. Like the PCs' viewer (remote.js) this page stores nothing but the picture choice per computer (2026-10-21):
 // the identity is read, never written.
 import RFB from './novnc/core/rfb.js';
+import { H264Parser } from './novnc/core/decoders/h264.js';
+
+// (1.51.1) A picture's slices go to the decoder together. Windows' H.264 encoder (the work agent 1.4) splits each picture
+// into slices (one per processor core); noVNC's parser passed each slice as a frame of its own, the decoder made
+// nothing of them and the display waited for good (a black screen). A new picture starts at an access unit delimiter,
+// an SPS or PPS, or a slice whose first macroblock is 0 (ue(v) 0: its first bit set); noVNC itself stays unchanged.
+H264Parser.prototype.parse = function parsePicture() {
+  const start = this._index;
+  let key = false, slices = false;
+  while (this._index < this._data.length) {
+    const len = this._getStartSequenceLen(this._index);
+    if (!len) throw new Error('Invalid start sequence in bit stream');
+    const at = this._index + len, type = this._data[at] & 0x1f;
+    if (slices && (type === 9 || type === 7 || type === 8 || ((type === 1 || type === 5) && (this._data[at + 1] & 0x80)))) break;
+    const unit = this._parseNalUnit(at);
+    const next = this._indexOfNextNalUnit(at);
+    this._index = next === -1 ? this._data.length : next;
+    if (unit.key) key = true;
+    if (unit.slice) slices = true;
+  }
+  return start === this._index ? null : { frame: this._data.subarray(start, this._index), key };
+};
 
 const vnc = {
   id: (/^#vnc=([A-Za-z0-9_-]{8,64})(?:&remote=[A-Za-z0-9_-]{8,64})?(?:&screen=\d{1,5})?$/.exec(location.hash) || [])[1] || '', // (1.49.1: + &remote=, for an app's viewer screen)
