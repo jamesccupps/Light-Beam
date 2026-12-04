@@ -9050,6 +9050,153 @@ test('1.50 the work agent 1.4 (console + test mode): collect answered as SYSTEM 
   }
 });
 
+test('1.51 the Building row: a hub’s status feed connected only after one good read (a wrong key, a hub that doesn’t answer, a bad address refused, nothing kept); read while someone looks (cut to known fields, links only to the hub’s machine), the last status kept when it goes away; its key never sent back or logged; not for work PCs; removed', async () => {
+  const KEY = `hubkey_${'k'.repeat(30)}`;
+  let hits = 0;
+  let answer = null;
+  const hub = http.createServer((req, res) => {
+    hits++;
+    if (req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); res.end('no'); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(answer));
+  });
+  await new Promise(r => hub.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${hub.address().port}`;
+  const feed = `${base}/api/status`;
+  answer = {
+    hub: 'Main Hub', site: 'work', site_label: 'Work', generated_at: '2026-12-04T14:47:12+00:00', link: `${base}/`,
+    overall: { state: 'amber', title: 'Needs a look', summary: '6 of 8 systems OK', extra: 'not kept' },
+    counts: { attention: 1, acknowledged_or_snoozed: 2, digest: 3, notes: 4 },
+    attention: [{ title: 'AHU-2 supply fan failed', detail: 'since 08:10', level: 'critical', link: `${base}/a/1`, at: '2026-12-04T13:10:00Z' }, 7],
+    tiles: [
+      { key: 'network', label: 'Network', state: 'green', word: 'OK', detail: '56 of 56 up', link: `${base}/network` },
+      { key: 'cams', label: 'Cameras', state: 'red', word: 'Down', detail: 'x'.repeat(500), link: 'http://elsewhere.example/a' },
+      { label: '', state: 'green' }, 'junk',
+    ],
+    addresses: ['192.0.2.7'],
+  };
+  const s = await startServer('building151', 8794);
+  let events = null;
+  try {
+    const own = app(s.key, 'ownpc000151', 'Owner PC', 'windows', from('100.64.51.40'));
+    assert.equal((await s.req('GET', '/api/me', { headers: own })).status, 200);
+    assert.ok((await s.req('GET', '/api/info', { headers: own })).json.features.includes('building'));
+    const get = async () => (await s.req('GET', '/api/building', { headers: own })).json;
+    assert.deepEqual(await get(), { set: false });
+    const put = body => s.req('PUT', '/api/building', { headers: json(own), body: JSON.stringify(body) });
+    let r = await put({ url: feed, key: `wrongkey_${'w'.repeat(20)}` });
+    assert.deepEqual([r.status, r.json.reason], [400, 'key'], r.body);
+    r = await put({ url: 'http://127.0.0.1:9/api/status', key: KEY });
+    assert.deepEqual([r.status, r.json.reason], [400, 'down'], r.body);
+    assert.equal((await put({ url: 'ftp://hub/api/status', key: KEY })).status, 400);
+    assert.equal((await put({ url: feed, key: 'has a space in it' })).status, 400);
+    assert.equal((await put({ url: feed })).status, 400, 'a key is needed the first time');
+    assert.deepEqual(await get(), { set: false }, 'nothing kept');
+    events = await openEvents(s.port, own);
+    await events.wait('hello');
+    r = await put({ url: feed, key: KEY });
+    assert.equal(r.status, 200, r.body);
+    await events.wait('building');
+    assert.equal(r.json.set, true);
+    assert.match(r.json.key, /^[0-9a-f]{8}$/);
+    assert.equal(r.json.by, 'Owner PC');
+    assert.ok(!r.body.includes(KEY), 'the key never comes back');
+    const st = r.json.status;
+    assert.equal(st.hub, 'Main Hub');
+    assert.equal(st.site, 'Work');
+    assert.equal(st.at, Date.parse('2026-12-04T14:47:12Z'));
+    assert.deepEqual(st.overall, { state: 'warn', title: 'Needs a look', summary: '6 of 8 systems OK' });
+    assert.deepEqual(st.counts, { attention: 1, snoozed: 2, digest: 3, notes: 4 });
+    assert.equal(st.tiles.length, 2, 'a tile without a label and junk dropped');
+    assert.deepEqual(st.tiles[0], { key: 'network', label: 'Network', word: 'OK', detail: '56 of 56 up', state: 'ok', link: `${base}/network` });
+    assert.deepEqual([st.tiles[1].state, st.tiles[1].link, st.tiles[1].detail.length], ['bad', null, 200], 'a link to another machine dropped, the detail cut');
+    assert.equal(st.attention.length, 1);
+    assert.deepEqual(st.attention[0], { title: 'AHU-2 supply fan failed', detail: 'since 08:10', where: null, state: 'bad', link: `${base}/a/1`, at: Date.parse('2026-12-04T13:10:00Z') });
+    assert.ok(!r.body.includes('192.0.2.7') && !r.body.includes('not kept'), 'only known fields');
+    // Read while someone looks: fresh for 0.4 s here, then read again
+    const before = hits;
+    await get();
+    assert.equal(hits, before, 'fresh: not read again');
+    await sleep(500);
+    answer.overall.state = 'green';
+    assert.equal((await get()).status.overall.state, 'ok');
+    assert.equal(hits, before + 1);
+    // A work PC never sees it
+    const ek = (await post(s, '/api/work/enroll', { max: 1, anyMachine: true }, own)).json.key;
+    const wh = { ...from('100.64.51.41'), 'X-Beam-Device-Id': 'workpc00151', 'X-Beam-Device': 'Front%20Desk', 'X-Beam-Platform': 'work', 'X-Beam-App-Version': '1.4.1' };
+    const login = await s.req('POST', '/api/login', { headers: json(wh), body: JSON.stringify({ secret: ek, client: 'app', deviceId: 'workpc00151' }) });
+    assert.equal(login.status, 200, login.body);
+    assert.equal((await s.req('GET', '/api/building', { headers: { ...wh, Authorization: `Bearer ${login.json.key}` } })).status, 403);
+    // The address changed, the key kept
+    r = await put({ url: `${base}/api/status?v=2` });
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.json.url, `${base}/api/status?v=2`);
+    // The hub goes away: the last status, with the reason
+    hub.close();
+    hub.closeAllConnections?.();
+    await sleep(500);
+    r = await s.req('GET', '/api/building', { headers: own });
+    assert.equal(r.json.reason, 'down', r.body);
+    assert.equal(r.json.status.overall.state, 'ok', 'the last status kept');
+    // Removed
+    assert.equal((await s.req('DELETE', '/api/building', { headers: own })).status, 204);
+    assert.deepEqual(await get(), { set: false });
+    await waitFor(() => /The Building row couldn’t read the hub: nothing answers on that port/.test(s.out), 3000);
+    assert.match(s.out, /Owner PC connected the Building row to Main Hub/);
+    assert.match(s.out, /Owner PC disconnected the Building row/);
+    assert.ok(!s.out.includes(KEY), 'the key never in the log');
+  } finally {
+    events?.close();
+    hub.close();
+    await s.stop();
+  }
+});
+
+test('1.50.1 a work agent before 1.4.1, told again about its update and not downloading it (1.5 s here): its event stream ended once, so a request stuck behind it goes through; one that starts downloading, or a 1.4.1, keeps its stream', async () => {
+  const s = await startServer('unstick1501', 8792);
+  const streams = {};
+  try {
+    const own = app(s.key, 'ownpc001501', 'Owner Laptop', 'windows', from('100.64.51.4'));
+    assert.equal((await s.req('GET', '/api/me', { headers: own })).status, 200);
+    fs.mkdirSync(s.dist, { recursive: true });
+    fs.writeFileSync(path.join(s.dist, 'BeamWork.exe'), 'MZ agent');
+    fs.writeFileSync(path.join(s.dist, 'BeamWork.exe.json'), JSON.stringify({ version: '1.4.2', sha256: '0'.repeat(64), size: 8, sig: 'x' }));
+    const r = await post(s, '/api/work/enroll', { max: 3, anyMachine: true }, own);
+    assert.equal(r.status, 201, r.body);
+    const enroll = async (id, name, version, ip) => {
+      const h = { ...from(ip), 'X-Beam-Device-Id': id, 'X-Beam-Device': encodeURIComponent(name), 'X-Beam-Platform': 'work', 'X-Beam-App-Version': version };
+      const got = await s.req('POST', '/api/login', { headers: json(h), body: JSON.stringify({ secret: r.json.key, client: 'app', deviceId: id }) });
+      assert.equal(got.status, 200, got.body);
+      return { ...h, Authorization: `Bearer ${got.json.key}` };
+    };
+    const pcs = {
+      stuck: await enroll('camsrv01501', 'Camera Server', '1.3.3', '100.64.51.10'),
+      busy: await enroll('acclap01501', 'Access Laptop', '1.4.0', '100.64.51.11'),
+      fixed: await enroll('desk0001501', 'Front Desk', '1.4.1', '100.64.51.12'),
+    };
+    for (const [k, h] of Object.entries(pcs)) {
+      streams[k] = await openEvents(s.port, h);
+      await streams[k].wait('hello');
+    }
+    for (const h of Object.values(pcs)) {
+      const put = await s.req('PUT', '/api/devices/me/status', { headers: json(h), body: JSON.stringify({ hostname: 'pc' }) });
+      assert.ok(put.status < 300, put.body);
+    }
+    for (const k of Object.keys(pcs)) await streams[k].wait('app-update', d => d?.work?.version === '1.4.2');
+    const dl = await s.req('GET', '/download/work', { headers: pcs.busy });
+    assert.equal(dl.status, 200, 'the one that downloads in time');
+    await waitFor(() => streams.stuck.closed, 6000);
+    await waitFor(() => /Camera Server didn’t start downloading its update: its event stream ended/.test(s.out), 3000);
+    await sleep(1500);
+    assert.ok(!streams.busy.closed, 'downloading: its stream stays');
+    assert.ok(!streams.fixed.closed, 'the agent 1.4.1: never ended');
+    assert.doesNotMatch(s.out, /(Access Laptop|Front Desk) didn’t start downloading/);
+  } finally {
+    for (const st of Object.values(streams)) st.close();
+    await s.stop();
+  }
+});
+
 test('1.48 the hub and quiet PCs: status hostname; a device’s notifications (all, alerts, none) set from any trusted device, its app told at once; a monitor feed key reads GET /api/monitor only (every device: status, MACs, hostname, Tailscale, history, sessions); ntfy sequence ids replace an alert, clear and delete it; http actions kept out of sight, pressed on a trusted device, sent only to the machine the app posts from; an enrollment key asks Tailscale again before refusing', async () => {
   const IP = { laptop: '100.64.94.20', shop: '100.64.94.21', hub: '100.64.94.30', acc: '100.64.94.40' };
   const ts = await fakeTailscale({

@@ -805,7 +805,9 @@ const BUDGETS = [
   // on purpose to 195 (the first screen is still 183 ms cold); loading settings.js, commands.js, sites.js and inbox.js
   // when first opened is an idea for later. (1.46) 1.36–1.46 (Weather, phone health, files in remote control, work PCs'
   // work.js) to 195.6: raised on purpose to 205; loading the pages only when first opened is still the idea for later.
-  ['static', 'first open: compressed KB', r => r.static?.['sent KB (compressed)'], '<=', 205],
+  // (1.51) the Building row's row and status in work.js (+~2 KB; its view, the #work summary and its Settings card are
+  // building.js, loaded when first shown): 207.0 at 1.51, raised on purpose to 208.
+  ['static', 'first open: compressed KB', r => r.static?.['sent KB (compressed)'], '<=', 208],
   ['keepalive', 'connection reused after 30 s idle', r => (row(r.keepalive, 'idle before request', '30 s')?.['connection reused'] === 'yes' ? 1 : row(r.keepalive, 'idle before request', '30 s') ? 0 : undefined), '>=', 1],
 ];
 

@@ -1247,6 +1247,58 @@ export default function register(test) {
     eq(page.errors, [], 'no page errors');
   });
 
+  test('The Building row (1.51): Settings → Work PCs → Building connects a hub’s status feed; the row under All devices shows its state and opens its view (the overall state, what’s waiting, the tiles); the #work page’s summary opens when something needs a look; removed, the row goes', async ctx => {
+    const KEY = `hubkey_${'b'.repeat(28)}`;
+    const { createServer } = await import('node:http');
+    const hub = createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); res.end(); return; }
+      const base = `http://127.0.0.1:${hub.address().port}`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ hub: 'Main Hub', site_label: 'Work', generated_at: new Date().toISOString(), link: `${base}/`,
+        overall: { state: 'amber', title: 'Needs a look', summary: '7 of 8 systems OK' }, counts: { attention: 1, acknowledged_or_snoozed: 2 },
+        attention: [{ title: 'AHU-2 supply fan failed', detail: 'since 08:10', level: 'critical' }],
+        tiles: [{ key: 'network', label: 'Network', state: 'green', word: 'OK', detail: '56 of 56 up', link: `${base}/network` }, { key: 'cameras', label: 'Cameras', state: 'amber', word: 'Check', detail: '53 of 54 up' }] }));
+    });
+    await new Promise(r => hub.listen(0, '127.0.0.1', r));
+    const feed = `http://127.0.0.1:${hub.address().port}/api/status`;
+    let page = null;
+    try {
+      page = await ctx.signedIn();
+      await page.waitFor(`serverHas('building') && me.trusted === true`, 8000, 'the server offers it');
+      await page.evaluate(`(openSettings('work'), true)`);
+      await page.waitFor(`[...document.querySelectorAll('#settingsDlg h4')].some(h => h.textContent === 'Building')`, 8000, 'Settings → Work PCs → Building');
+      await page.waitFor(`typeof openBuildingSetup === 'function' && [...document.querySelectorAll('#settingsDlg button')].some(b => b.textContent === 'Connect…')`, 8000, 'building.js loaded: its card');
+      await page.evaluate(`(openBuildingSetup(null), true)`);
+      await page.evaluate(`(() => { const [u, k] = document.querySelectorAll('#genDlg input'); u.value = ${JSON.stringify(feed)}; k.value = ${JSON.stringify(KEY)}; [...document.querySelectorAll('#genDlg button')].find(b => b.textContent === 'Connect').click(); return true; })()`);
+      await page.waitFor(`buildingState?.set === true && !!document.querySelector('[data-conv="building"]')`, 8000, 'the row');
+      const row = await page.evaluate(`(() => { const b = document.querySelector('[data-conv="building"]'); return [b.querySelector('.conv-name').textContent, b.querySelector('.conv-time').textContent, b.querySelector('.conv-preview').textContent]; })()`);
+      eq(row, ['Main Hub', 'Check', '1 waiting on you · 7 of 8 systems OK']);
+      eq(await page.evaluate(`[...document.querySelectorAll('#settingsDlg .set-card')].some(c => /Main Hub/.test(c.textContent) && !c.textContent.includes(${JSON.stringify(KEY)}))`), true, 'Settings shows it, never the key');
+      await page.evaluate(`($('#settingsDlg').close(), document.querySelector('[data-conv="building"]').click(), true)`);
+      await page.waitFor(`document.querySelectorAll('#workPanel .bld-tile').length === 2`, 6000, 'its view');
+      const view = await page.evaluate(`(() => ({
+        name: $('#threadName').textContent,
+        overall: document.querySelector('#workPanel .bld-overall').className,
+        waiting: [...document.querySelectorAll('#workPanel .bld-list li')].map(li => li.textContent),
+        tiles: [...document.querySelectorAll('#workPanel .bld-tile')].map(t => [t.tagName, t.querySelector('strong').textContent, t.querySelector('.bld-word').textContent]),
+        active: document.querySelector('[data-conv="building"]').classList.contains('active'),
+      }))()`);
+      eq(view.name, 'Main Hub');
+      assert(/\bbs-warn\b/.test(view.overall), view.overall);
+      assert(/^AlertAHU-2 supply fan failed since 08:10/.test(view.waiting[0] || ''), JSON.stringify(view.waiting));
+      eq(view.tiles, [['BUTTON', 'Network', 'OK'], ['DIV', 'Cameras', 'Check']], 'a tile with a link opens it on the hub');
+      eq(view.active, true);
+      const onPage = await page.evaluate(`(() => { const d = buildingOnPage()[0]; return [d.tagName, d.open, d.querySelector('summary').textContent, d.querySelectorAll('button').length]; })()`);
+      eq(onPage, ['DETAILS', true, 'CheckMain Hub1 waiting on you', 0], 'the #work page: open (something to look at), no links');
+      await page.evaluate(`api('api/building', { method: 'DELETE' }).then(() => true)`);
+      await page.waitFor(`buildingState?.set === false && !document.querySelector('[data-conv="building"]')`, 8000, 'the row goes (the building event)');
+      eq(page.errors, [], 'no page errors');
+    } finally {
+      hub.close();
+      if (page) await page.evaluate(`api('api/building', { method: 'DELETE' }).then(() => true, () => true)`).catch(() => {});
+    }
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

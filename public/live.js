@@ -95,6 +95,7 @@ function connect() {
   on('sites', onSitesEvent); // (1.31: the Sites list reads it again while open)
   on('inbox', onInboxEvent); // (1.33) the alerts inbox
   on('inbox-changed', onInboxChanged);
+  on('building', () => { if (typeof loadBuilding === 'function') loadBuilding(true); }); // (1.51) the Building row
   on('inbox-read', onInboxRead);
   on('hello', () => { if (alertsBox.loaded) loadInbox(); }); // (what came while the stream was away)
   on('rc-sessions', onRcSessions); // (who controls which PC, for Settings; the viewer has its own stream: remote.js)

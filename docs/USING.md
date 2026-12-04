@@ -185,6 +185,11 @@ with how many are online). Each one's Device info has:
 - **Read-only feeds** (Beam 1.48): Settings → Work PCs → **New feed key…** gives a program that watches your PCs (a
   building or network monitor) a key for `<your Beam>/api/monitor` (`Authorization: Bearer <key>`): every device's
   state, health, MACs, hostname, Tailscale and recent history, read only. Remove the key and it stops at once.
+- **The Building row** (Beam 1.51): your building's monitoring hub can give Beam its own status. On the hub, make
+  its status feed key; in Beam, Settings → Work PCs → **Building** → **Connect…**: the feed's address and the key.
+  Beam checks them once with the hub, keeps the key on its server (never shown again, never in its log), and shows
+  a **Building** row under All devices: the hub's overall state and what's waiting on you; it opens the hub's tiles
+  (a tile opens its page on the hub). Beam reads the hub only while you look. On the phone it's on top of Work PCs.
 - Its agent updates itself from your Beam, signed like the Windows app's updates.
 
 **Adding work PCs** (1.46.1): Settings → Work PCs → **Add work PCs…** makes one command for all of them. Give it

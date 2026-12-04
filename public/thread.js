@@ -170,6 +170,7 @@ function renderSidebar() {
       cursor = placeInboxRow(list, placePhoneRow(list, cursor));
       if (typeof placeWeatherRow === 'function') cursor = placeWeatherRow(list, cursor);
       if (typeof placeWorkRow === 'function') cursor = placeWorkRow(list, cursor); // (1.46)
+      if (typeof placeBuildingRow === 'function') cursor = placeBuildingRow(list, cursor); // (1.51)
     }
   }
   // First start with nothing saved: say the devices are on their way instead of showing "All devices" alone.

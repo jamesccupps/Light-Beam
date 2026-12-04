@@ -1121,6 +1121,26 @@ on every device, opening LocalCast's own page as it is. Beam doesn't change Loca
 | `GET /api/weather` | `{ "url", "how": "found"\|"set"\|"env", "at", "summaryAt", "name", "locale", "units": "imperial"\|"metric", "now": { "temp", "feels", "text", "kind", "day", "age" }, "today": { "hi", "lo", "pop" }, "hazards": [{ "title", "kind", "official"? }], "error"? }`; `{ "url": null, "off" }` when there's none. Temperatures in °C as LocalCast gives them (`units` says how its page shows them); read at most once a minute (one read for many asks); a read that fails keeps the last summary, with `error` (in words). Trusted sign-ins (`403 trusted`), as the Sites list |
 | `PATCH /api/settings { "weather": { "url" } \| false \| null }` | Trusted sign-ins; `url` http(s) without a user name or password (`400`); `null` finds it among the Sites again; `409` when `BEAM_WEATHER_URL` sets it. `GET /api/settings` → `weather: { url, how, off, fixed }` |
 
+### The Building row (1.51)
+Feature `building`. A building's monitoring hub (its own web page on the tailnet) can give a read-only status feed:
+`GET <its address>` with `Authorization: Bearer <its key>`. Beam reads it for the Building row while someone looks
+(at most every 30 s, one read for many asks) and keeps only the known fields: `hub`, `site_label` (or `site`),
+`link`, `generated_at`, `overall { state, title, summary }`, `counts { attention, acknowledged_or_snoozed, digest,
+notes }`, `tiles [{ key, label, word, detail, state, link }]` (24 at most) and `attention` (50 at most: `title`, or
+`label`/`name`/`summary`/`text`; `detail`/`message`/`body`; `where`/`system`/`source`/`site`; `state`/`level`/
+`severity`; `link`/`url`; `at`/`since`/`raised_at`/`created_at`/`time`). States become `ok` (ok, green, good, up,
+clear), `warn` (amber, yellow, warning, check, degraded…), `bad` (red, critical, error, alarm, down, failed…) or
+`unknown`; an attention item is never `ok`. Text is one line, cut to size; a link is kept only on the hub's own
+machine (http or https).
+
+| Method & path | Result |
+|---|---|
+| `GET /api/building` | `{ "set": false }`, or `{ "set": true, "url", "key" (8 hex: the key's fingerprint, never the key), "since", "by", "checkedAt", "statusAt", "status": { "hub", "site", "link", "at", "overall", "tiles", "attention", "counts": { "attention", "snoozed", "digest", "notes" } } \| null, "error"?, "reason"? }`. A read that fails keeps the last status, with `error` (in words) and `reason` (`key`: the hub refused it, `down`: no answer, `answer`: not a status). Trusted sign-ins (`403 trusted`); never a work PC |
+| `PUT /api/building { "url", "key"? }` | Trusted, lasting sign-ins. `url` http(s) without a user name or password; `key` printable, 8-200 characters, no spaces (left out: the one set stays). Read once first: `400` with `reason` `key`, `down` or `answer` when that fails, and nothing is kept. `200` as GET; the `building` event to trusted sign-ins |
+| `DELETE /api/building` | Forgets the address and the key (`204`); the `building` event |
+
+The key stays on the server (settings.json): never in an answer, an event or the log.
+
 ### Items
 | Method & path | Result |
 |---|---|

@@ -33,6 +33,7 @@ const appsLib = require('./lib/apps');
 const sharesLib = require('./lib/shares');
 const sitesLib = require('./lib/sites'); // (1.31)
 const weatherLib = require('./lib/weather'); // (1.36)
+const buildingLib = require('./lib/building'); // (1.51)
 const { thumbDims } = require('./lib/imagesize'); // (1.34.1: shared with Beam Family)
 const inboxLib = require('./lib/inbox'); // (1.33) what apps post to the alerts inbox
 const ws = require('./lib/websocket');
@@ -579,6 +580,7 @@ function validateSettings(obj) {
   if (!Array.isArray(out.knownHosts)) out.knownHosts = [];
   // (1.19) a Windows build going out one PC first
   if (out.rollout !== undefined && !(isPlainObject(out.rollout) && typeof out.rollout.version === 'string' && typeof out.rollout.sha256 === 'string' && Number.isFinite(out.rollout.since))) delete out.rollout;
+  if (out.building !== undefined && !(isPlainObject(out.building) && typeof out.building.url === 'string' && typeof out.building.key === 'string')) delete out.building; // (1.51)
   return out;
 }
 
@@ -2610,6 +2612,91 @@ async function getWeather(req, res, _m, url) {
   send(res, 200, { url: src.url, how: src.how, at: c.at, summaryAt: c.summaryAt, ...(c.summary || {}), ...(c.error && { error: c.error }) }, { 'Cache-Control': 'no-store' });
 }
 
+// ---------------------------------------------------------------- the building (1.51)
+// The hub's own status as a Building row (the user's list for work PCs, item 12; the hub made a "Status feed key" for
+// it: "Copy it into Beam now"). Settings → Work PCs takes the feed's address and key (a trusted, lasting sign-in), read
+// once before they're kept. The key stays in settings.json: never sent to a device (a fingerprint tells which one is
+// set), never in the log. The feed is read only while someone looks (BUILDING_FRESH_MS), one read at a time; a read
+// that fails keeps the last status, with the reason. What's kept of it: lib/building.js.
+const BUILDING_FRESH_MS = FAST_TIMEOUTS ? 400 : 30e3;
+const BUILDING_TIMEOUT_MS = FAST_TIMEOUTS ? 2000 : 10e3;
+let buildingCache = null; // { url, print, at, status, statusAt, error, reason }
+let buildingReading = null; // { url, print, promise }
+const buildingPrint = key => sha256hex(`beam-building\n${key}`).slice(0, 8);
+
+function buildingNow(b) {
+  const print = buildingPrint(b.key);
+  if (buildingCache?.url === b.url && buildingCache.print === print && now() - buildingCache.at < BUILDING_FRESH_MS) return buildingCache;
+  if (buildingReading?.url === b.url && buildingReading.print === print) return buildingReading.promise;
+  const promise = buildingLib.read(outbound.request, b.url, b.key, { timeout: BUILDING_TIMEOUT_MS })
+    .then(status => ({ url: b.url, print, at: now(), status, statusAt: now(), error: null }), err => {
+      const kept = buildingCache?.url === b.url ? buildingCache : null;
+      logOnce(`building ${err.kind || 'down'}`, `The Building row couldn’t read the hub: ${err.message}`, n => `The Building row couldn’t read the hub ${n} more times`);
+      return { url: b.url, print, at: now(), status: kept?.status || null, statusAt: kept?.statusAt || null, error: err.message, reason: err.kind || 'down' };
+    })
+    .then(c => {
+      if (settings.building?.url === c.url && buildingPrint(settings.building.key) === c.print) buildingCache = c;
+      return c;
+    })
+    .finally(() => { if (buildingReading?.promise === promise) buildingReading = null; });
+  buildingReading = { url: b.url, print, promise };
+  return promise;
+}
+
+const buildingAnswer = (b, c) => ({
+  set: true, url: b.url, key: buildingPrint(b.key), since: b.since || null, by: b.by || null,
+  checkedAt: c.at, statusAt: c.statusAt, status: c.status, ...(c.error && { error: c.error, reason: c.reason }),
+});
+const buildingChanged = () => broadcast('building', { at: now() }, null, c => c.trusted);
+
+// GET /api/building: { set: false }, or { set, url, key (its fingerprint), since, by, checkedAt, statusAt, status: { hub,
+// site, link, at, overall, tiles, attention, counts } | null, error?, reason? }. Trusted sign-ins: it's the site's state.
+async function getBuilding(req, res) {
+  if (!isTrusted(authOf(req))) throw notTrusted('see the building');
+  const b = settings.building;
+  if (!b?.url || !b?.key) return send(res, 200, { set: false }, { 'Cache-Control': 'no-store' });
+  send(res, 200, buildingAnswer(b, await buildingNow(b)), { 'Cache-Control': 'no-store' });
+}
+
+// PUT /api/building { url, key? }: the feed's address and key (left out: the one set stays), read once first: 400 with
+// `reason` key | down | answer when that fails, and nothing is kept.
+async function putBuilding(req, res, _m, url) {
+  if (!isTrusted(authOf(req))) throw notTrusted('connect the Building row');
+  requireLasting(req, url, 'connect the Building row');
+  const body = await readJson(req);
+  const feed = sitesLib.parseSiteUrl(body.url);
+  if (!feed) throw httpError(400, 'url must be the hub’s feed address (http or https)');
+  const key = body.key == null ? settings.building?.key : body.key;
+  if (typeof key !== 'string' || !buildingLib.KEY.test(key)) throw httpError(400, body.key == null ? 'key is needed: the hub’s status feed key' : 'key must be the hub’s status feed key, as the hub shows it');
+  let status;
+  try {
+    status = await buildingLib.read(outbound.request, feed, key, { timeout: BUILDING_TIMEOUT_MS });
+  } catch (err) {
+    throw httpError(400, `The hub didn’t take it: ${err.message}`, { reason: err.kind || 'down' });
+  }
+  const who = resolveAlias(deviceIdOf(req, url) || '');
+  settings.building = { url: feed, key, since: now(), by: who && devices[who] ? devices[who].name : null };
+  persistSettings();
+  buildingCache = { url: feed, print: buildingPrint(key), at: now(), status, statusAt: now(), error: null };
+  log.info(`${whoName(who, 'A device')} connected the Building row to ${status.hub || 'a hub'}`);
+  buildingChanged();
+  send(res, 200, buildingAnswer(settings.building, buildingCache));
+}
+
+// DELETE /api/building: the Building row goes (the key with it). 204.
+async function deleteBuilding(req, res, _m, url) {
+  if (!isTrusted(authOf(req))) throw notTrusted('disconnect the Building row');
+  requireLasting(req, url, 'disconnect the Building row');
+  if (settings.building) {
+    delete settings.building;
+    persistSettings();
+    buildingCache = null;
+    log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''), 'A device')} disconnected the Building row`);
+    buildingChanged();
+  }
+  send(res, 204);
+}
+
 // GET /api/sites: { sites, checking, checkedAt }. A check starts when the last one is older than SITES_FRESH_MS.
 async function getSites(req, res, _m, url) {
   sitesCaller(req, url);
@@ -3343,6 +3430,21 @@ function reofferWorkUpdate(device) {
   workReoffered.set(device.id, now());
   log.info(`${device.name} still runs the work agent ${device.appVersion}: told again about ${offered}`);
   sendTo(new Set([device.id]), 'app-update', { work: { version: offered } });
+  unstickWorkAgent(device, now());
+}
+
+// (1.50.1) An agent before 1.4.1 had .NET's 2 connections per server: a request made while both were busy could go down
+// its event stream's connection, behind the stream, and wait there for good (its 1.3.4 and 1.4.0 downloads did). Told
+// about its update and not downloading 20 s later: its stream is ended once, so what waits behind it goes through.
+const workDownloadAt = new Map(); // device id -> when it last began downloading the work agent
+function unstickWorkAgent(device, toldAt) {
+  if (versionAtLeast(device.appVersion, '1.4.1')) return;
+  setTimeout(() => {
+    if ((workDownloadAt.get(device.id) || 0) >= toldAt) return;
+    let ended = 0;
+    for (const c of clients) if (c.kind === 'app' && c.deviceId && resolveAlias(c.deviceId) === device.id) { c.res.end(); ended++; }
+    if (ended) log.info(`${device.name} didn’t start downloading its update: its event stream ended so a request stuck behind it goes through`);
+  }, FAST_TIMEOUTS ? 1500 : 20_000).unref();
 }
 
 // PUT /api/devices/me/name { name } (1.23.2): a Linux computer renamed in Beam's window there (a browser linked to its
@@ -9001,6 +9103,7 @@ async function downloadApp(req, res, [platform]) {
   if (!fs.existsSync(file)) return send(res, 404, { error: `The ${platform} app hasn't been built yet` });
   if (req.method !== 'HEAD' && !/^bytes=[1-9]/.test(req.headers.range || '')) {
     const url = new URL(req.url, 'http://beam');
+    if (platform === 'work' && deviceIdOf(req, url)) workDownloadAt.set(resolveAlias(deviceIdOf(req, url)), now()); // (1.50.1)
     const version = readJsonQuiet(`${file}.json`)?.version || '?';
     log.info(`${whoName(deviceIdOf(req, url), `A device at ${describeWhereSync(req)}`)} is downloading the ${APP_LABEL[platform]} app ${version}`);
   }
@@ -9503,6 +9606,7 @@ const FEATURES = [
   'hw-blackbox', // (1.35.0: status `hwBlackbox`, HW Blackbox's findings where a PC runs it)
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
+  'building', // (1.51.0: GET/PUT/DELETE /api/building (a building hub's status feed for the Building row), the `building` event)
   'rdp-graphics', // (1.38.0: status `rdpGraphics`, how Remote Desktop's picture is set up on a PC; the 2026-11-21 audit's RD2)
   'work-health', // (1.49.0: status `health`: a work PC's readings and findings from the work agent 1.3; a new bad finding: the `health` alert)
   'device-notifications', // (1.48.0: device setting `notifications`: all | alerts | none (PUT /api/devices/{id}/settings, a trusted sign-in); status `hostname`)
@@ -10983,6 +11087,9 @@ const routes = [
   ['GET', '/api/setup', getSetup],
   ['GET', '/api/sites', getSites], // (1.31)
   ['GET', '/api/weather', getWeather], // (1.36) LocalCast's weather for the Weather row
+  ['GET', '/api/building', getBuilding], // (1.51) the hub's status for the Building row
+  ['PUT', '/api/building', putBuilding],
+  ['DELETE', '/api/building', deleteBuilding],
   ['POST', '/api/sites', addSite],
   ['POST', '/api/sites/check', checkSitesNow],
   ['PATCH', '/api/sites/([A-Za-z0-9_-]{8,64}(?:\\.\\d{1,5})?)', editSite],

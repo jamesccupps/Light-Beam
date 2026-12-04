@@ -31,6 +31,10 @@ namespace BeamWork
         {
             this.cfg = cfg;
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            // (1.4.1) .NET Framework allows 2 connections per server unless told: the event stream holds one, and a request
+            // made while both were busy went down the stream's own connection, behind it, and waited there for good (the
+            // 1.3.4 and 1.4.0 downloads, 2026-12-04). 16, as Beam.exe.
+            if (ServicePointManager.DefaultConnectionLimit < 16) ServicePointManager.DefaultConnectionLimit = 16;
             http = new HttpClient(new HttpClientHandler { UseCookies = false, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate });
             http.Timeout = Timeout.InfiniteTimeSpan;
         }
@@ -93,14 +97,31 @@ namespace BeamWork
             return http.SendAsync(Make(HttpMethod.Get, path, null), HttpCompletionOption.ResponseHeadersRead, ct);
         }
 
-        // A file from Beam into `dest` (an update).
+        // A file from Beam into `dest` (an update, an app). (1.4.1) Its answer starts within a minute and no piece takes
+        // longer: a download that waits for good never holds up the next update check again.
         public async Task Download(string path, string dest, CancellationToken ct)
         {
-            using (var res = await Open(path, ct).ConfigureAwait(false))
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode, res.ReasonPhrase, null);
-                using (var src = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using (var file = File.Create(dest)) await src.CopyToAsync(file, 81920, ct).ConfigureAwait(false);
+                cts.CancelAfter(TimeSpan.FromSeconds(60));
+                using (var res = await Open(path, cts.Token).ConfigureAwait(false))
+                using (cts.Token.Register(() => { try { res.Dispose(); } catch { } }))
+                {
+                    if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode, res.ReasonPhrase, null);
+                    using (var src = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var file = File.Create(dest))
+                    {
+                        var buf = new byte[81920];
+                        for (;;)
+                        {
+                            cts.CancelAfter(TimeSpan.FromSeconds(60));
+                            int n = await src.ReadAsync(buf, 0, buf.Length, cts.Token).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            await file.WriteAsync(buf, 0, n).ConfigureAwait(false);
+                        }
+                    }
+                    cts.Token.ThrowIfCancellationRequested();
+                }
             }
         }
     }

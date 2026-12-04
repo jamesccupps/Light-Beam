@@ -12,6 +12,31 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.51.0 (2026-12-04): the Building row
+
+**Versions:** server 1.51.0; the work agent 1.4.1, the Windows app 1.39.0, the Android app 1.28.0 and Beam for Linux
+1.9.0 unchanged (the Windows app shows the web app's row; the Android app's Work PCs screen shows it on top).
+
+- **The Building row:** a building's monitoring hub that gives a read-only status feed (`Authorization: Bearer
+  <key>`) shows in Beam as a row under All devices: the hub's overall state and what's waiting on you, opening its
+  tiles (each opens its page on the hub). Connected in Settings → Work PCs → Building (the feed's address and key,
+  checked once with the hub). Beam reads the feed only while someone looks, keeps only the fields it knows, keeps
+  links only to the hub's own machine, and never sends the key to a device or writes it in its log. Trusted sign-ins
+  only; never a work PC. `GET/PUT/DELETE /api/building`, the `building` event.
+
+## 1.50.1 (2026-12-04): work agents that waited for their update
+
+**Versions:** server 1.50.1; the work agent 1.4.1; the Windows app 1.39.0, the Android app 1.28.0 and Beam for Linux
+1.9.0 unchanged.
+
+- **The work agent 1.4.1** opens up to 16 connections to Beam (as the Windows app does). Before, .NET Framework's
+  default of 2 applied: its event stream held one, and a request made while both were busy (right after it
+  reconnected, when it reports, checks for updates and sends its history at once) could be sent down the event
+  stream's own connection, behind the stream, and wait there until the stream ended. An update's download did, so
+  agents stayed on their version. A download's answer now has to start within a minute, and no piece may take longer.
+- **The server** gets older agents out of it: one told about its update that hasn't started downloading it 20 seconds
+  later has its event stream ended once, so the request waiting behind it goes through (it reconnects at once).
+
 ## 1.50.0 (2026-12-04): work PCs: logs, apps, the clipboard, a faster picture, Remote Desktop sessions
 
 **Versions:** server 1.50.0; the work agent 1.4.0; the Windows app 1.39.0; the Android app 1.28.0; Beam for Linux 1.9.0

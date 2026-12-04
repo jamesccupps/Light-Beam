@@ -49,8 +49,9 @@ function placeWorkRow(list, cursor) {
   if (workRow.preview.textContent !== line) workRow.preview.textContent = line;
   workRow.preview.classList.toggle('warn', off.length > 0);
   workRow.button.setAttribute('aria-label', `Work PCs: ${line}. Opens them.`);
-  workRow.button.classList.toggle('active', workBox.open);
-  if (workBox.open) workRow.button.setAttribute('aria-current', 'true'); else workRow.button.removeAttribute('aria-current');
+  const open = workBox.open && workBox.view !== 'building'; // (1.51: or the Building view)
+  workRow.button.classList.toggle('active', open);
+  if (open) workRow.button.setAttribute('aria-current', 'true'); else workRow.button.removeAttribute('aria-current');
   if (workRow.li === cursor) return cursor.nextElementSibling;
   list.insertBefore(workRow.li, cursor);
   return cursor;
@@ -70,6 +71,8 @@ function pageWork() {
       : card(null, cardInfo('No work PCs yet. “Add work PCs” makes the key that Beam’s work agent signs in with.')),
     enrollCard(),
     feedsCard(), // (1.48)
+    serverHas('building') && (typeof buildingCard === 'function' ? buildingCard() // (1.51: building.js)
+      : (withBuilding(() => { if ($('#settingsDlg')?.open && settingsSection === 'work') renderSettings(); }), card('Building', cardInfo('Loading…')))),
     card('Tailscale',
       cardInfo(`Every machine tagged ${tag} in Tailscale is a work PC here, whatever signs in on it. Give each work PC that tag (Tailscale’s admin console: an auth key with the tag, or Edit ACL tags), and let ${tag} reach only Beam: the steps and the rules are under “Work PCs” in Beam’s USING.md.`),
       cardInfo('One of your own PCs can become a work PC too: its Device info, “Work PC”.')),
@@ -313,11 +316,12 @@ function openPower(d) {
 
 // ---- the Work PCs panel (1.46.2): where the chat goes, a card per work PC with everything on it
 
-const workBox = { open: false, page: false };
+const workBox = { open: false, page: false, view: 'pcs' }; // (1.51: view pcs | building)
 const workOpen = () => workBox.open;
 
-function openWorkPcs() {
-  if (!paired || !workFeature()) return false;
+function openWorkPcs(view = 'pcs') {
+  if (!paired || !(view === 'building' ? buildingFeature() : workFeature())) return false;
+  workBox.view = view === 'building' ? 'building' : 'pcs';
   closeGallery();
   stopPicking();
   closePhone();
@@ -347,8 +351,9 @@ function closeWorkPcs({ render = false } = {}) {
 }
 
 function renderWorkHeader() {
+  if (workBox.view === 'building') return renderBuildingHeader();
   const slot = $('#threadAvatar');
-  if (!slot.classList.contains('work')) slot.replaceWith(Object.assign(el('span', { class: 'avatar work' }, icon('server')), { id: 'threadAvatar' }));
+  if (!slot.classList.contains('work') || slot.classList.contains('bld')) slot.replaceWith(Object.assign(el('span', { class: 'avatar work' }, icon('server')), { id: 'threadAvatar' }));
   $('#threadName').textContent = 'Work PCs';
   const pcs = workPcs();
   const on = pcs.filter(d => d.online).length;
@@ -361,16 +366,19 @@ function renderWork() {
   const box = workBox.page ? $('#workPageBody') : $('#workPanel'); // (1.47: or the page alone, #work)
   if (!box || !workBox.open) return;
   if (!workBox.page && renderingPaused()) { hiddenWork.all = true; return; }
+  if (workBox.view === 'building') return withBuilding(() => { if (workBox.open && workBox.view === 'building') renderBuilding(box); });
+  box.setAttribute('aria-label', 'Work PCs');
   const pcs = workPcs();
+  const top = !workBox.page || !buildingState?.set ? [] : typeof buildingOnPage === 'function' ? buildingOnPage() : (withBuilding(renderWork), []); // (1.51)
   const bar = el('div', { class: 'inbox-bar work-bar' },
     smallBtn('Add work PCs…', openAddWork, { ic: 'server' }),
     !workBox.page && smallBtn('Keys and Tailscale…', () => openSettings('work'), { kind: 'ghost', ic: 'gear', title: 'Enrollment keys, the Tailscale tag (Settings → Work PCs)' }));
   if (!pcs.length) {
-    box.replaceChildren(bar, el('div', { class: 'thread-empty inbox-empty' }, icon('server', 'i big'), el('strong', {}, 'No work PCs yet'),
+    box.replaceChildren(bar, ...top, el('div', { class: 'thread-empty inbox-empty' }, icon('server', 'i big'), el('strong', {}, 'No work PCs yet'),
       el('span', { class: 'muted small' }, '“Add work PCs” makes one command for each PC: it installs Tailscale and Beam’s work agent. Or make one of your own PCs a work PC in its Device info.')));
     return;
   }
-  box.replaceChildren(bar, ...pcs.map(workCard));
+  box.replaceChildren(bar, ...top, ...pcs.map(workCard));
 }
 
 function workCard(d) {
@@ -537,11 +545,13 @@ async function startWorkPage() {
   if (!workFeature()) return says('Only an approved device looks after work PCs: approve this one in Beam on a PC (Settings → Devices).');
   document.body.append(el('main', { class: 'work-page-list' }, el('div', { id: 'workPageBody', class: 'work-panel-body' })));
   workBox.open = true;
+  loadBuilding(); // (1.51) the Building row's status on top
   renderWork();
   window.addEventListener('hashchange', () => { if (location.hash === '#work') renderWork(); });
   // The cards keep up while it's open (a stream of its own, as the chat app's).
   const es = new EventSource('api/events?mode=foreground');
   es.addEventListener('devices', e => { try { setDevices(JSON.parse(e.data).devices || []); renderWork(); } catch {} });
+  es.addEventListener('building', () => loadBuilding(true)); // (1.51)
 }
 
 // Back (the Android app's back button on #work): a folder up in a work PC's files, else the dialog closes; false when
@@ -551,6 +561,96 @@ function workBack() {
   if (sharedView.device && dialogGen === sharedView.dlgGen && typeof sharedBack === 'function' && sharedBack() === true) return true;
   $('#genDlg').close();
   return true;
+}
+
+// ---- (1.51) the Building row: the building hub's own status (the user's list for work PCs, item 12). The server reads
+// the hub's status feed while someone looks (GET /api/building); the row comes after Work PCs and opens as the Work PCs
+// panel's other view; Settings → Work PCs → Building connects it; the #work page (the Android app's screen) shows it on top.
+
+const buildingFeature = () => serverHas('building') && me.trusted === true && !me.temporary;
+const BLD_WORD = { ok: 'OK', warn: 'Check', bad: 'Alert', unknown: '?' };
+let buildingState = null; // GET /api/building, + got (when), failed (Beam's own error)
+let buildingLoading = null;
+let buildingRow = null;
+
+function loadBuilding(force = false) {
+  if (!buildingFeature() || buildingLoading) return buildingLoading;
+  const fresh = workBox.open && workBox.view === 'building' ? 30e3 : 120e3;
+  if (!force && buildingState && Date.now() - buildingState.got < fresh) return null;
+  buildingLoading = apiJson('api/building')
+    .then(d => { buildingState = { ...d, got: Date.now() }; }, err => { buildingState = { set: false, ...buildingState, got: Date.now(), failed: friendlyError(err) }; })
+    .finally(() => {
+      buildingLoading = null;
+      if (!workBox.page) renderSidebar();
+      if (workBox.open) { renderWork(); if (!workBox.page) renderWorkHeader(); }
+      if ($('#settingsDlg')?.open && settingsSection === 'work') renderSettings();
+    });
+  return buildingLoading;
+}
+
+const bldWaiting = s => s?.counts?.attention ?? s?.attention?.length ?? 0;
+
+// The view, the #work page's summary and the Settings card are building.js, loaded the first time one is shown (the
+// first open stays small: index.html names it in a <template>, as remote.js). then() runs once it's there.
+let buildingJs = null;
+function withBuilding(then) {
+  if (typeof buildingBody === 'function') return then();
+  buildingJs ||= new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = $('#buildingScript')?.content.querySelector('script')?.getAttribute('src') || 'building.js';
+    s.onload = ok;
+    s.onerror = () => { buildingJs = null; no(new Error('not loaded')); };
+    document.head.append(s);
+  });
+  buildingJs.then(then, () => toast('Beam couldn’t load the Building view: check the connection and try again.', { error: true }));
+  return null;
+}
+
+function placeBuildingRow(list, cursor) {
+  loadBuilding();
+  const b = buildingFeature() && buildingState?.set ? buildingState : null;
+  if (!b) {
+    if (buildingRow) { if (buildingRow.li === cursor) cursor = cursor.nextElementSibling; buildingRow.li.remove(); buildingRow = null; }
+    return cursor;
+  }
+  if (!buildingRow) {
+    const name = el('span', { class: 'conv-name' });
+    const time = el('span', { class: 'conv-time' });
+    const preview = el('span', { class: 'conv-preview' });
+    const button = el('button', { class: 'conv work-row', type: 'button', 'data-conv': 'building' },
+      el('span', { class: 'av-slot' }, el('span', { class: 'avatar work bld' }, icon('building'))),
+      el('span', { class: 'conv-body' }, el('span', { class: 'conv-top' }, name, time), el('span', { class: 'conv-bottom' }, preview)));
+    button.addEventListener('click', () => openWorkPcs('building'));
+    buildingRow = { li: el('li', {}, button), button, name, time, preview };
+  }
+  const s = b.status;
+  const st = b.error ? 'unknown' : s?.overall?.state || 'unknown';
+  const waiting = bldWaiting(s);
+  const title = s?.hub || 'Building';
+  const line = !s ? `Can’t read the hub${b.error ? `: ${b.error}` : ''}` : [waiting ? `${waiting} waiting on you` : s.overall.title, s.overall.summary].filter(Boolean).join(' · ');
+  if (buildingRow.name.textContent !== title) buildingRow.name.textContent = title;
+  const word = b.error ? 'Stale' : BLD_WORD[st];
+  if (buildingRow.time.textContent !== word) buildingRow.time.textContent = word;
+  buildingRow.time.className = `conv-time bld-word bs-${st}`;
+  if (buildingRow.preview.textContent !== line) buildingRow.preview.textContent = line;
+  buildingRow.preview.classList.toggle('warn', st !== 'ok' || waiting > 0);
+  buildingRow.button.setAttribute('aria-label', `${title}: ${line}. Opens it.`);
+  const open = workBox.open && workBox.view === 'building';
+  buildingRow.button.classList.toggle('active', open);
+  if (open) buildingRow.button.setAttribute('aria-current', 'true'); else buildingRow.button.removeAttribute('aria-current');
+  if (buildingRow.li === cursor) return cursor.nextElementSibling;
+  list.insertBefore(buildingRow.li, cursor);
+  return cursor;
+}
+
+function renderBuildingHeader() {
+  const slot = $('#threadAvatar');
+  if (!slot.classList.contains('bld')) slot.replaceWith(Object.assign(el('span', { class: 'avatar work bld' }, icon('building')), { id: 'threadAvatar' }));
+  const b = buildingState;
+  const s = b?.status;
+  $('#threadName').textContent = s?.hub || 'Building';
+  $('#threadSub').textContent = !b?.set ? 'Your building hub’s status' : [s?.site, s && `as of ${timeAgo(s.at || b.statusAt)}`, b.error && 'can’t reach the hub now'].filter(Boolean).join(' · ');
+  $('#threadSub').title = '';
 }
 
 // ---- a browser (or Beam) on a work PC: nothing to see

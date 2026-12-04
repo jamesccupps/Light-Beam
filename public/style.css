@@ -817,6 +817,19 @@ html.files-mode .shared-stage img { max-height: 70vh; }
 .app.work-open #pinnedBtn, .app.work-open #galleryBtn, .app.work-open #threadSearchBtn, .app.work-open #threadMenuBtn, .app.work-open #threadSearch { display: none !important; }
 .work-bar { display: flex; gap: 8px; flex-wrap: wrap; }
 .work-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+/* (1.51) the Building row's view */
+.bld-word { font-weight: 600; } .bld-word.bs-ok { color: var(--ok); } .bld-word.bs-warn { color: var(--warn); } .bld-word.bs-bad { color: var(--danger); } .bld-word.bs-unknown { color: var(--muted); }
+.bld-head, .bld-page > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.bld-page > summary { cursor: pointer; }
+.bld-overall { gap: 4px; } .bld-overall.bs-warn { border-color: var(--warn); } .bld-overall.bs-bad { border-color: var(--danger); }
+.bld-waiting { gap: 8px; } .bld-waiting h4 { margin: 0; }
+.bld-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; } .bld-list > li { display: flex; gap: 10px; align-items: baseline; }
+.bld-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 8px; }
+.bld-tile { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; color: inherit; }
+button.bld-tile { cursor: pointer; } button.bld-tile:hover { border-color: var(--accent); }
+.bld-tile.bs-ok { border-left-color: var(--ok); } .bld-tile.bs-warn { border-left-color: var(--warn); } .bld-tile.bs-bad { border-left-color: var(--danger); }
+.bld-tile-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+@media (max-width: 600px) { .bld-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .work-card.off { opacity: 0.85; }
 .work-card-head { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: center; }
 .work-card-head > .avatar, .work-card-head > .av-slot { grid-row: span 3; align-self: start; }
