@@ -1717,7 +1717,8 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   (`/api/devices/me/history`, as the Windows app's: the System log's kinds) at connecting and hourly; (1.3, feature
   `work-health`) `health`: `{ at, cpu?: { load 0-100 }, memory?: { used, total }, drives?: [{ name, label?, free,
   total }] (26), disks?: [{ model, media: SSD|HDD|unknown, health: healthy|warning|unhealthy|unknown, failing?: true
-  (SMART), size?, temp? (°C), wear? (%), hours?, readErrors?, writeErrors? }] (16), battery?: { health (% of design),
+  (SMART), size?, temp? (°C), wear? (%), hours?, readErrors?, writeErrors?, (1.49.2) number? (Windows' disk number),
+  letters? ["G:"], resets? / badBlocks? (7 days of its System log records) }] (16), battery?: { health (% of design),
   cycles? }, antivirus?: [{ name, on, current }] (Security Center; not on Windows Server), restartPending?: true,
   events?: { days, hardware, hardwareFatal, disk, badBlocks, diskResets, corruption, unexpected, serviceCrashes },
   checks: [{ id?, level: bad|warn|info, title, summary? }] (12) }`: unknown fields dropped, the rest checked and cut

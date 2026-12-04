@@ -9027,7 +9027,8 @@ test('1.49 a work PC’s health (the work agent 1.3): status `health` checked an
     const health = {
       at: Date.now(), cpu: { load: 12.6 }, memory: { used: 6e9, total: 8e9 },
       drives: [{ name: 'C:', label: 'System', free: 120e9, total: 256e9 }, { name: 'D:', free: 9e9, total: 100e9 }, { name: 'E:', free: 5, total: 1 }],
-      disks: [{ model: 'WDC WD10 ' + 'x'.repeat(100), media: 'HDD', size: 1e12, health: 'warning', failing: true, temp: 41, wear: 3, hours: 40000, readErrors: 2, made: 'up' }],
+      disks: [{ model: 'WDC WD10 ' + 'x'.repeat(100), media: 'HDD', size: 1e12, health: 'warning', failing: true, temp: 41, wear: 3, hours: 40000, readErrors: 2, made: 'up',
+        number: 3, letters: ['G:', 'bad', 'H:'], resets: 700, badBlocks: 0 }],
       battery: { health: 64, cycles: 300 }, antivirus: [{ name: 'ESET Endpoint Security', on: true, current: true }], restartPending: true,
       events: { days: 7, hardware: 0, disk: 3, badBlocks: 1, diskResets: 2, corruption: 0, unexpected: 1, serviceCrashes: 0 },
       checks: [disk, low], future: { anything: 1 },
@@ -9039,6 +9040,7 @@ test('1.49 a work PC’s health (the work agent 1.3): status `health` checked an
     assert.deepEqual([h.cpu, h.memory.used, h.drives.map(x => x.name), h.disks[0].model.length, h.disks[0].failing, h.disks[0].made, h.future],
       [{ load: 13 }, 6e9, ['C:', 'D:'], 80, true, undefined, undefined]);
     assert.deepEqual([h.battery, h.restartPending, h.events.badBlocks, h.checks.length], [{ health: 64, cycles: 300 }, true, 1, 2]);
+    assert.deepEqual([h.disks[0].number, h.disks[0].letters, h.disks[0].resets, h.disks[0].badBlocks], [3, ['G:', 'H:'], 700, undefined], '(1.49.2) which disk');
     let list = await alerts();
     assert.equal(list.length, 1, 'one alert');
     assert.equal(list[0].text, 'Front Desk: A disk is about to fail (WDC WD10: its SMART check predicts a failure.)');
@@ -9047,9 +9049,15 @@ test('1.49 a work PC’s health (the work agent 1.3): status `health` checked an
     // (1.49.1, the user: "it should be logged") its words in the log: the alert, and the list when it changes
     await waitFor(() => /Alert: Front Desk: A disk is about to fail \(WDC WD10: its SMART check predicts a failure\.\)/.test(s.out), 5000);
     await waitFor(() => /Front Desk's health: bad: A disk is about to fail \(WDC WD10: its SMART check predicts a failure\.\); warn: A drive is getting full/.test(s.out), 5000);
-    // 2. The same again, a warning more: nothing new.
+    // 2. The same again, a warning more: nothing new. (1.49.3) The same findings with other numbers: not logged again.
     assert.equal((await put({ ...health, checks: [disk, low, { id: 'disk-hot:x', level: 'warn', title: 'A disk is hot' }] })).status, 204);
     assert.equal((await alerts()).length, 1, 'still one');
+    await waitFor(() => /warn: A disk is hot/.test(s.out), 5000);
+    const lines = () => (s.out.match(/Front Desk's health: /g) || []).length;
+    const logged = lines();
+    assert.equal((await put({ ...health, checks: [disk, { ...low, summary: 'D: has 8 GB free of 100 GB.' }, { id: 'disk-hot:x', level: 'warn', title: 'A disk is hot' }] })).status, 204);
+    await sleep(300);
+    assert.equal(lines(), logged, 'only its numbers changed: not logged again');
     // 3. Refused: checks that aren't a list, a level that isn't one.
     assert.equal((await put({ ...health, checks: 'bad' })).status, 400);
     assert.equal((await put({ ...health, checks: [{ level: 'awful', title: 'x' }] })).status, 400);

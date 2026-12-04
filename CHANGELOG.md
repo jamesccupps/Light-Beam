@@ -12,6 +12,27 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.49.3 (2026-12-03): health in the log only when it changes
+
+**Versions:** server 1.49.3; the work agent 1.3.4; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0
+unchanged.
+
+- A work PC's health list goes into the server's log when a finding appears, goes or changes level, not when only its
+  numbers move (a drive's free space changed every report: the same long line every 5 minutes).
+- The work agent 1.3.4: a disk's drive letters from both of Windows' partition lists, merged; a disk with none says "no
+  drive letter".
+
+## 1.49.2 (2026-12-03): the disk behind the errors
+
+**Versions:** server 1.49.2; the work agent 1.3.2 / 1.3.3; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux
+1.9.0 unchanged.
+
+- A work PC's disk findings name the disk: its model, Windows' disk number and its drive letters ("WDC WD20PURZ (disk
+  3: G:): 700 retried reads or controller errors in 7 days"), one finding per disk; a disk port's resets (the
+  controller's) on their own. Status `health.disks[]` adds `number`, `letters`, `resets`, `badBlocks`; Device info shows
+  them on the disk's line. (Agent 1.3.3) The drive letters also through Windows' older partition mapping when the newer
+  one gives none.
+
 ## 1.49.1 (2026-12-03): Control from the phone; health tuned
 
 **Versions:** server 1.49.1; the work agent 1.3.1; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0

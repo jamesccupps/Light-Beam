@@ -412,8 +412,11 @@ function healthSection(d) {
   for (const x of h.disks || []) {
     const bits = [x.media !== 'unknown' && x.media, x.size && formatSize(x.size), x.failing ? 'SMART predicts a failure' : x.health !== 'unknown' && x.health,
       Number.isFinite(x.temp) && `${x.temp} °C (${cToFDeg(x.temp)} °F)`, Number.isFinite(x.wear) && `${x.wear}% worn`, Number.isFinite(x.hours) && `${Math.round(x.hours).toLocaleString()} h on`,
-      (x.readErrors || x.writeErrors) && `${(x.readErrors || 0) + (x.writeErrors || 0)} errors`].filter(Boolean);
-    facts.push([x.model, bits.join(' · '), x.failing || x.health === 'unhealthy' || x.health === 'warning']);
+      (x.readErrors || x.writeErrors) && `${(x.readErrors || 0) + (x.writeErrors || 0)} errors`,
+      x.badBlocks && `${x.badBlocks} bad block${x.badBlocks === 1 ? '' : 's'} (7 days)`, x.resets && `${x.resets} retried read${x.resets === 1 ? '' : 's'} (7 days)`].filter(Boolean);
+    // (1.49.2) its number and drive letters: which recording drive it is
+    const where = [Number.isInteger(x.number) && `disk ${x.number}`, x.letters?.length && x.letters.join(' ')].filter(Boolean).join(': ');
+    facts.push([where ? `${x.model} (${where})` : x.model, bits.join(' · '), x.failing || x.health === 'unhealthy' || x.health === 'warning' || x.badBlocks > 0 || x.resets >= 5]);
   }
   if (h.battery) facts.push(['Battery', `holds ${h.battery.health}% of what it was made to${h.battery.cycles ? ` · ${h.battery.cycles} cycles` : ''}`, h.battery.health < 70]);
   if (h.antivirus?.length) facts.push(['Antivirus', h.antivirus.map(a => `${a.name}${a.on ? (a.current ? '' : ' (out of date)') : ' (off)'}`).join(', '), !h.antivirus.some(a => a.on)]);

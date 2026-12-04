@@ -14,6 +14,7 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace BeamWork
@@ -45,6 +46,7 @@ namespace BeamWork
                 Part("antivirus", () => { av = Antivirus(); if (av != null && av.Count > 0) h["antivirus"] = av.ToArray(); });
                 Part("restart", () => { if (RestartPending()) h["restartPending"] = true; });
                 Part("events", () => { var e = Events(); if (e != null) h["events"] = e; });
+                Part("by disk", () => ByDisk(disks)); // (1.3.2) the disk behind resets and bad blocks
                 h["checks"] = Checks(h, drives, disks, av).ToArray();
                 return h;
             }
@@ -144,6 +146,8 @@ namespace BeamWork
             foreach (ManagementBaseObject o in Query(@"\\.\root\Microsoft\Windows\Storage", "SELECT DeviceId, FriendlyName, MediaType, Size, HealthStatus, BusType FROM MSFT_PhysicalDisk"))
             {
                 var d = new Dictionary<string, object>();
+                int num;
+                if (int.TryParse(Str(o, "DeviceId"), NumberStyles.Integer, CultureInfo.InvariantCulture, out num) && num >= 0 && num < 256) d["number"] = num; // (1.3.2) Windows' disk number
                 string model = Str(o, "FriendlyName").Trim();
                 d["model"] = model.Length > 80 ? model.Substring(0, 80) : (model.Length > 0 ? model : "Disk " + Str(o, "DeviceId"));
                 long media = Num(o, "MediaType") ?? 0;
@@ -235,6 +239,8 @@ namespace BeamWork
         {
             if (events != null && DateTime.UtcNow - eventsAt < TimeSpan.FromMinutes(30)) return events;
             int hardware = 0, hardwareFatal = 0, badBlocks = 0, resets = 0, corruption = 0, unexpected = 0, services = 0;
+            var tally = new Dictionary<int, int[]>(); // (1.3.2) disk number -> { retried reads / controller errors, bad blocks }
+            int controller = 0;
             string since = DateTime.UtcNow.AddDays(-7).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
             string xpath = "*[System[(" + string.Join(" or ", new[] {
                 Kind("Microsoft-Windows-WHEA-Logger", 1, 17, 18, 19, 20, 46, 47),
@@ -253,8 +259,19 @@ namespace BeamWork
                         string p = e.ProviderName ?? "";
                         int id = e.Id;
                         if (p == "Microsoft-Windows-WHEA-Logger") { hardware++; if (id == 18 || id == 1 || id == 20 || id == 46) hardwareFatal++; }
-                        else if (string.Equals(p, "disk", StringComparison.OrdinalIgnoreCase)) { if (id == 7 || id == 51) badBlocks++; else resets++; }
-                        else if (id == 129) resets++;
+                        else if (string.Equals(p, "disk", StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool bad = id == 7 || id == 51;
+                            if (bad) badBlocks++; else resets++;
+                            int dn = DiskNumber(e);
+                            if (dn >= 0)
+                            {
+                                int[] t;
+                                if (!tally.TryGetValue(dn, out t)) tally[dn] = t = new int[2];
+                                t[bad ? 1 : 0]++;
+                            }
+                        }
+                        else if (id == 129) { resets++; controller++; }
                         else if (p.EndsWith("Ntfs", StringComparison.Ordinal)) corruption++;
                         else if (p == "Microsoft-Windows-Kernel-Power") unexpected++;
                         else if (p == "Service Control Manager") services++;
@@ -272,7 +289,106 @@ namespace BeamWork
             d["serviceCrashes"] = services;
             events = d;
             eventsAt = DateTime.UtcNow;
+            diskTally = tally;
+            controllerResets = controller;
             return d;
+        }
+
+        // ---- (1.3.2) which disk: a disk record names it (\Device\Harddisk3\DR3; event 153 also its number)
+
+        static Dictionary<int, int[]> diskTally = new Dictionary<int, int[]>();
+        static int controllerResets;
+        static readonly Regex HarddiskN = new Regex(@"Harddisk(\d{1,3})", RegexOptions.IgnoreCase);
+        static readonly Regex DiskHash = new Regex(@"Disk #(\d{1,3})", RegexOptions.IgnoreCase);
+        static readonly Regex LetterId = new Regex("DeviceID=\"([A-Za-z]:)\"");
+
+        sealed class OnDisk { public int Number, Resets, Bad; public string Name, Label; }
+        static List<OnDisk> onDisks = new List<OnDisk>();
+
+        static int DiskNumber(EventRecord e)
+        {
+            try
+            {
+                foreach (var prop in e.Properties)
+                {
+                    var m = HarddiskN.Match(Convert.ToString(prop.Value, CultureInfo.InvariantCulture) ?? "");
+                    if (m.Success) return int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        // The counts on the disks they belong to (resets, badBlocks, its drive letters), and named for the findings: its
+        // model, its number, its letters (a camera server's recording drive: G:).
+        static void ByDisk(List<Dictionary<string, object>> disks)
+        {
+            var letters = new Dictionary<int, List<string>>();
+            try
+            {
+                foreach (ManagementBaseObject o in Query(@"\\.\root\Microsoft\Windows\Storage", "SELECT DiskNumber, DriveLetter FROM MSFT_Partition"))
+                {
+                    long? n = Num(o, "DiskNumber");
+                    object dl = o["DriveLetter"];
+                    char c = dl is char ? (char)dl : dl is ushort ? (char)(ushort)dl : dl is string && ((string)dl).Length > 0 ? ((string)dl)[0] : '\0';
+                    if (!n.HasValue || c < 'A' || char.ToUpperInvariant(c) > 'Z') continue;
+                    List<string> l;
+                    if (!letters.TryGetValue((int)n.Value, out l)) letters[(int)n.Value] = l = new List<string>();
+                    l.Add(char.ToUpperInvariant(c) + ":");
+                }
+            }
+            catch (Exception ex) { if (said.Add("partitions")) Log.Write("Health: no MSFT_Partition (" + ex.Message + ")"); }
+            // (1.3.3) Windows' older mapping too: Win32_LogicalDiskToPartition's "Disk #2, Partition #1" -> "G:" ((1.3.4) always,
+            // merged: 1.3.3 asked it only when the newer gave nothing at all)
+            {
+                try
+                {
+                    foreach (ManagementBaseObject o in Query(@"\\.\root\cimv2", "SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition"))
+                    {
+                        var dm = DiskHash.Match(Str(o, "Antecedent"));
+                        var lm = LetterId.Match(Str(o, "Dependent"));
+                        if (!dm.Success || !lm.Success) continue;
+                        int n = int.Parse(dm.Groups[1].Value, CultureInfo.InvariantCulture);
+                        List<string> l;
+                        if (!letters.TryGetValue(n, out l)) letters[n] = l = new List<string>();
+                        string letter = lm.Groups[1].Value.ToUpperInvariant();
+                        if (!l.Contains(letter)) l.Add(letter);
+                    }
+                }
+                catch (Exception ex) { if (said.Add("partitions-win32")) Log.Write("Health: no Win32_LogicalDiskToPartition (" + ex.Message + ")"); }
+            }
+            var models = new Dictionary<int, string>();
+            foreach (var d in disks) if (d.ContainsKey("number")) models[(int)d["number"]] = (string)d["model"];
+            if (diskTally.Keys.Any(k => !models.ContainsKey(k)))
+            {
+                try
+                {
+                    foreach (ManagementBaseObject o in Query(@"\\.\root\cimv2", "SELECT Index, Model FROM Win32_DiskDrive"))
+                    {
+                        long? i = Num(o, "Index");
+                        string m = Str(o, "Model").Trim();
+                        if (i.HasValue && m.Length > 0 && !models.ContainsKey((int)i.Value)) models[(int)i.Value] = m.Length > 80 ? m.Substring(0, 80) : m;
+                    }
+                }
+                catch { }
+            }
+            foreach (var d in disks)
+            {
+                if (!d.ContainsKey("number")) continue;
+                int n = (int)d["number"];
+                List<string> l;
+                if (letters.TryGetValue(n, out l) && l.Count > 0) d["letters"] = l.OrderBy(x => x).Take(26).ToArray();
+                int[] t;
+                if (diskTally.TryGetValue(n, out t)) { if (t[0] > 0) d["resets"] = t[0]; if (t[1] > 0) d["badBlocks"] = t[1]; }
+            }
+            onDisks = diskTally.OrderBy(kv => kv.Key).Select(kv =>
+            {
+                string model;
+                if (!models.TryGetValue(kv.Key, out model)) model = "Disk " + kv.Key;
+                List<string> l;
+                string where = "disk " + kv.Key + (letters.TryGetValue(kv.Key, out l) && l.Count > 0 ? ": " + string.Join(" ", l.OrderBy(x => x)) : ", no drive letter");
+                return new OnDisk { Number = kv.Key, Resets = kv.Value[0], Bad = kv.Value[1], Name = model, Label = model + " (" + where + ")" };
+            }).ToList();
         }
 
         // ---- the findings, most serious first (12 at most)
@@ -320,8 +436,15 @@ namespace BeamWork
                 int hw = (int)e["hardware"], fatal = (int)e["hardwareFatal"], bb = (int)e["badBlocks"], rs = (int)e["diskResets"], co = (int)e["corruption"], un = (int)e["unexpected"], sv = (int)e["serviceCrashes"];
                 if (fatal > 0) add("hardware-errors", "bad", "Hardware errors", fatal + " serious hardware error" + (fatal == 1 ? "" : "s") + " (WHEA) in 7 days: the processor, memory or a card.");
                 else if (hw >= 10) add("hardware-errors", "warn", "Hardware warnings", hw + " corrected hardware errors (WHEA) in 7 days.");
-                if (bb > 0 || co > 0) add("disk-errors", "bad", "Disk errors", (bb > 0 ? bb + " bad block or paging error" + (bb == 1 ? "" : "s") : "") + (bb > 0 && co > 0 ? ", " : "") + (co > 0 ? co + " file system corruption record" + (co == 1 ? "" : "s") : "") + " in 7 days.");
-                else if (rs >= 5) add("disk-errors", "warn", "A disk keeps resetting", rs + " disk resets or retried reads in 7 days: a cable, the controller or the disk.");
+                // (1.3.2) each disk's own (named by its model, number and drive letters), then what names no disk
+                foreach (var a in onDisks.Where(x => x.Bad > 0))
+                    add("disk-badblocks:" + a.Name, "bad", "A disk has bad blocks", a.Label + ": " + a.Bad + " bad block or paging error" + (a.Bad == 1 ? "" : "s") + " in 7 days. Copy what matters off it and replace it.");
+                foreach (var a in onDisks.Where(x => x.Resets >= 5))
+                    add("disk-resets:" + a.Name, "warn", "A disk keeps retrying", a.Label + ": " + a.Resets + " retried reads or controller errors in 7 days: its cable, its port or the disk itself.");
+                int bbLeft = Math.Max(0, bb - onDisks.Sum(x => x.Bad)), rsLeft = Math.Max(0, rs - controllerResets - onDisks.Sum(x => x.Resets));
+                if (bbLeft > 0 || co > 0) add("disk-errors", "bad", "Disk errors", (bbLeft > 0 ? bbLeft + " bad block or paging error" + (bbLeft == 1 ? "" : "s") : "") + (bbLeft > 0 && co > 0 ? ", " : "") + (co > 0 ? co + " file system corruption record" + (co == 1 ? "" : "s") : "") + " in 7 days.");
+                if (controllerResets >= 5) add("controller-resets", "warn", "The disk controller keeps resetting", controllerResets + " resets of a disk port in 7 days: a cable, the controller or a disk on it.");
+                if (rsLeft >= 5) add("disk-errors-unnamed", "warn", "A disk keeps retrying", rsLeft + " retried reads or controller errors in 7 days (Windows doesn't say which disk).");
                 if (un >= 2) add("unexpected-restarts", "warn", "Unexpected restarts", un + " starts without a clean shutdown in 7 days (power, a freeze or a crash).");
                 if (sv >= 3) add("service-crashes", "warn", "Services crashing", sv + " services stopped unexpectedly in 7 days.");
             }

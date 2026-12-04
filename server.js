@@ -2795,8 +2795,12 @@ function parseHealth(v) {
       const health = ['healthy', 'warning', 'unhealthy'].includes(d.health) ? d.health : 'unknown';
       const size = int(d.size, 1, 64 * TB), temp = int(d.temp, 1, 119), wear = int(d.wear, 0, 100), hours = int(d.hours, 0, 1e6);
       const readErrors = int(d.readErrors, 0, 1e12), writeErrors = int(d.writeErrors, 0, 1e12);
+      // (1.49.2, the agent 1.3.2) Windows' disk number, its drive letters, its 7 days of retries / bad blocks
+      const number = int(d.number, 0, 255), resets = int(d.resets, 1, 1e6), badBlocks = int(d.badBlocks, 1, 1e6);
+      const letters = Array.isArray(d.letters) ? d.letters.filter(x => typeof x === 'string' && /^[A-Z]:$/.test(x)).slice(0, 26) : [];
       return { model, media, health, ...(d.failing === true && { failing: true }), ...(size !== undefined && { size }), ...(temp !== undefined && { temp }),
-        ...(wear !== undefined && { wear }), ...(hours !== undefined && { hours }), ...(readErrors && { readErrors }), ...(writeErrors && { writeErrors }) };
+        ...(wear !== undefined && { wear }), ...(hours !== undefined && { hours }), ...(readErrors && { readErrors }), ...(writeErrors && { writeErrors }),
+        ...(number !== undefined && { number }), ...(letters.length && { letters }), ...(resets && { resets }), ...(badBlocks && { badBlocks }) };
     }).filter(Boolean);
     if (!out.disks.length) delete out.disks;
   }
@@ -2865,8 +2869,9 @@ function healthFindings(device, before) {
 }
 
 // (1.49.1) The whole list in the log whenever it changes (problems, warnings, worth a look; or that all is fine).
+// (1.49.3) Changes = a finding appears, goes or changes level: not its numbers (free space moves every report).
 function healthLogged(device, before) {
-  const key = cs => (cs || []).map(c => `${c.level}|${c.id || c.title}|${c.summary || ''}`).join('\n');
+  const key = cs => (cs || []).map(c => `${c.level}|${c.id || c.title}`).sort().join('\n');
   const now_ = device.status?.health?.checks || [];
   if (key(before) === key(now_)) return;
   log.info(`${device.name}'s health: ${now_.length ? now_.map(c => `${c.level}: ${c.title}${c.summary ? ` (${c.summary})` : ''}`).join('; ') : 'nothing to look at'}`);
