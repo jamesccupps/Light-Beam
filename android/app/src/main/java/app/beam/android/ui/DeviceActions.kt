@@ -53,6 +53,12 @@ object DeviceActions {
             list += ActionSheet.Entry(R.drawable.ic_remote_control, activity.getString(R.string.device_control)) {
                 activity.startActivity(RemoteActivity.intent(activity, d.id))
             }
+            // (1.28, server 1.50) a work PC's Remote Desktop sessions going on: each one's own screen
+            if (d.work) for (s in d.status?.screens.orEmpty().filter { it.rdp && it.active }) {
+                list += ActionSheet.Entry(R.drawable.ic_desktop, activity.getString(R.string.device_control_session, s.user ?: activity.getString(R.string.device_session_n, s.id))) {
+                    activity.startActivity(RemoteActivity.intent(activity, d.id, s.id))
+                }
+            }
         }
         if (!pcOn) rdp?.let { intent ->
             list += ActionSheet.Entry(R.drawable.ic_desktop, activity.getString(R.string.device_remote_desktop)) { activity.startActivity(intent) }
@@ -67,7 +73,11 @@ object DeviceActions {
                 activity.startActivity(FilesActivity.commandsIntent(activity, d.id))
             }
         }
-        if (app.remote.available && d.status?.remoteControl == true) {
+        // (1.28, server 1.46) a work PC's agent: restart, shut down, sign out, lock
+        if (d.work && d.can.power && d.online) {
+            list += ActionSheet.Entry(R.drawable.ic_power, activity.getString(R.string.device_power)) { askPower(activity, d, anchor) }
+        }
+        if (app.remote.available && d.status?.remoteControl == true && !d.work) {
             list += ActionSheet.Entry(R.drawable.ic_power, activity.getString(R.string.remote_turn_off)) { turnOffControl(activity, d, anchor) }
         }
         return list
@@ -95,6 +105,32 @@ object DeviceActions {
         activity.lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { app.remote.turnOff(d.id) } }
             result.onSuccess { Snackbar.make(anchor, activity.getString(R.string.remote_turned_off, d.name), Snackbar.LENGTH_LONG).show() }
+                .onFailure { Snackbar.make(anchor, Format.error(it), Snackbar.LENGTH_LONG).show() }
+        }
+    }
+
+    /** (1.28) What a work PC does, picked from a list: [POWER] (action, delay in seconds, what it says). */
+    private val POWER = listOf(
+        Triple("restart", 60, R.string.power_restart_1m), Triple("restart", 0, R.string.power_restart_now),
+        Triple("shutdown", 60, R.string.power_shutdown_1m), Triple("shutdown", 0, R.string.power_shutdown_now),
+        Triple("signout", 0, R.string.power_signout), Triple("lock", 0, R.string.power_lock), Triple("cancel", 0, R.string.power_cancel),
+    )
+
+    fun askPower(activity: AppCompatActivity, d: Device, anchor: View) {
+        var picked = 0
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+            .setTitle(activity.getString(R.string.power_title, d.name))
+            .setSingleChoiceItems(POWER.map { activity.getString(it.third) }.toTypedArray(), 0) { _, which -> picked = which }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.power_do) { _, _ -> power(activity, d, POWER[picked], anchor) }
+            .show()
+    }
+
+    private fun power(activity: AppCompatActivity, d: Device, what: Triple<String, Int, Int>, anchor: View) {
+        val app = BeamApp.from(activity)
+        activity.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { app.api?.power(d.id, what.first, what.second) ?: throw IllegalStateException("Not signed in") } }
+            result.onSuccess { Snackbar.make(anchor, activity.getString(R.string.power_sent, d.name, activity.getString(what.third).lowercase()), Snackbar.LENGTH_LONG).show() }
                 .onFailure { Snackbar.make(anchor, Format.error(it), Snackbar.LENGTH_LONG).show() }
         }
     }

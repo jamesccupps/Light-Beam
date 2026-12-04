@@ -342,6 +342,13 @@ class BeamApi(
         return json(request(url("/api/devices/$id/ring")).post(body).build()).optBoolean("online")
     }
 
+    /** (1.28, server 1.46) `POST /api/devices/{id}/power { action, delay }`: a work PC restarts, shuts down, signs out or
+     * locks (restart and shutdown after [delay] seconds, with Windows' notice there); `cancel` stops one that waits. */
+    fun power(id: String, action: String, delay: Int) {
+        val body = JSONObject().put("action", action).put("delay", delay).toString().toRequestBody(JSON)
+        execute(request(url("/api/devices/$id/power")).post(body).build()).close()
+    }
+
     /** `POST /api/devices/{id}/wake`: Wake-on-LAN packets from the server → how many were sent (409 without MACs). */
     fun wake(id: String): Int = json(request(url("/api/devices/$id/wake")).post(ByteArray(0).toRequestBody(null)).build()).optInt("sent")
 

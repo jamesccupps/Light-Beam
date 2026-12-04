@@ -126,6 +126,8 @@ data class DeviceStatus(
     val remoteControl: Boolean? = null,
     /** A PC whose desktop is locked or signed out (server 1.6): Remote Desktop, not remote control. */
     val locked: Boolean? = null,
+    /** (1.28, server 1.50) A work PC's sessions: its own screen's and the Remote Desktop ones with someone in them. */
+    val screens: List<Screen> = emptyList(),
 ) {
     /** The request body for `PUT /api/devices/me/status`. */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -156,7 +158,20 @@ data class DeviceStatus(
                 at = o.optLong("at"),
                 remoteControl = o.opt("remoteControl") as? Boolean,
                 locked = o.opt("locked") as? Boolean,
+                screens = Screen.parseList(o.optJSONArray("screens")),
             )
+        }
+    }
+}
+
+/** (1.28, server 1.50) A work PC's session: [id] Windows' number, [user] who, [rdp] a Remote Desktop one, [active] one
+ * that can be controlled (a disconnected one can't). */
+data class Screen(val id: Int, val user: String?, val rdp: Boolean, val active: Boolean) {
+    companion object {
+        fun parseList(a: JSONArray?): List<Screen> = if (a == null) emptyList() else (0 until minOf(a.length(), 16)).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optInt("id", -1).takeIf { it in 0..65535 } ?: return@mapNotNull null
+            Screen(id, o.str("user")?.takeIf { it.isNotBlank() }, o.optBoolean("rdp"), o.str("state") == "active")
         }
     }
 }
@@ -169,15 +184,18 @@ data class DeviceStatus(
 data class DeviceCan(
     val ring: Boolean = false, val wake: Boolean = false, val remoteDesktop: Boolean = false, val remoteControl: Boolean = false, val files: Boolean = false,
     val commands: Boolean = false,
+    /** (1.28, server 1.46) A work PC's agent: restart, shut down, sign out, lock. */
+    val power: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().put("ring", ring).put("wake", wake).put("remoteDesktop", remoteDesktop).put("remoteControl", remoteControl).put("files", files)
-        .put("commands", commands)
+        .put("commands", commands).put("power", power)
 
     companion object {
         fun parse(o: JSONObject?) = if (o == null) {
             DeviceCan()
         } else {
-            DeviceCan(o.optBoolean("ring"), o.optBoolean("wake"), o.optBoolean("remoteDesktop"), o.optBoolean("remoteControl"), o.optBoolean("files"), o.optBoolean("commands"))
+            DeviceCan(o.optBoolean("ring"), o.optBoolean("wake"), o.optBoolean("remoteDesktop"), o.optBoolean("remoteControl"), o.optBoolean("files"), o.optBoolean("commands"),
+                o.optBoolean("power"))
         }
     }
 }

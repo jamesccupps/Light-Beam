@@ -21,18 +21,21 @@ function onAppsEvent() {
   if (appsState && $('#settingsDlg').open) loadApps();
 }
 
-const appPcs = () => devices.filter(d => d.platform === 'windows' && !d.temporary && !d.work); // (1.46: the work agent installs its own way)
+// (1.50: work PCs too)
+const appPcs = () => devices.filter(d => ((d.platform === 'windows' && !d.work) || (d.platform === 'work' && serverHas('work-apps'))) && !d.temporary);
 
 function sectionApps() {
   if (!appsState) { loadApps(); return card(null, cardInfo('Loading…')); }
   const pcs = appPcs();
-  const older = pcs.filter(d => !d.can?.apps);
+  const older = pcs.filter(d => !d.can?.apps && d.platform !== 'work'), oldWork = pcs.filter(d => !d.can?.apps && d.platform === 'work');
   return [
     intro('Your own apps on your PCs: from a GitHub repository’s releases, a file you send, or winget. The first time, each PC asks before Beam installs anything there. Apps go in for the PC’s signed-in user, never as administrator (an installer that needs that asks on the PC). A PC that has an app already, installed some other way, keeps that one: Beam doesn’t add a second.'),
     appsState.error && el('p', { class: 'warn small' }, appsState.error),
     appsState.apps.length ? listCard('Your apps', appsState.apps.map(appRow), { class: 'set-rows set-list app-list' }) : card('Your apps', cardInfo('No apps yet: add one below.')),
     card('Add an app', ...addAppRows().map(f => el('div', { class: 'set-row' }, f))),
     older.length > 0 && el('p', { class: 'muted small' }, `${older.map(d => d.name).join(', ')} ${older.length > 1 ? 'need' : 'needs'} Beam for Windows 1.16 or later to install apps.`),
+    oldWork.length > 0 && el('p', { class: 'muted small' }, `${oldWork.map(d => d.name).join(', ')}: the work agent installs apps from 1.4 on.`),
+    pcs.some(d => d.platform === 'work') && el('p', { class: 'muted small' }, 'Work PCs install them for every user, asking no one there; a setup program needs its silent switches (/S, /quiet…).'),
   ];
 }
 

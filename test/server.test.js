@@ -3444,7 +3444,7 @@ test('1.21 apps on every PC: from GitHub (checked against its release’s checks
     assert.equal(r.status, 200, r.body);
     assert.deepEqual([r.json.asked.sort(), r.json.cannot], [['Robin Laptop', 'Shop Desktop'], []]);
     assert.equal((await lst.wait('app-install')).data.id, slateId);
-    assert.match((await post(s, `/api/apps/${slateId}/install`, { devices: ['oldpc000121', 'phone000121'] }, laptop)).json.error, /Old PC, Robin Phone can’t install apps \(that needs Beam for Windows 1\.16\.0 or later\)/);
+    assert.match((await post(s, `/api/apps/${slateId}/install`, { devices: ['oldpc000121', 'phone000121'] }, laptop)).json.error, /Old PC, Robin Phone can’t install apps \(that needs Beam for Windows 1\.16\.0 or later, or the work agent 1\.4\.0\)/);
     assert.ok(await logged(/Robin Phone asked (Robin Laptop, Shop Desktop|Shop Desktop, Robin Laptop) to install Slate 0\.3\.0/), "logged: /Robin Phone asked (Robin Laptop, Shop Desktop|Shop Desktop, Robin Laptop) to install Slate 0\\.3\\.0/");
     const report = (h, body) => post(s, '/api/devices/me/apps', { id: slateId, ...body }, h);
     assert.equal((await report(laptop, { state: 'asked' })).status, 204);
@@ -8836,6 +8836,213 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     assert.equal(r.body.length, fs.statSync(exe).size);
     assert.match(s.out, /is downloading the work agent \d+\.\d+\.\d+ to install it/);
     assert.ok(!s.out.includes(key));
+  } finally {
+    if (agent) agent.kill();
+    await s.stop();
+    await ts.close();
+  }
+});
+
+test('1.50 the work agent 1.4 (console + test mode): collect answered as SYSTEM would (system, folders, a file filtered, events, processes; never outside a folder); an app installed for every user and uninstalled; its sessions in its status, a session that isn’t active refused; H.264 for a whole screen and the clipboard both ways (UTF-8) through the relay; an older agent told again about its update', async () => {
+  const exe = path.join(ROOT, 'work-agent', 'bin', 'BeamWork.exe');
+  if (!IS_WIN || !fs.existsSync(exe)) return console.log('    (skipped: BeamWork.exe isn’t built: work-agent\\build.cmd)');
+  const LAP = '100.64.95.20';
+  const ts = await fakeTailscale({
+    self: ['100.64.95.100'],
+    peers: [{ name: 'robin-laptop', ips: [LAP], user: 'robin@example.com' }],
+    whois: { [LAP]: { login: 'robin@example.com', node: 'robin-laptop', ips: [LAP] } },
+  });
+  const s = await startServer('work-agent-150', 8793, { env: { BEAM_TAILSCALE: '', BEAM_TAILSCALE_SOCKET: ts.socket, BEAM_TAILSCALE_OWNERS: 'robin@example.com' } });
+  const data = path.join(TMP, 'work-agent-150-data');
+  const env = { ...process.env, BEAMWORK_DATA: data, BEAMWORK_TEST: '1' };
+  let agent = null;
+  try {
+    const own = app(s.key, 'ownlaptop01', 'Robin Laptop', 'windows', { ...from(LAP), 'X-Beam-Profile': 'b2b2b2b2b2b2b2b2', 'X-Beam-App-Version': '1.38.0' });
+    await s.req('GET', '/api/me', { headers: own });
+    let r = await s.req('GET', '/api/info', { headers: own });
+    for (const f of ['work-screens', 'work-collect', 'work-apps']) assert.ok(r.json.features.includes(f), f);
+    // A newer agent in dist than the one that runs: told again once it reports (console: it only says so)
+    fs.mkdirSync(s.dist, { recursive: true });
+    fs.copyFileSync(exe, path.join(s.dist, 'BeamWork.exe'));
+    fs.writeFileSync(path.join(s.dist, 'BeamWork.exe.json'), JSON.stringify({ version: '9.9.9', sha256: '0'.repeat(64), size: 1, sig: 'x' }));
+    const key = (await post(s, '/api/work/enroll', { max: 1, anyMachine: true }, own)).json.key;
+    const install = spawnSync(exe, ['install', '--server', `http://127.0.0.1:${s.port}`, '--key', key, '--name', 'Camera Server'], { env, encoding: 'utf8' });
+    assert.equal(install.status, 0, install.stdout + install.stderr);
+    agent = spawn(exe, ['console'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    agent.stdout.on('data', d => { out += d; });
+    agent.stderr.on('data', d => { out += d; });
+    const list = async () => (await s.req('GET', '/api/devices', { headers: own })).json.devices;
+    const pc = await waitFor(async () => (await list()).find(d => d.name === 'Camera Server' && d.status?.screens), 20000).catch(() => null);
+    assert.ok(pc, `it reports its sessions: ${out}`);
+    // 1. its sessions: this PC's console (the test's own account signed in at it)
+    assert.ok(pc.status.screens.some(x => x.console && x.state === 'active'), JSON.stringify(pc.status.screens));
+    await waitFor(() => /still runs the work agent 1\.4\.\d+: told again about 9\.9\.9/.test(s.out), 10000).catch(() => {});
+    assert.match(s.out, /Camera Server still runs the work agent 1\.4\.\d+: told again about 9\.9\.9/);
+    await waitFor(() => /Update: 9\.9\.9 is there/.test(out), 10000).catch(() => {});
+    assert.match(out, /Update: 9\.9\.9 is there \(not installed while running in the console\)/);
+    // 2. collect (read only)
+    await waitFor(async () => (await list()).find(d => d.id === pc.id).can.collect, 10000);
+    const collect = body => post(s, `/api/devices/${pc.id}/collect`, body, own);
+    r = await collect({ what: 'system' });
+    assert.equal(r.status, 200, r.body);
+    assert.match(r.json.beam, /^work agent 1\.4\.\d+$/);
+    assert.ok(r.json.memory.total > 0 && r.json.disks.length > 0 && r.json.tz.name, r.body);
+    r = await collect({ what: 'folders' });
+    assert.ok(r.json.folders.some(f => f.name === 'Beam work agent logs'), r.body);
+    const drive = path.resolve(TMP).slice(0, 1).toUpperCase() + ':';
+    assert.ok(r.json.folders.some(f => f.name === drive && f.drive), `the drives too: ${r.body}`);
+    r = await collect({ what: 'file', folder: 'Beam work agent logs', path: 'agent.log', tail: 50 });
+    assert.equal(r.status, 200, r.body);
+    assert.match(r.json.text, /Signed in to Beam as a work PC/);
+    const scratch = path.join(TMP, 'work-collect');
+    fs.mkdirSync(scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'app.log'), 'one\ntwo: a problem\nthree\ntwo again\n');
+    const rel = path.resolve(scratch).slice(3).split(path.sep).join('/');
+    r = await collect({ what: 'file', folder: drive, path: `${rel}/app.log`, grep: '^two' });
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.json.text, 'two: a problem\ntwo again\n');
+    assert.equal(r.json.matched, 2);
+    r = await collect({ what: 'files', folder: drive, path: rel });
+    assert.deepEqual(r.json.entries.map(e => e.name), ['app.log']);
+    r = await collect({ what: 'file', folder: 'Beam work agent logs', path: '../config.json' });
+    assert.equal(r.status, 409, 'never outside the folder');
+    assert.equal(r.json.reason, 'bad');
+    r = await collect({ what: 'events', log: 'Application', since: 43_200, level: 'all', max: 2 });
+    assert.equal(r.status, 200, r.body);
+    assert.ok(Array.isArray(r.json.events) && r.json.events.length <= 2);
+    r = await collect({ what: 'processes', name: 'BeamWork' });
+    assert.ok(r.json.processes.some(x => /BeamWork/i.test(x.name)), r.body);
+    assert.equal(r.json.commandLines, false, 'flags only, never whole command lines');
+    assert.match(s.out, /Robin Laptop collected system from Camera Server/);
+    // 3. an app for every user: a program into Program Files (test mode: its own folder), then uninstalled
+    r = await s.req('PUT', '/api/apps/file?name=WorkTool.exe&label=Work%20Tool', { headers: own, body: Buffer.from('MZ not really a program') });
+    assert.equal(r.status, 201, r.body);
+    const appId = r.json.app.id;
+    await waitFor(async () => (await list()).find(d => d.id === pc.id).can.apps, 10000);
+    r = await post(s, `/api/apps/${appId}/install`, { devices: [pc.id] }, own);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual(r.json.asked, ['Camera Server']);
+    const stateOf = async () => (await s.req('GET', '/api/apps', { headers: own })).json.apps.find(a => a.id === appId).on[pc.id];
+    await waitFor(async () => (await stateOf())?.state === 'installed', 20000).catch(() => {});
+    assert.equal((await stateOf())?.state, 'installed', `${JSON.stringify(await stateOf())} ${out}`);
+    const placed = path.join(data, 'Programs', 'Work Tool', 'WorkTool.exe');
+    assert.equal(fs.readFileSync(placed, 'utf8'), 'MZ not really a program');
+    r = await post(s, `/api/apps/${appId}/uninstall`, { devices: [pc.id] }, own);
+    assert.equal(r.status, 200, r.body);
+    await waitFor(async () => !(await stateOf()), 20000).catch(() => {});
+    assert.equal(await stateOf(), undefined, out);
+    assert.ok(!fs.existsSync(path.dirname(placed)), 'its folder gone');
+    assert.match(s.out, /Camera Server installed Work Tool/);
+    // 4. a session that isn't active: refused before the PC is asked
+    await waitFor(async () => (await list()).find(d => d.id === pc.id).can.remoteControl, 10000);
+    assert.equal((await post(s, '/api/rc/sessions', { device: pc.id, kind: 'vnc', screen: 70000 }, own)).status, 400);
+    r = await post(s, '/api/rc/sessions', { device: pc.id, kind: 'vnc', screen: 4242 }, own);
+    assert.equal(r.status, 409, r.body);
+    assert.equal(r.json.reason, 'no-session');
+    assert.equal((await post(s, '/api/rc/sessions', { device: 'ownlaptop01', kind: 'vnc', screen: 1 }, own)).status, 400, 'a work PC’s only');
+    // 5. its screen as H.264 (a viewer that decodes it), the clipboard both ways
+    r = await post(s, '/api/rc/sessions', { device: pc.id, kind: 'vnc' }, own);
+    assert.equal(r.status, 201, r.body);
+    const v = await wsOpen(s.port, `/api/rc/sessions/${r.json.id}/vnc`, own);
+    assert.equal(v.status, 101);
+    let at = 0;
+    const take = async n => { await waitFor(() => v.data.length >= at + n, 20000).catch(() => { throw new Error(`no RFB data; agent: ${out}`); }); const b = v.data.subarray(at, at + n); at += n; return b; };
+    assert.equal((await take(12)).toString(), 'RFB 003.008\n');
+    v.send(Buffer.from('RFB 003.008\n'));
+    await take(2);
+    v.send(Buffer.from([1]));
+    await take(4);
+    v.send(Buffer.from([1]));
+    const init = await take(24);
+    const w = init.readUInt16BE(0), h = init.readUInt16BE(2);
+    await take(init.readUInt32BE(20));
+    const EXT = 0xC0A1E5CE | 0;
+    const encs = [50, 7, -239, -313, -312, EXT];
+    const se = Buffer.alloc(4 + 4 * encs.length);
+    se[0] = 2;
+    se.writeUInt16BE(encs.length, 2);
+    encs.forEach((e, i) => se.writeInt32BE(e, 4 + i * 4));
+    v.send(se);
+    const ask = Buffer.alloc(10);
+    ask[0] = 3;
+    ask.writeUInt16BE(w, 6);
+    ask.writeUInt16BE(h, 8);
+    v.send(ask);
+    const msg = async () => {
+      const t = (await take(1))[0];
+      if (t === 150) return { t };
+      if (t === 248) { const f = await take(8); return { t, flags: f.readUInt32BE(3), payload: await take(f[7]) }; }
+      if (t === 3) { const hd = await take(7); const len = hd.readInt32BE(3); return { t, ext: len < 0, data: await take(Math.abs(len)) }; }
+      assert.equal(t, 0, `a message the viewer knows (${t})`);
+      const n = (await take(3)).readUInt16BE(1);
+      const rects = [];
+      for (let i = 0; i < n; i++) {
+        const x = await take(12);
+        const rc = { x: x.readUInt16BE(0), y: x.readUInt16BE(2), w: x.readUInt16BE(4), h: x.readUInt16BE(6), e: x.readInt32BE(8) };
+        if (rc.e === -239) { await take(rc.w * rc.h * 4); await take(Math.ceil(rc.w / 8) * rc.h); }
+        else if (rc.e === 50) { const hd = await take(8); rc.flags = hd.readUInt32BE(4); rc.video = await take(hd.readUInt32BE(0)); }
+        else if (rc.e === 7) {
+          assert.equal((await take(1))[0], 0x90);
+          let c = (await take(1))[0], n2 = c & 0x7f;
+          if (c & 0x80) { c = (await take(1))[0]; n2 |= (c & 0x7f) << 7; if (c & 0x80) n2 |= (await take(1))[0] << 14; }
+          await take(n2);
+        } else if (rc.e !== -223) assert.fail(`encoding ${rc.e}`);
+        rects.push(rc);
+      }
+      return { t, rects };
+    };
+    const nals = b => { const types = new Set(); for (let i = 0; i + 3 < b.length; i++) if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1) types.add(b[i + 3] & 0x1f); return types; };
+    let caps = null, frame = null;
+    for (let i = 0; i < 6 && (!caps || !frame); i++) {
+      const m = await msg();
+      if (m.t === 3 && m.ext) caps = m;
+      else if (m.t === 0 && m.rects.some(x => x.e === 50 || x.e === 7)) frame = m;
+    }
+    assert.ok(caps, 'the clipboard’s caps (Extended Clipboard)');
+    const capFlags = caps.data.readUInt32BE(0);
+    assert.ok((capFlags & 1) && (capFlags & (1 << 24)) && (capFlags & (1 << 27)) && (capFlags & (1 << 28)), capFlags.toString(16));
+    const video = frame?.rects.find(x => x.e === 50);
+    if (/no H\.264 here/.test(fs.readFileSync(path.join(data, 'logs', 'agent.log'), 'utf8'))) console.log('    (this PC has no H.264 encoder: JPEG)');
+    else {
+      assert.ok(video, `the whole screen as H.264: ${JSON.stringify(frame?.rects.map(x => x.e))}`);
+      assert.deepEqual([video.x, video.y, video.w, video.h], [0, 0, w - (w & 1), h - (h & 1)]);
+      assert.equal(video.flags, 1, 'a new stream: the viewer resets its decoder');
+      if (process.env.BEAM_SAVE_H264) fs.writeFileSync(process.env.BEAM_SAVE_H264, video.video); // (to decode it in a real browser by hand)
+      const types = nals(video.video);
+      assert.ok(types.has(7) && types.has(8) && types.has(5), `SPS, PPS and an IDR picture: ${[...types]}`);
+    }
+    // The viewer pastes: notify -> the agent asks (request) -> provide (zlib: its size, UTF-8, a 0); test mode's
+    // stand-in clipboard takes it, and its change comes back as the PC's own copy (provide).
+    const cut = (flags, payload = Buffer.alloc(0)) => {
+      const b = Buffer.alloc(8 + 4 + payload.length);
+      b[0] = 6;
+      b.writeInt32BE(-(4 + payload.length), 4);
+      b.writeUInt32BE(flags >>> 0, 8);
+      payload.copy(b, 12);
+      v.send(b);
+    };
+    const TEXT = 'héllo ✓ from the viewer\nline two';
+    cut((1 << 27) | 1);
+    let req = null;
+    for (let i = 0; i < 20 && !req; i++) { const m = await msg(); if (m.t === 3 && m.ext && (m.data.readUInt32BE(0) & (1 << 25))) req = m; else if (m.t === 248 && m.flags & 0x80000000) { const a2 = Buffer.alloc(13); a2[0] = 248; a2[8] = 4; m.payload.copy(a2, 9); v.send(a2); } }
+    assert.ok(req, 'the agent asks for the text');
+    const utf8 = Buffer.from(TEXT, 'utf8');
+    const raw = Buffer.alloc(4 + utf8.length + 1);
+    raw.writeUInt32BE(utf8.length + 1, 0);
+    utf8.copy(raw, 4);
+    cut((1 << 28) | 1, zlib.deflateSync(raw));
+    let back = null;
+    for (let i = 0; i < 30 && !back; i++) { const m = await msg(); if (m.t === 3 && m.ext && (m.data.readUInt32BE(0) & (1 << 28))) back = m; else if (m.t === 248 && m.flags & 0x80000000) { const a2 = Buffer.alloc(13); a2[0] = 248; a2[8] = 4; m.payload.copy(a2, 9); v.send(a2); } }
+    assert.ok(back, 'the PC’s clipboard comes back');
+    const inner = zlib.inflateSync(back.data.subarray(4));
+    const size = inner.readUInt32BE(0);
+    assert.equal(inner.subarray(4, 4 + size).toString('utf8').replace(/\0$/, ''), TEXT, 'the same text, UTF-8, the viewer’s line ends');
+    v.close();
+    r = await post(s, `/api/devices/${pc.id}/log`, {}, own);
+    assert.match(r.json.text, /Screen helper: the picture through (the graphics card|GDI)/);
+    console.log(`    (${r.json.text.split(/\r?\n/).filter(l => /Screen helper/.test(l)).map(l => l.slice(21)).join('; ')})`);
+    assert.doesNotMatch(r.json.text, /héllo/, 'never the clipboard in the log');
   } finally {
     if (agent) agent.kill();
     await s.stop();

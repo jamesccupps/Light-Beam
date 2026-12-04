@@ -6,7 +6,9 @@
 import RFB from './novnc/core/rfb.js';
 
 const vnc = {
-  id: (/^#vnc=([A-Za-z0-9_-]{8,64})(?:&remote=[A-Za-z0-9_-]{8,64})?$/.exec(location.hash) || [])[1] || '', // (1.49.1: + &remote=, for an app's viewer screen)
+  id: (/^#vnc=([A-Za-z0-9_-]{8,64})(?:&remote=[A-Za-z0-9_-]{8,64})?(?:&screen=\d{1,5})?$/.exec(location.hash) || [])[1] || '', // (1.49.1: + &remote=, for an app's viewer screen)
+  // (1.50) a work PC's Remote Desktop session (its number), instead of its own screen
+  screen: Number((/&screen=(\d{1,5})$/.exec(location.hash) || [])[1] ?? -1),
   name: '', session: '', rfb: null, events: null,
   state: 'connecting', step: '', end: null, fit: true, piClip: '', live: false,
   fast: false, // (2026-10-21) Fast: less data per change (across the internet), Sharp: the best picture
@@ -20,6 +22,7 @@ const ENDED = {
   stopped: () => ['Disconnected', vnc.end?.by && vnc.end.from !== me.id ? `${vnc.end.by} ended it.` : ''],
   declined: () => ['Remote control is off there', `Turn it on at ${vnc.name || 'that computer'}: Settings → Security in its Beam window (or beam control on)`],
   'not-allowed': () => ['Remote control is off there', ''],
+  'no-session': () => ['That Remote Desktop session isn’t active', 'Someone disconnected from it or signed out: its PC’s own screen is under Control.'], // (1.50)
   busy: () => ['Someone else is controlling it', ''],
   revoked: () => ['Remote control was turned off', ''],
   failed: () => [`${vnc.name || 'The computer'} couldn’t share its screen`, ''],
@@ -83,12 +86,14 @@ async function connect() {
     const d = (list.devices || []).find(x => x && x.id === vnc.id);
     if (!d) return ended({ reason: 'error', text: 'Beam doesn’t know that device (it may have been removed).' });
     vnc.name = cleanName(d.name) || 'The computer';
+    // (1.50) whose Remote Desktop session it is, in the title
+    if (vnc.screen >= 0) vnc.name = `${vnc.name}: ${cleanName(d.status?.screens?.find(x => x.id === vnc.screen)?.user) || `session ${vnc.screen}`}’s Remote Desktop`;
     document.title = `${vnc.name} · Beam`;
     if (d.platform !== 'linux' && d.platform !== 'work') { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`); return; } // (a PC: its own viewer; 1.46: a work PC's agent speaks VNC)
     vnc.work = d.platform === 'work';
     openEvents();
     setState('connecting', `Asking ${vnc.name}…`);
-    const s = await apiJson('api/rc/sessions', jsonBody({ device: vnc.id, kind: 'vnc' }));
+    const s = await apiJson('api/rc/sessions', jsonBody({ device: vnc.id, kind: 'vnc', ...(vnc.work && vnc.screen >= 0 && { screen: vnc.screen }) }));
     vnc.session = String(s.id);
     setState('connecting', `Starting ${vnc.name}’s screen…`);
     const rfb = new RFB(ui.screen, relayUrl(vnc.session), { wsProtocols: ['binary'] });
@@ -271,9 +276,10 @@ function renderTools() {
   if (live) {
     tools.push(btn(vnc.fit ? 'Fit' : '1:1', vnc.fit ? 'zoom-out' : 'zoom-in', toggleFit, { title: vnc.fit ? 'Fit to the window (click for 1:1)' : 'One to one (click to fit)' }));
     tools.push(btn(vnc.fast ? 'Fast' : 'Sharp', 'gear', togglePicture, { title: vnc.fast ? 'Fast: less data per change, a softer picture (click for Sharp)' : 'Sharp: the best picture (click for Fast, with less data per change across the internet)' }));
-    // (1.46) a work PC: Ctrl+Alt+Del (its agent hands it to Windows: the sign-in screen, Task Manager…); no clipboard yet
+    // (1.46) a work PC: Ctrl+Alt+Del (its agent hands it to Windows: the sign-in screen, Task Manager…); (1.50, the agent
+    // 1.4) its clipboard too, as a Linux computer's
     if (vnc.work) tools.push(btn('Ctrl+Alt+Del', 'keyboard', () => vnc.rfb?.sendCtrlAltDel(), { title: `Ctrl+Alt+Del on ${vnc.name}` }));
-    else tools.push(btn('Paste there', 'clip', pasteToPi, { title: `Put what was copied here on ${vnc.name}’s clipboard` }));
+    tools.push(btn('Paste there', 'clip', pasteToPi, { title: `Put what was copied here on ${vnc.name}’s clipboard` }));
     if (vnc.piClip) tools.push(btn('Copy', 'copy', copyFromPi, { cls: 'attn', title: `Copy what was copied on ${vnc.name}` }));
     if (document.fullscreenEnabled) tools.push(btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', document.fullscreenElement ? 'shrink' : 'expand', toggleFullscreen));
   }

@@ -8,11 +8,16 @@
 // moves it); frames go as they come (Continuous Updates) with at most two unanswered (Fences), not one per round trip
 // through home; a big change (a scroll, a dragged window) goes softer, then sharp after a second still; the viewer's
 // Sharp / Fast sets the JPEG quality.
+// (agent 1.4, Beam 1.50) The clipboard both ways (Extended Clipboard: UTF-8 text; plain cut text for other viewers).
+// A faster picture: the screen through the graphics card (Dxgi.cs: only when something changed; GDI where it can't, as
+// at the sign-in screen or in a Remote Desktop session), buffers kept, and a big change or a whole screen as H.264
+// (H264.cs) to a viewer that decodes it, then sharp JPEG once still.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -42,11 +47,31 @@ namespace BeamWork
         int setX = int.MinValue, setY; // where the viewer last put the pointer (screen pixels)
         int bpp = 32, rShift = 16, gShift = 8, bShift = 0; bool bigEndian;
         int x0, y0, width, height;
-        int[] last;
         int buttons;
         bool ctrl, alt;
         IntPtr desktop = IntPtr.Zero;
         string desktopName = "";
+        // (1.4) the clipboard: the viewer has the Extended Clipboard (UTF-8), our caps sent; the PC's clipboard as last seen
+        const int ExtClipEncoding = unchecked((int)0xC0A1E5CE);
+        const uint ClipText = 1, ClipCaps = 1u << 24, ClipRequest = 1u << 25, ClipPeek = 1u << 26, ClipNotify = 1u << 27, ClipProvide = 1u << 28;
+        Clip clip;
+        bool extClip, clipCapsSent;
+        uint clipSeq;
+        // (1.4) the picture: the screen as last seen (the graphics card keeps it up to date, or GDI draws it), the frame
+        // being made (the pointer drawn in when it must be) and the one the viewer has; pinned, a Bitmap over each
+        sealed class Buf : IDisposable
+        {
+            public readonly int[] Px; GCHandle pin; public readonly Bitmap Bmp;
+            public Buf(int w, int h) { Px = new int[w * h]; pin = GCHandle.Alloc(Px, GCHandleType.Pinned); Bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppRgb, pin.AddrOfPinnedObject()); }
+            public void Dispose() { Bmp.Dispose(); if (pin.IsAllocated) pin.Free(); }
+        }
+        Buf scr, cur, prev;
+        bool havePrev, drawnLast;
+        Dxgi dxgi;
+        int dxgiRetryAt = Environment.TickCount, dxgiFails;
+        H264 h264;
+        bool h264Client, h264Off;
+        readonly HashSet<string> noted = new HashSet<string>();
         readonly ImageCodecInfo jpeg = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
 
         Rfb(Stream io, bool input) { this.io = io; this.input = input; }
@@ -70,6 +95,8 @@ namespace BeamWork
         {
             FollowInputDesktop();
             Measure();
+            clip = new Clip(input);
+            clipSeq = clip.Sequence;
             Handshake();
             var reader = new Thread(Read) { IsBackground = true };
             reader.Start();
@@ -81,6 +108,7 @@ namespace BeamWork
                 lock (inbox) { msgs = inbox.ToArray(); inbox.Clear(); }
                 foreach (var m in msgs) Handle(m);
                 if (closed) break;
+                WatchClipboard();
                 if (Allowed() && Environment.TickCount - nextFrame >= 0)
                 {
                     lastCapture = Environment.TickCount;
@@ -89,6 +117,9 @@ namespace BeamWork
                     nextFrame = lastCapture + (Environment.TickCount - lastChange > 2000 ? IdleFrameMs : FrameMs);
                 }
             }
+            if (dxgi != null) dxgi.Dispose();
+            if (h264 != null) h264.Dispose();
+            clip.Dispose();
         }
 
         // May a frame go now: the viewer asked for one (asking each time), or it takes them as they come and has answered
@@ -135,7 +166,19 @@ namespace BeamWork
                         case 3: m = Join(type, ReadExactly(9)); break; // FramebufferUpdateRequest
                         case 4: m = Join(type, ReadExactly(7)); break; // KeyEvent
                         case 5: m = Join(type, ReadExactly(5)); break; // PointerEvent
-                        case 6: { var h = ReadExactly(7); int n = (h[3] << 24) | (h[4] << 16) | (h[5] << 8) | h[6]; if (n < 0 || n > (1 << 20)) return; ReadExactly(n); continue; } // ClientCutText (not used yet)
+                        case 6: // ClientCutText: Latin-1 text, or (a negative length) an Extended Clipboard message
+                        {
+                            var h = ReadExactly(7);
+                            int n = (h[3] << 24) | (h[4] << 16) | (h[5] << 8) | h[6];
+                            bool ext = n < 0;
+                            if (ext) n = -n;
+                            if (n > (4 << 20) || (ext && n < 4)) return;
+                            var body = ReadExactly(n);
+                            m = new byte[n + 2];
+                            m[0] = 6; m[1] = (byte)(ext ? 1 : 0);
+                            Buffer.BlockCopy(body, 0, m, 2, n);
+                            break;
+                        }
                         case 150: m = Join(type, ReadExactly(9)); break; // EnableContinuousUpdates
                         case 248: { var h = ReadExactly(8); if (h[7] > 64) return; m = Join(type, h.Concat(ReadExactly(h[7])).ToArray()); break; } // ClientFence
                         default: return; // an unknown message: the stream can't be read on
@@ -159,7 +202,7 @@ namespace BeamWork
                 case 2:
                     int n = (m[2] << 8) | m[3];
                     int was = quality;
-                    tight = desktopSize = cursorEnc = continuousEnc = fenceEnc = false;
+                    tight = desktopSize = cursorEnc = continuousEnc = fenceEnc = h264Client = false;
                     quality = 70;
                     for (int i = 0; i < n; i++)
                     {
@@ -169,11 +212,22 @@ namespace BeamWork
                         else if (e == -239) cursorEnc = true;
                         else if (e == -313) continuousEnc = true;
                         else if (e == -312) fenceEnc = true;
+                        else if (e == ExtClipEncoding) extClip = true;
+                        else if (e == 50) h264Client = true; // (1.4) H.264: the viewer decodes it (WebCodecs)
                         else if (e >= -32 && e <= -23) quality = QualityOf[e + 32];
                     }
                     if (quality != was) wantFull = true; // (Sharp / Fast: the whole screen again at the new quality)
                     // "Continuous updates can be had": once (the viewer turns them on); only with fences, to pace them.
                     if (continuousEnc && fenceEnc && !announced) { announced = true; Write(new byte[] { 150 }); }
+                    // (1.4) the Extended Clipboard: what we do (text, up to 1 MB), once
+                    if (extClip && !clipCapsSent)
+                    {
+                        clipCapsSent = true;
+                        var caps = new MemoryStream();
+                        U32(caps, unchecked((int)(ClipCaps | ClipRequest | ClipPeek | ClipNotify | ClipProvide | ClipText)));
+                        U32(caps, Clip.MaxChars);
+                        CutText(caps.ToArray(), true);
+                    }
                     break;
                 case 3:
                     wantUpdate = true;
@@ -186,6 +240,10 @@ namespace BeamWork
                 case 5:
                     if (input) Pointer(m[1], (m[2] << 8) | m[3], (m[4] << 8) | m[5]);
                     Soon();
+                    break;
+                case 6:
+                    if (m[1] == 0) SetClipboard(Encoding.GetEncoding(28591).GetString(m, 2, m.Length - 2));
+                    else ExtendedClipboard(m);
                     break;
                 case 150:
                     if (m[1] != 0 && announced) continuous = true;
@@ -229,50 +287,151 @@ namespace BeamWork
             int ow = width, oh = height;
             Measure();
             bool resized = ow != width || oh != height;
-            if (resized) { last = null; wantFull = true; }
+            if (resized || scr == null) { Buffers(); wantFull = true; }
             var ptr = NativeScreen.Where();
             // The pointer in the picture: for a viewer that can't draw it, or when it isn't where the viewer put it
             // (someone at the PC moving it; or before the viewer has).
             bool drawPointer = ptr.Visible && (!CursorMode || setX == int.MinValue || Math.Abs(ptr.X - setX) > 2 || Math.Abs(ptr.Y - setY) > 2);
             IntPtr shapeKey = ptr.Visible ? ptr.Handle : IntPtr.Zero;
             bool shape = CursorMode && shapeKey != cursorShown;
-            int[] px;
-            using (var bmp = Capture(drawPointer ? ptr : null))
+            bool fresh = Grab();
+            bool sharpen = softAny && Environment.TickCount - lastChange >= SharpAfterMs;
+            // (1.4) nothing new on the screen (the graphics card says so), no pointer drawn in now or before: nothing to look at
+            if (!fresh && !drawPointer && !drawnLast && !wantFull && !resized && !shape && !sharpen) return;
+            Buffer.BlockCopy(scr.Px, 0, cur.Px, 0, cur.Px.Length * 4);
+            if (drawPointer) using (var g = Graphics.FromImage(cur.Bmp)) NativeScreen.DrawPointer(g, x0, y0, ptr);
+            drawnLast = drawPointer;
+            int[] px = cur.Px;
+            int tilesX = (width + Tile - 1) / Tile, tilesY = (height + Tile - 1) / Tile;
+            if (soft == null || soft.Length != tilesX * tilesY) { soft = new bool[tilesX * tilesY]; softAny = false; }
+            bool full = wantFull || !havePrev;
+            var rects = full ? new List<Rectangle> { new Rectangle(0, 0, width, height) } : Changed(px, prev.Px);
+            int q = quality;
+            byte[] video = null;
+            if (rects.Count > 0)
             {
-                px = Pixels(bmp);
-                int tilesX = (width + Tile - 1) / Tile, tilesY = (height + Tile - 1) / Tile;
-                if (soft == null || soft.Length != tilesX * tilesY) { soft = new bool[tilesX * tilesY]; softAny = false; }
-                bool full = wantFull || last == null || last.Length != px.Length;
-                var rects = full ? new List<Rectangle> { new Rectangle(0, 0, width, height) } : Changed(px, last);
-                int q = quality;
-                if (rects.Count > 0)
-                {
-                    lastChange = Environment.TickCount;
-                    long area = 0;
-                    foreach (var r in rects) area += (long)r.Width * r.Height;
-                    bool big = !full && area * 10 > (long)width * height; // a tenth of the screen or more
-                    if (big) q = Math.Max(25, quality * 3 / 5);
-                    Mark(rects, big, tilesX);
-                }
-                else if (softAny && Environment.TickCount - lastChange >= SharpAfterMs)
-                {
-                    rects = Runs(soft, tilesX, tilesY);
-                    Array.Clear(soft, 0, soft.Length);
-                    softAny = false;
-                }
-                if (rects.Count == 0 && !resized && !shape) return; // (nothing new: the request waits for a change)
-                var outp = new MemoryStream();
-                outp.WriteByte(0); outp.WriteByte(0);
-                U16(outp, rects.Count + (resized && desktopSize ? 1 : 0) + (shape ? 1 : 0));
-                if (resized && desktopSize) { U16(outp, 0); U16(outp, 0); U16(outp, width); U16(outp, height); S32(outp, -223); }
-                if (shape) CursorRect(outp, ptr.Visible ? ptr.Handle : NativeScreen.Arrow(), shapeKey);
-                foreach (var r in rects) Rect(outp, bmp, px, r, q);
-                if (continuous) Fence(outp, ++fenceSent);
-                Write(outp.ToArray());
+                lastChange = Environment.TickCount;
+                long area = 0;
+                foreach (var r in rects) area += (long)r.Width * r.Height;
+                bool big = !full && area * 10 > (long)width * height; // a tenth of the screen or more
+                if (big) q = Math.Max(25, quality * 3 / 5);
+                // (1.4) a big change or the whole screen as H.264: the viewer then has all of it softer, made sharp once still
+                if (big || full) video = Video(px);
+                if (video != null) { for (int i = 0; i < soft.Length; i++) soft[i] = true; softAny = true; }
+                else Mark(rects, big, tilesX);
             }
-            last = px;
+            else if (sharpen)
+            {
+                rects = Runs(soft, tilesX, tilesY);
+                Array.Clear(soft, 0, soft.Length);
+                softAny = false;
+            }
+            if (rects.Count == 0 && !resized && !shape) { Swap(); return; } // (nothing new: the request waits for a change)
+            var outp = new MemoryStream();
+            outp.WriteByte(0); outp.WriteByte(0);
+            U16(outp, (video != null ? 1 : rects.Count) + (resized && desktopSize ? 1 : 0) + (shape ? 1 : 0));
+            if (resized && desktopSize) { U16(outp, 0); U16(outp, 0); U16(outp, width); U16(outp, height); S32(outp, -223); }
+            if (shape) CursorRect(outp, ptr.Visible ? ptr.Handle : NativeScreen.Arrow(), shapeKey);
+            if (video != null)
+            {
+                U16(outp, 0); U16(outp, 0); U16(outp, h264.Width); U16(outp, h264.Height); S32(outp, 50);
+                U32(outp, video.Length);
+                U32(outp, h264.Fresh ? 1 : 0); // (a new stream: the viewer starts its decoder again)
+                h264.Fresh = false;
+                outp.Write(video, 0, video.Length);
+            }
+            else foreach (var r in rects) Rect(outp, cur.Bmp, px, r, q);
+            if (continuous) Fence(outp, ++fenceSent);
+            Write(outp.ToArray());
+            Swap();
             wantFull = false;
             wantUpdate = false;
+        }
+
+        // The frame just made becomes the one the viewer has.
+        void Swap() { var t = prev; prev = cur; cur = t; havePrev = true; }
+
+        void Buffers()
+        {
+            foreach (var b in new[] { scr, cur, prev }) if (b != null) b.Dispose();
+            scr = new Buf(width, height); cur = new Buf(width, height); prev = new Buf(width, height);
+            havePrev = false;
+            if (dxgi != null) { dxgi.Dispose(); dxgi = null; }
+            dxgiRetryAt = Environment.TickCount;
+            GdiInto(scr);
+        }
+
+        void Note(string key, string text) { if (noted.Add(key)) Log.Write("Screen helper: " + text); }
+
+        // (1.4) The screen into `scr`: through the graphics card (true when something changed), or GDI (always true).
+        bool Grab()
+        {
+            if (dxgi == null && Environment.TickCount - dxgiRetryAt >= 0)
+            {
+                GdiInto(scr);
+                try
+                {
+                    dxgi = new Dxgi(x0, y0, width, height);
+                    dxgiFails = 0;
+                    Note("dxgi:" + desktopName, "the picture through the graphics card (" + desktopName + ", " + width + "x" + height + ")");
+                }
+                catch (Exception ex)
+                {
+                    dxgi = null;
+                    dxgiFails++;
+                    dxgiRetryAt = Environment.TickCount + (dxgiFails >= 3 ? 60000 : 10000);
+                    Note("gdi:" + desktopName, "the picture through GDI on " + desktopName + " (" + ex.Message + ")");
+                }
+                return true;
+            }
+            if (dxgi != null)
+            {
+                try { return dxgi.Grab(scr.Px, width); }
+                catch (Exception ex)
+                {
+                    dxgi.Dispose();
+                    dxgi = null;
+                    if (!(ex is DxgiLost)) { dxgiFails++; dxgiRetryAt = Environment.TickCount + 10000; Note("lost:" + ex.Message, "the graphics card's picture stopped (" + ex.Message + "): GDI for now"); }
+                }
+            }
+            GdiInto(scr);
+            return true;
+        }
+
+        void GdiInto(Buf b)
+        {
+            using (var g = Graphics.FromImage(b.Bmp))
+            {
+                IntPtr dst = g.GetHdc(), src = NativeScreen.GetDC(IntPtr.Zero);
+                try { NativeScreen.BitBlt(dst, 0, 0, width, height, src, x0, y0, 0x00CC0020 | 0x40000000); } // SRCCOPY | CAPTUREBLT
+                finally { NativeScreen.ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst); }
+            }
+        }
+
+        // (1.4) The frame as H.264 for a viewer that decodes it, or null (JPEG then). The encoder is made for this size
+        // and the viewer's quality (its bit rate), again when either changes; one that fails is given up for the session.
+        byte[] Video(int[] px)
+        {
+            if (!h264Client || h264Off || bpp != 32) return null;
+            int rate = (int)Math.Max(1000000, Math.Min(16000000, (long)width * height * 25 * (0.02 + 0.14 * Math.Pow((quality - 20) / 70.0, 2))));
+            try
+            {
+                if (h264 == null || h264.Width != width || h264.Height != height || h264.Bitrate != rate)
+                {
+                    if (h264 != null) h264.Dispose();
+                    h264 = null;
+                    h264 = new H264(width, height, rate);
+                    Note("h264:" + width + "x" + height + ":" + rate, "H.264 for moving pictures (" + width + "x" + height + ", " + (rate / 1000000.0).ToString("0.#") + " Mbit/s)");
+                }
+                return h264.Encode(px, width);
+            }
+            catch (Exception ex)
+            {
+                h264Off = true;
+                if (h264 != null) { h264.Dispose(); h264 = null; }
+                Note("noh264", "no H.264 here (" + ex.Message + "): JPEG only");
+                return null;
+            }
         }
 
         // A frame's fence: the viewer answers it once it has read the frame (Allowed counts the unanswered).
@@ -309,19 +468,6 @@ namespace BeamWork
                 }
             }
             return list;
-        }
-
-        Bitmap Capture(NativeScreen.PointerInfo pointer)
-        {
-            var bmp = new Bitmap(width, height, PixelFormat.Format32bppRgb);
-            using (var g = Graphics.FromImage(bmp))
-            {
-                IntPtr dst = g.GetHdc(), src = NativeScreen.GetDC(IntPtr.Zero);
-                try { NativeScreen.BitBlt(dst, 0, 0, width, height, src, x0, y0, 0x00CC0020 | 0x40000000); } // SRCCOPY | CAPTUREBLT
-                finally { NativeScreen.ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst); }
-                if (pointer != null) NativeScreen.DrawPointer(g, x0, y0, pointer);
-            }
-            return bmp;
         }
 
         // The pointer's shape for the viewer (Cursor pseudo-encoding): its pixels in the viewer's format, then a mask.
@@ -382,7 +528,7 @@ namespace BeamWork
                     for (int y = ty; y < ty + th && !diff; y++)
                     {
                         int o = y * width + tx;
-                        for (int i = 0; i < tw; i++) if (now[o + i] != before[o + i]) { diff = true; break; }
+                        for (int i = 0; i < tw; i++) if (((now[o + i] ^ before[o + i]) & 0xFFFFFF) != 0) { diff = true; break; }
                     }
                     if (diff && run < 0) run = tx;
                     if (!diff && run >= 0) { list.Add(new Rectangle(run, ty, tx - run, th)); run = -1; }
@@ -423,6 +569,120 @@ namespace BeamWork
             }
         }
 
+        // ---- (1.4) the clipboard
+
+        // The PC's clipboard changed (not by the viewer's paste): the viewer gets the text (its Copy button).
+        void WatchClipboard()
+        {
+            uint s = clip.Sequence;
+            if (s == clipSeq) return;
+            clipSeq = s;
+            if (clip.Ours(s)) return;
+            string text = clip.Get();
+            if (!string.IsNullOrEmpty(text)) SendClipboard(text);
+        }
+
+        void SendClipboard(string text)
+        {
+            if (text.Length > Clip.MaxChars) text = text.Substring(0, Clip.MaxChars);
+            if (extClip)
+            {
+                var raw = new MemoryStream();
+                byte[] utf8 = Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n"));
+                U32(raw, utf8.Length + 1); raw.Write(utf8, 0, utf8.Length); raw.WriteByte(0);
+                var msg = new MemoryStream();
+                U32(msg, unchecked((int)(ClipProvide | ClipText)));
+                byte[] z = Zlib(raw.ToArray());
+                msg.Write(z, 0, z.Length);
+                CutText(msg.ToArray(), true);
+            }
+            else
+            {
+                var latin = new byte[text.Length];
+                for (int i = 0; i < text.Length; i++) latin[i] = text[i] <= 0xFF ? (byte)text[i] : (byte)'?';
+                CutText(latin, false);
+            }
+        }
+
+        // ServerCutText: [3, 0, 0, 0, length (negative for an extended one), data]
+        void CutText(byte[] data, bool ext)
+        {
+            var o = new MemoryStream();
+            o.WriteByte(3); o.WriteByte(0); o.WriteByte(0); o.WriteByte(0);
+            S32(o, ext ? -data.Length : data.Length);
+            o.Write(data, 0, data.Length);
+            Write(o.ToArray());
+        }
+
+        void ExtendedClipboard(byte[] m)
+        {
+            uint flags = (uint)((m[2] << 24) | (m[3] << 16) | (m[4] << 8) | m[5]);
+            bool text = (flags & ClipText) != 0;
+            if ((flags & ClipCaps) != 0) return; // (the viewer's own caps: nothing to answer)
+            if ((flags & ClipRequest) != 0) { if (text) { string t = clip.Get(); if (t != null) SendClipboard(t); } return; }
+            if ((flags & ClipPeek) != 0)
+            {
+                var o = new MemoryStream();
+                U32(o, unchecked((int)(ClipNotify | (clip.Get() != null ? ClipText : 0))));
+                CutText(o.ToArray(), true);
+                return;
+            }
+            if ((flags & ClipNotify) != 0)
+            {
+                if (!text) return;
+                var o = new MemoryStream();
+                U32(o, unchecked((int)(ClipRequest | ClipText)));
+                CutText(o.ToArray(), true);
+                return;
+            }
+            if ((flags & ClipProvide) != 0 && text)
+            {
+                try
+                {
+                    // zlib: a 2-byte header, then deflate; the text format comes first: its size, then UTF-8 (a 0 at its end)
+                    using (var z = new DeflateStream(new MemoryStream(m, 8, m.Length - 8), CompressionMode.Decompress))
+                    {
+                        var size = new byte[4];
+                        if (ReadAll(z, size, 4) < 4) return;
+                        int n = (size[0] << 24) | (size[1] << 16) | (size[2] << 8) | size[3];
+                        if (n < 0 || n > (4 << 20)) return;
+                        var data = new byte[n];
+                        int got = ReadAll(z, data, n);
+                        string s = Encoding.UTF8.GetString(data, 0, got);
+                        int nul = s.IndexOf('\0');
+                        if (nul >= 0) s = s.Substring(0, nul);
+                        SetClipboard(s);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        static int ReadAll(Stream s, byte[] b, int n)
+        {
+            int got = 0;
+            while (got < n) { int r = s.Read(b, got, n - got); if (r <= 0) break; got += r; }
+            return got;
+        }
+
+        // Onto the PC's clipboard (Windows' line ends), not sent back.
+        void SetClipboard(string text)
+        {
+            text = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            if (clip.Set(text) && input) clipSeq = clip.Sequence;
+        }
+
+        static byte[] Zlib(byte[] data)
+        {
+            var o = new MemoryStream();
+            o.WriteByte(0x78); o.WriteByte(0x9C);
+            using (var d = new DeflateStream(o, CompressionLevel.Fastest, true)) d.Write(data, 0, data.Length);
+            uint a = 1, b = 0;
+            foreach (byte x in data) { a = (a + x) % 65521; b = (b + a) % 65521; }
+            U32(o, unchecked((int)((b << 16) | a)));
+            return o.ToArray();
+        }
+
         // ---- the input desktop: Winlogon (sign-in, lock), a UAC prompt's, or Default
 
         void FollowInputDesktop()
@@ -435,6 +695,9 @@ namespace BeamWork
             desktop = d;
             desktopName = name;
             wantFull = true;
+            if (dxgi != null) { dxgi.Dispose(); dxgi = null; }
+            dxgiRetryAt = Environment.TickCount;
+            dxgiFails = 0;
         }
 
         // ---- input

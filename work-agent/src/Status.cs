@@ -14,6 +14,8 @@ namespace BeamWork
     static class Status
     {
         static string model;
+        // (1.4) Beam's version (its hello): a status field it doesn't know makes it refuse the whole report
+        public static string ServerVersion;
 
         public static Dictionary<string, object> Read()
         {
@@ -38,6 +40,9 @@ namespace BeamWork
             d["remoteDesktop"] = RemoteDesktopOn();
             d["bootedAt"] = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds - (long)Native.GetTickCount64();
             d["commands"] = true;
+            d["collect"] = true; // (1.4: Beam's collect requests, read only: always on a work PC)
+            var screens = ServerVersion != null && !Update.Newer("1.50.0", ServerVersion) ? Screens() : new List<object>();
+            if (screens.Count > 0) d["screens"] = screens.ToArray(); // (1.4, Beam 1.50: the console and Remote Desktop sessions)
             d["remoteControl"] = true; // (the agent's screen: always, the sign-in screen too)
             d["health"] = Health.Read(); // (1.3, Beam 1.49: disks, drives, memory, the System log's records, the findings)
             return d;
@@ -114,6 +119,62 @@ namespace BeamWork
             }
             catch { }
             return list;
+        }
+
+        // (1.4) Who is at which screen: the console session (someone signed in there or not) and every Remote Desktop
+        // session with someone in it, active or disconnected (only an active one can be controlled).
+        [StructLayout(LayoutKind.Sequential)] struct WTS_SESSION_INFO { public int SessionId; public IntPtr WinStationName; public int State; }
+        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSEnumerateSessionsW(IntPtr server, int reserved, int version, out IntPtr info, out int count);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
+        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int cls, out IntPtr buffer, out int bytes);
+
+        static string SessionText(int session, int cls)
+        {
+            IntPtr buf; int bytes;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, session, cls, out buf, out bytes)) return null;
+            try { return Marshal.PtrToStringUni(buf); } finally { WTSFreeMemory(buf); }
+        }
+
+        public static List<object> Screens()
+        {
+            var list = new List<object>();
+            IntPtr info; int count;
+            try
+            {
+                if (!WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out info, out count)) return list;
+            }
+            catch { return list; }
+            try
+            {
+                uint console = Native.WTSGetActiveConsoleSessionId();
+                int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
+                for (int i = 0; i < count && list.Count < 16; i++)
+                {
+                    var s = (WTS_SESSION_INFO)Marshal.PtrToStructure(info + i * size, typeof(WTS_SESSION_INFO));
+                    if (s.SessionId == 0 || (s.State != 0 && s.State != 4)) continue; // WTSActive, WTSDisconnected
+                    string station = Marshal.PtrToStringUni(s.WinStationName) ?? "";
+                    string user = SessionText(s.SessionId, 5) ?? "", domain = SessionText(s.SessionId, 7) ?? "";
+                    bool isConsole = (uint)s.SessionId == console;
+                    if (!isConsole && user.Length == 0) continue;
+                    var x = new Dictionary<string, object>();
+                    x["id"] = s.SessionId;
+                    if (user.Length > 0) x["user"] = (domain.Length > 0 && !string.Equals(domain, Environment.MachineName, StringComparison.OrdinalIgnoreCase) ? domain + "\\" : "") + user;
+                    x["state"] = s.State == 0 ? "active" : "disconnected";
+                    if (isConsole) x["console"] = true;
+                    else if (station.StartsWith("RDP", StringComparison.OrdinalIgnoreCase) || s.State == 4) x["rdp"] = true;
+                    list.Add(x);
+                }
+            }
+            catch { }
+            finally { WTSFreeMemory(info); }
+            return list;
+        }
+
+        // Whether a session is active now (a Remote Desktop one to control).
+        public static bool Active(int session)
+        {
+            foreach (Dictionary<string, object> x in Screens()) if ((int)x["id"] == session) return (string)x["state"] == "active";
+            return false;
         }
 
         static bool RemoteDesktopOn()

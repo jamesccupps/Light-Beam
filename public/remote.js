@@ -329,7 +329,9 @@ async function rcConnect({ retry = false } = {}) {
     rc.myName = cleanName((list.devices || []).find(x => x && x.id === me.id)?.name) || me.name; // (as the PC lists it)
     // (1.23) A Linux computer: its own viewer (vnc.js). The Windows app's viewer window always opens this one.
     // (1.49.1) `&remote=` stays: the Android app's viewer screen hosts #remote=<PC> and closes when the page leaves it
-    if (d.platform === 'linux' || d.platform === 'work') { location.replace(`${BASE.pathname}#vnc=${encodeURIComponent(rc.id)}&remote=${encodeURIComponent(rc.id)}`); return; } // (1.46: work PCs too)
+    // (1.50) and a work PC's Remote Desktop session (&screen=) goes along
+    const screenPart = (/&screen=(\d{1,5})$/.exec(location.hash) || [])[0] || '';
+    if (d.platform === 'linux' || d.platform === 'work') { location.replace(`${BASE.pathname}#vnc=${encodeURIComponent(rc.id)}&remote=${encodeURIComponent(rc.id)}${d.platform === 'work' ? screenPart : ''}`); return; } // (1.46: work PCs too)
     rcSetDevice(d);
     if (d.id === me.id) return rcEnded('self');
     if (d.status?.locked === true) return rcEnded('locked');

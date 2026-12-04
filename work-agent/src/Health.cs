@@ -85,7 +85,7 @@ namespace BeamWork
             return load.HasValue ? Math.Max(0, Math.Min(100, load.Value)) : load;
         }
 
-        static Dictionary<string, object> Memory()
+        internal static Dictionary<string, object> Memory()
         {
             var m = new MEMORYSTATUSEX();
             if (!GlobalMemoryStatusEx(m) || m.ullTotalPhys == 0) return null;
@@ -240,6 +240,7 @@ namespace BeamWork
             if (events != null && DateTime.UtcNow - eventsAt < TimeSpan.FromMinutes(30)) return events;
             int hardware = 0, hardwareFatal = 0, badBlocks = 0, resets = 0, corruption = 0, unexpected = 0, services = 0;
             var tally = new Dictionary<int, int[]>(); // (1.3.2) disk number -> { retried reads / controller errors, bad blocks }
+            var crashed = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // (1.4.0) a service's name -> its unexpected stops
             int controller = 0;
             string since = DateTime.UtcNow.AddDays(-7).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
             string xpath = "*[System[(" + string.Join(" or ", new[] {
@@ -274,7 +275,12 @@ namespace BeamWork
                         else if (id == 129) { resets++; controller++; }
                         else if (p.EndsWith("Ntfs", StringComparison.Ordinal)) corruption++;
                         else if (p == "Microsoft-Windows-Kernel-Power") unexpected++;
-                        else if (p == "Service Control Manager") services++;
+                        else if (p == "Service Control Manager")
+                        {
+                            services++;
+                            string sn = ServiceOf(e);
+                            if (sn != null) { int c; crashed.TryGetValue(sn, out c); crashed[sn] = c + 1; }
+                        }
                     }
             }
             var d = new Dictionary<string, object>();
@@ -287,6 +293,9 @@ namespace BeamWork
             d["corruption"] = corruption;
             d["unexpected"] = unexpected;
             d["serviceCrashes"] = services;
+            if (crashed.Count > 0)
+                d["services"] = crashed.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Take(10)
+                    .Select(kv => (object)new Dictionary<string, object> { { "name", kv.Key }, { "count", kv.Value } }).ToArray();
             events = d;
             eventsAt = DateTime.UtcNow;
             diskTally = tally;
@@ -304,6 +313,20 @@ namespace BeamWork
 
         sealed class OnDisk { public int Number, Resets, Bad; public string Name, Label; }
         static List<OnDisk> onDisks = new List<OnDisk>();
+
+        // (1.4.0) The service a Service Control Manager record names: its first value ("The exacqVision Server service
+        // terminated unexpectedly"), 60 characters at most.
+        static string ServiceOf(EventRecord e)
+        {
+            try
+            {
+                if (e.Properties.Count == 0) return null;
+                string s = (Convert.ToString(e.Properties[0].Value, CultureInfo.InvariantCulture) ?? "").Trim();
+                if (s.Length == 0) return null;
+                return s.Length > 60 ? s.Substring(0, 60) : s;
+            }
+            catch { return null; }
+        }
 
         static int DiskNumber(EventRecord e)
         {
@@ -446,7 +469,7 @@ namespace BeamWork
                 if (controllerResets >= 5) add("controller-resets", "warn", "The disk controller keeps resetting", controllerResets + " resets of a disk port in 7 days: a cable, the controller or a disk on it.");
                 if (rsLeft >= 5) add("disk-errors-unnamed", "warn", "A disk keeps retrying", rsLeft + " retried reads or controller errors in 7 days (Windows doesn't say which disk).");
                 if (un >= 2) add("unexpected-restarts", "warn", "Unexpected restarts", un + " starts without a clean shutdown in 7 days (power, a freeze or a crash).");
-                if (sv >= 3) add("service-crashes", "warn", "Services crashing", sv + " services stopped unexpectedly in 7 days.");
+                if (sv >= 3) add("service-crashes", "warn", "Services crashing", ServicesSummary(sv, e));
             }
             if (h.ContainsKey("battery"))
             {
@@ -468,6 +491,26 @@ namespace BeamWork
             if (h.ContainsKey("restartPending")) add("restart-pending", "info", "A restart is waiting", "Windows Update or a servicing step finishes at the next restart.");
             var order = new Dictionary<string, int> { { "bad", 0 }, { "warn", 1 }, { "info", 2 } };
             return list.OrderBy(c => order[(string)c["level"]]).Take(12).Select(c => { var id = (string)c["id"]; if (id.Length > 80) c["id"] = id.Substring(0, 80); return c; }).ToList();
+        }
+
+        // (1.4.0) "8 unexpected stops in 7 days: exacqVision Server (5), Windows Update (2), Print Spooler (1)." (300 at most)
+        static string ServicesSummary(int total, Dictionary<string, object> e)
+        {
+            string head = total + " unexpected service stops in 7 days";
+            var list = Json.Get(e, "services") as object[];
+            if (list == null || list.Length == 0) return head + ".";
+            var parts = new List<string>();
+            int shown = 0;
+            foreach (var o in list)
+            {
+                var x = Json.Obj(o);
+                string part = Json.Str(x, "name") + " (" + Json.Long(x, "count", 0) + ")";
+                if (head.Length + 2 + string.Join(", ", parts.Concat(new[] { part })).Length + 12 > 300) break;
+                parts.Add(part);
+                shown++;
+            }
+            if (parts.Count == 0) return head + ".";
+            return head + ": " + string.Join(", ", parts) + (shown < list.Length ? ", more" : "") + ".";
         }
 
         static string Size(long b)

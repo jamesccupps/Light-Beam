@@ -276,12 +276,16 @@ namespace BeamWork
                 case "hello":
                     string id = Json.Str(d, "serverId");
                     if (serverId != id) Log.Write("Connected to Beam " + Json.Str(d, "version"));
+                    Status.ServerVersion = Json.Str(d, "version"); // (1.4: what the status may say)
                     serverId = id;
                     lastStatus = DateTime.MinValue;
                     SendStatus();
                     CheckUpdate();
                     ReportHistory(true); // (1.2: Windows' restarts, sign-ins and crashes, for Beam and its monitor feed)
+                    Apps.ReportInstalled(this); // (1.4: what Beam installed here)
                     break;
+                case "collect-request": Collect.OnRequest(this, d); break; // (1.4)
+                case "app-install": case "app-uninstall": Apps.OnEvent(this, ev, d); break; // (1.4)
                 case "command-run": case "command-stop": Commands.OnEvent(ev, d); break;
                 case "rc-request": Screen.OnRequest(this, d); break;
                 case "files-request": case "files-copy": case "files-search": case "files-preview": case "files-icons": case "files-thumbs":

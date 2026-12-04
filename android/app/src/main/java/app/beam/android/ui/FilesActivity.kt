@@ -224,7 +224,7 @@ class FilesActivity : BaseActivity() {
             if (page == PAGE_WORK && web === view) {
                 val m = url?.toUri()?.takeIf { sameServer(it) }?.fragment?.let { CONTROL.matchEntire(it) }
                 if (m != null) {
-                    startActivity(RemoteActivity.intent(this@FilesActivity, m.groupValues[2]))
+                    startActivity(RemoteActivity.intent(this@FilesActivity, m.groupValues[2], m.groupValues[3].toIntOrNull() ?: -1))
                     view.evaluateJavascript("history.replaceState(null, '', '#work')", null)
                     return
                 }
@@ -297,7 +297,7 @@ class FilesActivity : BaseActivity() {
         private const val PAGE_COMMANDS = "commands"
         private const val PAGE_ALERTS = "alerts"
         private const val PAGE_WORK = "work" // (1.26) the Work PCs (#work)
-        private val CONTROL = Regex("^(remote|vnc)=([A-Za-z0-9_-]{8,64})$")
+        private val CONTROL = Regex("^(remote|vnc)=([A-Za-z0-9_-]{8,64})(?:&screen=(\\d{1,5}))?$") // (1.28: + a work PC's session)
         const val WORK_FEATURE = "work-pcs" // (server 1.46; the #work page: 1.47's work-files)
         private val DEVICE_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
         const val FEATURE = "shared-folders-page" // (server 1.28.1: index.html#files=<PC id>)

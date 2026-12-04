@@ -1744,6 +1744,19 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
 - `POST /api/devices/{id}/power { "action": "restart"|"shutdown"|"signout"|"lock"|"cancel", "delay"?: 0-3600 (60),
   "message"?: ≤400 }` (trusted, lasting; a connected work agent) → `202`; the agent hears `power { id, action, delay,
   by, message? }` (restart and shut down through Windows' shutdown.exe with its notice; cancel = `/a`).
+- **The work agent 1.4 (Beam 1.50):** status `screens: [{ id (Windows' session), user?, state: active|disconnected,
+  console?: true, rdp?: true }]` (16; feature `work-screens`; sent only to a Beam that knows it: an unknown status field
+  refuses the whole report); `POST /api/rc/sessions { device, kind: "vnc", screen }` controls that session (a work PC's
+  only, else `400`; one its status lists but not active: `409 { reason: "no-session" }`; `rc-request` carries
+  `screen`); the viewer page `#vnc=<id>&screen=<n>` (and `#remote=<id>&screen=<n>`, which moves over). `health.events.
+  services: [{ name, count }]` (10). Collect (feature `work-collect`): as a Windows PC's, always on; its folders are the
+  log folders it found and every fixed drive (`drive: true`, named `C:`); processes give flags only (`commandLines:
+  false`). Apps (feature `work-apps`): `can.apps` from agent 1.4; `app-install` / `app-uninstall` as for the Windows
+  app (no question at the PC); a work sign-in's `GET /api/apps` lists only the apps asked of it (its own `on` entry,
+  no `addedBy`) and `GET /api/apps/{id}/file` serves only those. Its RFB server adds the Extended Clipboard
+  (pseudo-encoding `0xC0A1E5CE`, text) and H.264 (encoding 50: a whole-screen rect, `u32 length, u32 flags (1: a new
+  stream)`, Annex B Baseline) for a viewer that lists them. A work agent whose status reports a version older than
+  dist's hears `app-update` again (at most every 10 minutes).
 
 ### Settings (v3)
 | Method & path | Result |

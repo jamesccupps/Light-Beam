@@ -78,6 +78,7 @@ class RemoteActivity : BaseActivity() {
     private lateinit var b: ActivityRemoteBinding
     private var web: WebView? = null
     private var device = ""
+    private var screen = -1 // (1.28) a work PC's Remote Desktop session, or -1
     private var base: HttpUrl? = null
     private var ending = false
     private val handler = Handler(Looper.getMainLooper())
@@ -101,6 +102,7 @@ class RemoteActivity : BaseActivity() {
             return
         }
         device = id
+        screen = intent.getIntExtra(EXTRA_SCREEN, -1)
         b = ActivityRemoteBinding.inflate(layoutInflater)
         setContentView(b.root)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -124,10 +126,12 @@ class RemoteActivity : BaseActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val id = intent.getStringExtra(EXTRA_DEVICE)
-        if (id == null || id == device || !DEVICE_ID.matches(id) || ending) return
-        // Another PC: this one's session ends first.
+        val next = intent.getIntExtra(EXTRA_SCREEN, -1)
+        if (id == null || (id == device && next == screen) || !DEVICE_ID.matches(id) || ending) return
+        // Another PC (or another of its sessions): this one's session ends first.
         endSession()
         device = id
+        screen = next
         setIntent(intent)
         open()
     }
@@ -150,7 +154,7 @@ class RemoteActivity : BaseActivity() {
                     setCookie(api.base.toString(), cookie)
                     flush()
                 }
-                webView().loadUrl(RemoteControl.pageUrl(api.base, device))
+                webView().loadUrl(RemoteControl.pageUrl(api.base, device, screen))
             }.onFailure { problem(getString(R.string.remote_sign_in_failed, Format.error(it))) }
         }
     }
@@ -385,6 +389,7 @@ class RemoteActivity : BaseActivity() {
 
     companion object {
         private const val EXTRA_DEVICE = "device"
+        private const val EXTRA_SCREEN = "screen" // (1.28) a work PC's Remote Desktop session
         private val DEVICE_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
 
         /** Out of sight this long, the session ends. */
@@ -400,8 +405,9 @@ class RemoteActivity : BaseActivity() {
             return data?.data?.let { arrayOf(it) }
         }
 
-        /** Controls PC [device] (one that [RemoteControl.canControl]). */
-        fun intent(ctx: Context, device: String): Intent = Intent(ctx, RemoteActivity::class.java).putExtra(EXTRA_DEVICE, device)
+        /** Controls PC [device] (one that [RemoteControl.canControl]); (1.28) [screen]: a work PC's Remote Desktop session. */
+        fun intent(ctx: Context, device: String, screen: Int = -1): Intent =
+            Intent(ctx, RemoteActivity::class.java).putExtra(EXTRA_DEVICE, device).apply { if (screen in 0..65535) putExtra(EXTRA_SCREEN, screen) }
     }
 }
 

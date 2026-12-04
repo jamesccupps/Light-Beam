@@ -372,6 +372,20 @@
     <string name="files_stopped">The shared folders stopped here.</string>
     <string name="files_remote_open">Close remote control first: it and Shared folders take turns.</string>
     <string name="device_run_command">Run a command</string>
+    <!-- (1.28) a work PC: its Remote Desktop sessions, restart / shut down -->
+    <string name="device_control_session">Control %1$s\'s Remote Desktop</string>
+    <string name="device_session_n">session %1$d</string>
+    <string name="device_power">Restart or shut down…</string>
+    <string name="power_title">%1$s: restart or shut down</string>
+    <string name="power_restart_1m">Restart in 1 minute</string>
+    <string name="power_restart_now">Restart now</string>
+    <string name="power_shutdown_1m">Shut down in 1 minute</string>
+    <string name="power_shutdown_now">Shut down now</string>
+    <string name="power_signout">Sign out whoever is at the screen</string>
+    <string name="power_lock">Lock the screen</string>
+    <string name="power_cancel">Cancel a restart or shutdown that\'s waiting</string>
+    <string name="power_do">Do it</string>
+    <string name="power_sent">%1$s: %2$s</string>
     <string name="alerts_sign_in_failed">Couldn\'t open the alerts: %1$s</string>
     <string name="alerts_load_failed">Couldn\'t load the alerts.</string>
     <string name="alerts_stopped">The alerts stopped here.</string>

@@ -1215,6 +1215,38 @@ export default function register(test) {
     eq(page.errors, [], 'no page errors');
   });
 
+  test('Work PC sessions (1.50): a work PC’s Device info says who is signed in where and offers Control for each active Remote Desktop session; its health names the services that stopped; its card lists the Remote Desktop sessions; the Apps page has work PCs', async ctx => {
+    const page = await ctx.signedIn();
+    await page.waitFor(`serverHas('work-screens') && serverHas('work-apps')`, 8000, 'the server offers them');
+    const PC = 'work-fake000150';
+    const acts = await page.evaluate(`(() => {
+      window.__sessPc = { id: '${PC}', name: 'Main Server', platform: 'work', online: true, lastSeen: Date.now(), work: true, can: { remoteControl: true, apps: true }, status: { os: 'Windows Server 2019',
+        screens: [{ id: 1, user: 'admin', state: 'active', console: true }, { id: 3, user: 'CORP\\\\alice', state: 'active', rdp: true }, { id: 4, user: 'bob', state: 'disconnected', rdp: true }],
+        health: { at: Date.now(), events: { days: 7, serviceCrashes: 8, services: [{ name: 'exacqVision Server', count: 5 }, { name: 'Print Spooler', count: 3 }] },
+          checks: [{ id: 'service-crashes', level: 'warn', title: 'Services crashing', summary: '8 unexpected service stops in 7 days: exacqVision Server (5), Print Spooler (3).' }] } } };
+      setDevices([...devices, window.__sessPc]);
+      return deviceActions(deviceById('${PC}')).map(a => a.label);
+    })()`);
+    assert(acts.includes('Control'), JSON.stringify(acts));
+    assert(acts.includes('Control CORP\\alice’s Remote Desktop'), `an active session: ${JSON.stringify(acts)}`);
+    assert(!acts.some(a => /bob/.test(a)), 'never a disconnected one');
+    await page.evaluate(`(() => { if (!deviceById('${PC}')) setDevices([...devices, window.__sessPc]); openDeviceInfo(deviceById('${PC}')); return true; })()`);
+    await page.waitFor(`[...document.querySelectorAll('#genBody dt')].some(d => d.textContent === 'Signed in')`, 6000, 'who is signed in');
+    const signedIn = await page.evaluate(`(() => { const dt = [...document.querySelectorAll('#genBody dt')].find(d => d.textContent === 'Signed in'); return dt.nextElementSibling.textContent; })()`);
+    eq(signedIn, 'admin at its screen · CORP\\alice by Remote Desktop · bob by Remote Desktop (disconnected)');
+    const services = await page.evaluate(`(() => { const dt = [...document.querySelectorAll('#genBody .health-facts dt')].find(d => d.textContent === 'Services that stopped'); return dt && dt.nextElementSibling.textContent; })()`);
+    eq(services, 'exacqVision Server (5), Print Spooler (3)');
+    const card = await page.evaluate(`(() => {
+      $('#genDlg').close();
+      if (!deviceById('${PC}')) setDevices([...devices, window.__sessPc]);
+      openWorkPcs();
+      return [...document.querySelectorAll('.work-card[data-device="${PC}"] .work-card-line')].map(x => x.textContent);
+    })()`);
+    assert(card.includes('Remote Desktop: CORP\\alice, bob (disconnected)'), JSON.stringify(card));
+    eq(await page.evaluate(`(() => { if (!deviceById('${PC}')) setDevices([...devices, window.__sessPc]); return appPcs().some(d => d.id === '${PC}'); })()`), true, 'a work PC on the Apps page');
+    eq(page.errors, [], 'no page errors');
+  });
+
   test('HW Blackbox (1.35): a PC’s Device info shows what HW Blackbox found there (most serious first) and its last power-off; Apps says when a PC has an app already, or twice', async ctx => {
     const page = await ctx.signedIn();
     await page.waitFor(`serverHas('hw-blackbox') && serverHas('apps-found')`, 8000, 'the server offers it');

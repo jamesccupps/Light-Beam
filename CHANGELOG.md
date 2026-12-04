@@ -12,6 +12,38 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.50.0 (2026-12-04): work PCs: logs, apps, the clipboard, a faster picture, Remote Desktop sessions
+
+**Versions:** server 1.50.0; the work agent 1.4.0; the Windows app 1.39.0; the Android app 1.28.0; Beam for Linux 1.9.0
+unchanged.
+
+- **A faster picture** when controlling a work PC: its screen is read through the graphics card (Windows' Desktop
+  Duplication: only when something changed, nothing to do when nothing did; GDI where it can't, as at the sign-in screen
+  or in a Remote Desktop session), and a big change or the whole screen goes as **H.264** (Windows' own encoder, low
+  latency) to a viewer that decodes it (the browser's WebCodecs: Edge, Chrome, the Android app); once still for a
+  second the screen is sent sharp again as JPEG, as before. A PC without the encoder (Windows Server without its Media
+  Foundation feature) or a viewer without H.264 stays with JPEG.
+- **The clipboard** in a work PC's viewer: **Paste there** puts what you copied on the PC's clipboard (UTF-8, through
+  RFB's Extended Clipboard), and what's copied on the PC shows **Copy** in the viewer.
+- **Remote Desktop sessions** on a work PC (a server's users): its status lists who is at its own screen and who is in
+  it through Remote Desktop (Device info: **Signed in**; its card), and **Control <user>'s Remote Desktop** shows that
+  session's screen instead of the PC's own (`POST /api/rc/sessions { screen }`; `#vnc=<id>&screen=<n>`). The Windows
+  app 1.39 opens it in its own viewer window; the Android app 1.28 from a work PC's menu and the Work PCs page.
+- **Collecting from a work PC** (`beam collect`, read only): its event logs, the log folders it finds (Windows' own and
+  every `log`/`logs` folder in ProgramData and Program Files) and every drive, a file's end filtered there, its
+  processes (their flags, never whole command lines), services, performance counters and system; always answered (a
+  work PC is looked after from your Beam).
+- **Apps on work PCs** (Settings → Apps): the work agent installs them for every user, as SYSTEM, without asking there:
+  an .msi silently, a setup program with the app's switches (one without them is refused: it would wait for clicks no
+  one sees), a program or a .zip into Program Files with a Start menu shortcut for everyone, winget for the machine.
+  A work PC sees only the apps asked of it.
+- **Services crashing** names the services ("8 unexpected service stops in 7 days: exacqVision Server (5), ..."), and
+  the health's last 7 days list them (`health.events.services`).
+- **Restart or shut down…** on the phone: the Android app's menu for a work PC has its own list (restart or shut down now
+  or in a minute, sign out, lock, cancel).
+- A work agent that reports an older version than the one in dist is told again (at most every 10 minutes): two agents
+  that reconnected just as a new build was published stayed on the old one until their 6-hour check.
+
 ## 1.49.3 (2026-12-03): health in the log only when it changes
 
 **Versions:** server 1.49.3; the work agent 1.3.4; the Windows app 1.38.0, the Android app 1.27.0 and Beam for Linux 1.9.0

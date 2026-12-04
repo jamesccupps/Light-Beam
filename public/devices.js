@@ -99,6 +99,12 @@ function deviceFacts(d, { long = false } = {}) {
   return facts;
 }
 
+// (1.50) A work PC's sessions.
+function screensText(s) {
+  const list = Array.isArray(s?.screens) ? s.screens : [];
+  return list.map(x => x.console ? `${x.user || 'nobody'} at its screen` : `${x.user || 'someone'} by Remote Desktop${x.state === 'disconnected' ? ' (disconnected)' : ''}`).join(' · ');
+}
+
 function factNodes(facts) {
   return facts.map((f, i) => el('span', { class: `fact${f.cls ? ` ${f.cls}` : ''}`, title: f.title || null },
     i ? el('span', { class: 'sep', 'aria-hidden': 'true' }, ' · ') : '', f.icon && icon(f.icon, 'i tiny'), f.label && el('span', { class: 'visually-hidden' }, `${f.label} `), f.text));
@@ -332,6 +338,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
     power && ['Power', power.text, power.low],
     speed && ['Speed', speed.text, speed.low],
     d.work && ['Work PC', 'Sees nothing of your Beam: you control it and look after it from here'], // (1.46)
+    screensText(s) && ['Signed in', screensText(s)], // (1.50)
     ['System', s.os || PLATFORM_NAME[d.platform] || d.platform],
     s.model && ['Hardware', s.model],
     // (1.20) whether Windows' own startup list has its Beam app
@@ -426,6 +433,7 @@ function healthSection(d) {
     const parts = [e.hardware && `${e.hardware} hardware`, e.disk && `${e.disk} disk`, e.unexpected && `${e.unexpected} unexpected start${e.unexpected === 1 ? '' : 's'}`,
       e.serviceCrashes && `${e.serviceCrashes} service crash${e.serviceCrashes === 1 ? '' : 'es'}`].filter(Boolean);
     facts.push([`Last ${e.days || 7} days`, parts.length ? parts.join(' · ') : 'No hardware, disk or crash records', parts.length > 0 && (e.hardwareFatal || e.badBlocks || e.corruption)]);
+    if (e.services?.length) facts.push(['Services that stopped', e.services.map(x => `${x.name} (${x.count})`).join(', '), e.serviceCrashes >= 3]);
   }
   return el('div', { class: 'history hwb health' },
     el('h4', {}, 'Health'),
@@ -800,7 +808,16 @@ const rcFeature = () => serverHas('remote-control');
 const RC_SUB = 'Beam’s: its screen as it is, nobody signed out';
 function rcActions(d) {
   if (!rcFeature() || !d || d.id === me.id) return [];
-  if (d.can?.remoteControl && (!HOST || hostHas('remoteControl'))) return [{ label: 'Control', icon: 'pointer', sub: RC_SUB, action: () => openRemote(d) }];
+  if (d.can?.remoteControl && (!HOST || hostHas('remoteControl'))) {
+    const acts = [{ label: 'Control', icon: 'pointer', sub: RC_SUB, action: () => openRemote(d) }];
+    // (1.50) each active Remote Desktop session
+    if (d.platform === 'work' && serverHas('work-screens')) {
+      for (const x of (d.status?.screens || []).filter(x => x.rdp && x.state === 'active')) {
+        acts.push({ label: `Control ${x.user || `session ${x.id}`}’s Remote Desktop`, icon: 'screen', sub: 'Their Remote Desktop session’s screen, not the PC’s own', action: () => openRemote(d, x.id) });
+      }
+    }
+    return acts;
+  }
   if (d.status?.remoteControl === true && d.status?.locked === true && !rcTurningOff.has(d.id) && (!HOST || hostHas('remoteControl'))) {
     return [{ label: `${d.name} is locked: use Remote Desktop`, icon: 'lock', disabled: true, action: () => {} }];
   }
@@ -809,12 +826,16 @@ function rcActions(d) {
 
 // The viewer: the Windows app's own window, else a new tab. (1.23) A Linux computer's is the VNC one (vnc.js); the
 // Windows app's window opens the PCs' viewer, which moves over to it by itself.
-function openRemote(d) {
+// (1.50) screen: a work PC's session
+function openRemote(d, screen) {
+  const session = Number.isInteger(screen) ? `&screen=${screen}` : '';
   if (HOST) {
-    hostCall('openRemote', { device: d.id }).catch(err => toast(err.message || 'The Beam app couldn’t open the remote screen.', { error: true }));
+    // (Windows < 1.39: in the browser)
+    if (session && !hostHas('remoteScreens')) { openLink(`${BASE.href}#vnc=${encodeURIComponent(d.id)}${session}`); return; }
+    hostCall('openRemote', { device: d.id, ...(session && { screen }) }).catch(err => toast(err.message || 'The Beam app couldn’t open the remote screen.', { error: true }));
     return;
   }
-  window.open(`${BASE.href}#${d.platform === 'linux' || d.platform === 'work' ? 'vnc' : 'remote'}=${encodeURIComponent(d.id)}`, '_blank', 'noopener'); // (1.46: a work PC too)
+  window.open(`${BASE.href}#${d.platform === 'linux' || d.platform === 'work' ? 'vnc' : 'remote'}=${encodeURIComponent(d.id)}${session}`, '_blank', 'noopener'); // (1.46: a work PC too)
 }
 
 function onRcSessions(d) {

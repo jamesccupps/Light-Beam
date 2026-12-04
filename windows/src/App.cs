@@ -3202,7 +3202,8 @@ namespace Beam
         }
 
         // The page's "Control" (bridge openRemote): a window of its own on <server>/#remote=<id>. Null, or what's wrong.
-        public string OpenRemote(string device)
+        // (1.39) screen: a work PC's Remote Desktop session (its number; -1: the PC's own screen), a window of its own.
+        public string OpenRemote(string device, int screen = -1)
         {
             if (!Config.ValidId(device) || device == Me) return "That isn't another of your devices";
             if (RcBlocks("controlling another PC from this one")) return "Not while another device controls this PC";
@@ -3210,12 +3211,13 @@ namespace Beam
             if (dev == null) return "That isn't another of your devices";
             if (WebHost.RuntimeVersion(Cfg) == null) return "Remote control needs Microsoft Edge WebView2 Runtime";
             RemoteViewWindow w;
-            if (remoteViews.TryGetValue(device, out w) && !w.IsDisposed) { w.ShowAndActivate(); return null; }
-            w = new RemoteViewWindow(this, device, dev.Name);
-            remoteViews[device] = w;
-            w.FormClosed += (s2, e2) => { RemoteViewWindow cur; if (remoteViews.TryGetValue(device, out cur) && cur == w) remoteViews.Remove(device); };
+            string key = screen >= 0 ? device + "#" + screen : device;
+            if (remoteViews.TryGetValue(key, out w) && !w.IsDisposed) { w.ShowAndActivate(); return null; }
+            w = new RemoteViewWindow(this, device, dev.Name, screen);
+            remoteViews[key] = w;
+            w.FormClosed += (s2, e2) => { RemoteViewWindow cur; if (remoteViews.TryGetValue(key, out cur) && cur == w) remoteViews.Remove(key); };
             w.ShowAndActivate();
-            Log.Write("Remote control: opened the viewer for " + dev.Name);
+            Log.Write("Remote control: opened the viewer for " + dev.Name + (screen >= 0 ? " (a Remote Desktop session)" : ""));
             return null;
         }
 

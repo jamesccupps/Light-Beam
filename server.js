@@ -2739,7 +2739,7 @@ function forgetSitesOf(id) {
 // (1.22) model, bootedAt, temperature, throttled: Beam for Linux (a Raspberry Pi first)
 const STATUS_FIELDS = new Set(['battery', 'storage', 'os', 'macs', 'remoteDesktop', 'remoteControl', 'locked', 'update', 'startsWithWindows', 'startWanted',
   'model', 'bootedAt', 'temperature', 'throttled', 'controlProblem', 'uacOnScreen', 'sites', 'commands', 'hwBlackbox', 'rdpGraphics', 'collect', 'phone',
-  'hostname', 'health']); // (1.48) hostname; (1.49) health: a work PC's (the work agent 1.3) the PC's own name (the work agent 1.2, Windows 1.38): a building monitor matches PCs by it
+  'hostname', 'health', 'screens']); // (1.50) screens: a work PC's sessions; (1.48) hostname; (1.49) health: a work PC's (the work agent 1.3) the PC's own name (the work agent 1.2, Windows 1.38): a building monitor matches PCs by it
 // (1.38, Windows 1.30, the 2026-11-21 audit's RD2) status `rdpGraphics`: the Group Policy settings that decide Remote
 // Desktop's picture there (true/false when set, absent when not) and its frame-rate limit when set (DWMFRAMEINTERVAL)
 const RDP_GRAPHICS_FLAGS = ['gpu', 'avc444', 'hwEncode'];
@@ -2817,6 +2817,11 @@ function parseHealth(v) {
     for (const k of ['days', 'hardware', 'hardwareFatal', 'disk', 'badBlocks', 'diskResets', 'corruption', 'unexpected', 'serviceCrashes']) {
       const x = int(v.events[k], 0, 1e6);
       if (x !== undefined) e[k] = x;
+    }
+    // (1.50, the work agent 1.4) which services stopped unexpectedly, and how often (10 at most)
+    if (Array.isArray(v.events.services)) {
+      const services = v.events.services.slice(0, 10).filter(isPlainObject).map(x => ({ name: text(x.name, 60), count: int(x.count, 1, 1e6) })).filter(x => x.name && x.count);
+      if (services.length) e.services = services;
     }
     if (Object.keys(e).length) out.events = e;
   }
@@ -3102,6 +3107,16 @@ function parseStatus(body) {
       const macs = Array.isArray(value) && value.length <= 8 ? value.map(normalizeMac) : [null];
       if (macs.some(m => !m)) throw bad('macs must be a list of up to 8 addresses like aa:bb:cc:dd:ee:ff');
       out.macs = [...new Set(macs)];
+    } else if (key === 'screens') {
+      // (1.50, the work agent 1.4) who is at which screen: the console session and the Remote Desktop ones with someone
+      // in them: [{ id, user?, state: active|disconnected, console?, rdp? }] (an active one can be controlled)
+      const shape = 'screens must be a list of up to 16 {"id": 0-65535, "user"?, "state": "active"|"disconnected", "console"?: true, "rdp"?: true}';
+      if (!Array.isArray(value) || value.length > 16) throw bad(shape);
+      out.screens = value.map(x => {
+        if (!isPlainObject(x) || !Number.isInteger(x.id) || x.id < 0 || x.id > 65535 || !['active', 'disconnected'].includes(x.state)) throw bad(shape);
+        const user = statusText(x.user).slice(0, 80);
+        return { id: x.id, ...(user && { user }), state: x.state, ...(x.console === true && { console: true }), ...(x.rdp === true && { rdp: true }) };
+      });
     } else if (key === 'remoteDesktop' || key === 'remoteControl' || key === 'locked' || key === 'startsWithWindows' || key === 'startWanted' || key === 'uacOnScreen' || key === 'commands' || key === 'collect') {
       if (typeof value !== 'boolean') throw bad(`${key} must be true or false`);
       out[key] = value;
@@ -3153,7 +3168,7 @@ function parseStatus(body) {
 
 // What other devices see of a status report (no MAC addresses).
 function publicStatus(status) {
-  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, hostname, health, at } = status;
+  const { battery, storage, os, remoteControl, locked, update, startsWithWindows, startWanted, model, bootedAt, temperature, throttled, controlProblem, uacOnScreen, commands, hwBlackbox, rdpGraphics, phone, hostname, health, screens, at } = status;
   return {
     ...(battery && { battery }), ...(storage && { storage }), ...(os && { os }),
     ...(remoteControl !== undefined && { remoteControl }), ...(locked !== undefined && { locked }), ...(update && { update }),
@@ -3167,6 +3182,7 @@ function publicStatus(status) {
     ...(phone && { phone }), // (1.45) a phone's health (Android 1.24)
     ...(hostname && { hostname }), // (1.48)
     ...(health && { health }), // (1.49) a work PC's health
+    ...(screens && { screens }), // (1.50) a work PC's sessions
     at: at || 0,
   };
 }
@@ -3309,11 +3325,24 @@ async function putStatus(req, res, _m, url) {
   if (changes.hwBlackbox) hwbFindings(device, hwbBefore); // (1.39, the audit's F9) a new problem alerts
   if (changes.health) healthFindings(device, healthBefore); // (1.49) a work PC's new problem alerts
   if (changes.health) healthLogged(device, healthChecksBefore); // (1.49.1) the list, when it changes
+  if (device.platform === 'work') reofferWorkUpdate(device); // (1.50)
   if (changes.phone) phoneReported(device); // (1.45) a sample for its chart; its findings, a new problem alerts
   persistDevices();
   broadcastDevicesThrottled();
   if (sitesChanged) broadcastSites();
   send(res, 204);
+}
+
+// (1.50) A work agent that reports an older version than dist's is told again (at most every 10 minutes): both work PCs
+// reconnected just as 1.49.3's restart published agent 1.3.4 and stayed on 1.3.3 (their own check found nothing then).
+const workReoffered = new Map(); // device id -> when
+function reofferWorkUpdate(device) {
+  const offered = readJsonQuiet(path.join(DIST_DIR, `${APPS.work}.json`))?.version;
+  if (!offered || !device.appVersion || offered === device.appVersion || !versionAtLeast(offered, device.appVersion)) return;
+  if (now() - (workReoffered.get(device.id) || 0) < 10 * 60e3) return;
+  workReoffered.set(device.id, now());
+  log.info(`${device.name} still runs the work agent ${device.appVersion}: told again about ${offered}`);
+  sendTo(new Set([device.id]), 'app-update', { work: { version: offered } });
 }
 
 // PUT /api/devices/me/name { name } (1.23.2): a Linux computer renamed in Beam's window there (a browser linked to its
@@ -4419,7 +4448,8 @@ const COLLECT_REASON = /^[a-z][a-z-]{0,29}$/;
 const collectAsks = new Map(); // request id -> { target, done(answer) }
 const collectLimit = new Limiter(240, 60_000); // per asking device (1.42: 240, a pull comes in pieces)
 
-const collectApp = d => d?.platform === 'windows' && versionAtLeast(d.appVersion, COLLECT_APP_MIN);
+const COLLECT_WORK_MIN = '1.4.0'; // (1.50) the work agent answers them too (always: a work PC is looked after from here)
+const collectApp = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, COLLECT_APP_MIN)) || (d?.platform === 'work' && versionAtLeast(d.appVersion, COLLECT_WORK_MIN));
 const canCollect = d => collectApp(d) && d.status?.collect === true;
 
 // The request's own fields, checked (the PC checks them again): { what, params }.
@@ -4500,8 +4530,8 @@ async function askCollect(req, res, [id], url) {
   if (auth.session) throw httpError(403, 'A sign-in for this browser session only can’t collect from a PC', { reason: 'temporary' });
   if (!isTrusted(auth)) throw notTrusted('collect logs from a PC');
   const { what, params } = collectParams(body);
-  const why = target.platform !== 'windows' ? ['not-windows', `${target.name} can’t be collected from (only PCs with the Beam app for Windows can)`]
-    : !collectApp(target) ? ['old-app', `${target.name} needs the Beam app ${COLLECT_APP_MIN} or later`]
+  const why = target.platform !== 'windows' && target.platform !== 'work' ? ['not-windows', `${target.name} can’t be collected from (only PCs with the Beam app for Windows or Beam’s work agent can)`]
+    : !collectApp(target) ? ['old-app', target.platform === 'work' ? `${target.name} needs the work agent ${COLLECT_WORK_MIN} or later (it updates itself)` : `${target.name} needs the Beam app ${COLLECT_APP_MIN} or later`]
     : target.status?.collect !== true ? ['off', `Collecting is off on ${target.name}: turn on “Let approved devices collect logs” in Beam’s Settings → This PC there`]
     : !isOnline(target.id) ? ['offline', `${target.name} is offline`] : null;
   if (why) throw httpError(409, why[1], { reason: why[0] });
@@ -5489,7 +5519,8 @@ const APP_ON_STATES = new Set(['pending', 'asked', 'installing', 'installed', 'f
 const APP_REPORTS = new Set(['asked', 'installing', 'installed', 'failed', 'declined', 'removed', 'found']);
 const appFetches = new Map(); // app id -> the GitHub fetch under way
 
-const canInstallApps = d => d?.platform === 'windows' && versionAtLeast(d.appVersion, APPS_APP_MIN);
+const APPS_WORK_MIN = '1.4.0'; // (1.50) the work agent installs them for every user, as SYSTEM, without asking there
+const canInstallApps = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, APPS_APP_MIN)) || (d?.platform === 'work' && versionAtLeast(d.appVersion, APPS_WORK_MIN));
 
 // Only well-formed apps, and per device only the states above; an app whose first fetch a restart cut short says so
 // (Check again fetches it).
@@ -5712,7 +5743,12 @@ function updateInstalled(app) {
 }
 
 // GET /api/apps: { apps } (every signed-in device: the Apps page).
-function listApps(req, res) {
+function listApps(req, res, _m, url) {
+  // (1.50) a work PC: only the apps asked of it, and nothing about the other devices
+  if (authOf(req).work) {
+    const me = resolveAlias(deviceIdOf(req, url) || '');
+    return send(res, 200, { apps: apps.filter(a => a.on?.[me]).map(a => ({ ...publicApp(a), on: { [me]: a.on[me] }, addedBy: null })) }, { 'Cache-Control': 'no-store' });
+  }
   send(res, 200, { apps: apps.map(publicApp) }, { 'Cache-Control': 'no-store' });
 }
 
@@ -5832,8 +5868,9 @@ async function checkApp(req, res, [id], url) {
 }
 
 // GET /api/apps/{id}/file: the app's file, for the PCs installing it.
-async function getAppFile(req, res, [id]) {
+async function getAppFile(req, res, [id], url) {
   const app = appById(id);
+  if (authOf(req).work && !app.on?.[resolveAlias(deviceIdOf(req, url) || '')]) throw httpError(404, 'No such app'); // (1.50) only one asked of it
   if (!app.file) throw httpError(404, `${app.name} has no file${app.kind === 'winget' ? ' (winget installs it)' : ' yet'}`);
   await serveFile(req, res, path.join(DIR.appFiles, app.id, app.file.name), app.file.name, 'application/octet-stream', false, { cache: 'no-cache' });
 }
@@ -5855,7 +5892,7 @@ async function installApp(req, res, [id], url) {
   const targets = appTargets(body);
   const can = targets.filter(canInstallApps);
   const cannot = targets.filter(d => !canInstallApps(d)).map(d => d.name);
-  if (!can.length) throw httpError(409, `${cannot.length ? `${cannot.join(', ')} can’t install apps` : 'No PC can install apps'} (that needs Beam for Windows ${APPS_APP_MIN} or later)`);
+  if (!can.length) throw httpError(409, `${cannot.length ? `${cannot.join(', ')} can’t install apps` : 'No PC can install apps'} (that needs Beam for Windows ${APPS_APP_MIN} or later, or the work agent ${APPS_WORK_MIN})`);
   for (const d of can) app.on[d.id] = { ...(app.on[d.id]?.version && { version: app.on[d.id].version }), state: 'pending', at: now() };
   persistApps();
   sendTo(new Set(can.map(d => d.id)), 'app-install', { id: app.id });
@@ -6869,6 +6906,15 @@ async function startRemoteControl(req, res, _m, url) {
   const kind = RC_KINDS.has(body.kind) ? body.kind : 'view';
   const pc = devices[resolveAlias(body.device)];
   if (!pc) throw httpError(404, 'No such device');
+  // (1.50, the work agent 1.4) one of a work PC's Remote Desktop sessions (its id, as its status `screens` lists it)
+  let screen;
+  if (body.screen !== undefined && body.screen !== null) {
+    if (!Number.isInteger(body.screen) || body.screen < 0 || body.screen > 65535) throw httpError(400, 'screen must be a session number (0-65535)');
+    if (kind !== 'vnc' || pc.platform !== 'work') throw httpError(400, 'screen is for a work PC’s sessions');
+    const known = pc.status?.screens;
+    if (Array.isArray(known) && !known.some(x => x.id === body.screen && x.state === 'active')) throw httpError(409, `That session on ${pc.name} isn’t active now (disconnected or signed out)`, { reason: 'no-session' });
+    screen = body.screen;
+  }
   const viewer = devices[me];
   const auth = authOf(req);
   const key = KEY;
@@ -6924,6 +6970,7 @@ async function startRemoteControl(req, res, _m, url) {
     id, from: me, by: nameOf(me), at: session.since,
     viewer: { ip: tailscale.isTailscaleIp(ip) ? ip : you.ip4 || you.ip6, ip4: you.ip4, ip6: you.ip6, node: you.node, user: you.user, platform: viewer.platform || null },
     ...(kind !== 'view' && { kind }),
+    ...(screen !== undefined && { screen }), // (1.50)
   };
   const link = kind === 'view' ? rcLinkMbps(viewer, pc) : null;
   if (link) session.request.link = link;
@@ -6932,7 +6979,8 @@ async function startRemoteControl(req, res, _m, url) {
   rcStats.started++;
   sendToPc(pc.id, 'rc-request', session.request);
   const where = `from ${you.node || 'a Tailscale machine'}, ${session.request.viewer.ip}${you.user ? `, ${you.user}` : ''}`;
-  log.info(kind === 'kvm' ? `${whoName(me)} asked to share its keyboard and mouse with ${pc.name} (${where})` : `${whoName(me)} asked to control ${pc.name} (${where})`);
+  const which = screen !== undefined ? ` (${pc.status?.screens?.find(x => x.id === screen)?.user || `session ${screen}`}’s Remote Desktop)` : ''; // (1.50)
+  log.info(kind === 'kvm' ? `${whoName(me)} asked to share its keyboard and mouse with ${pc.name} (${where})` : `${whoName(me)} asked to control ${pc.name}${which} (${where})`);
   broadcastRcSessions();
   send(res, 201, { id, host: { id: pc.id, name: pc.name, ip4: host.ip4, ip6: host.ip6 }, you: { ip4: you.ip4, ip6: you.ip6 } });
 }
@@ -9460,6 +9508,9 @@ const FEATURES = [
   'device-notifications', // (1.48.0: device setting `notifications`: all | alerts | none (PUT /api/devices/{id}/settings, a trusted sign-in); status `hostname`)
   'monitor-feed', // (1.48.0: read-only feeds for another program (a building monitor): `bm_` keys (POST/DELETE /api/work/feeds), GET /api/monitor)
   'inbox-sequence', // (1.48.0: the inbox's ntfy sequence ids (an update replaces the alert), /notify/<topic>/<seq>/clear and DELETE, http actions: POST /api/inbox/alerts/{id}/actions/{n})
+  'work-screens', // (1.50.0: a work PC's status `screens` (its console and Remote Desktop sessions), POST /api/rc/sessions { screen })
+  'work-collect', // (1.50.0: collect from a work PC (the work agent 1.4, always answered))
+  'work-apps', // (1.50.0: apps on a work PC (the work agent 1.4: for every user, as SYSTEM); a work sign-in sees only the apps asked of it)
   'work-files', // (1.47.0: a work PC's files: its drives through shared folders' requests, and POST /api/devices/{id}/files/put|mkdir|new|rename|delete, can.write)
   'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
@@ -11521,7 +11572,7 @@ async function serve() {
       log.warn(`Beam also listens for plain HTTP on every network (0.0.0.0:${PORT}). Once every device uses ${remote}, set BEAM_HOST=127.0.0.1 in .env so nothing else can reach it directly (a device still on an http:// address would lose its connection).`);
     }
     appUpdates().then(u => {
-      const offered = Object.entries(u).map(([p, x]) => `${({ android: 'Android', linux: 'Beam for Linux' })[p] || 'Windows'} ${x.version}`);
+      const offered = Object.entries(u).map(([p, x]) => `${({ android: 'Android', linux: 'Beam for Linux', work: 'the work agent' })[p] || 'Windows'} ${x.version}`); // (1.50: work)
       if (offered.length) log.info(`Apps offered for updates: ${offered.join(', ')}`);
     }).catch(() => {});
     setTimeout(() => logStatus().catch(() => {}), 60_000).unref();

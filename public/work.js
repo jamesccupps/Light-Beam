@@ -381,6 +381,8 @@ function workCard(d) {
   const lines = [
     [s.os, s.model].filter(Boolean).join(' · '),
     s.storage && Number.isFinite(s.storage.free) ? `${formatSize(s.storage.free)} free of ${formatSize(s.storage.total)}` : '',
+    // (1.50) Remote Desktop sessions there (a server's users)
+    (s.screens || []).some(x => x.rdp) ? `Remote Desktop: ${s.screens.filter(x => x.rdp).map(x => `${x.user || 'someone'}${x.state === 'disconnected' ? ' (disconnected)' : ''}`).join(', ')}` : '',
   ].filter(Boolean);
   // (1.49) its health: the worst finding, or that all is fine
   const checks = s.health?.checks || [];

@@ -250,8 +250,9 @@ class RemoteControl(private val app: BeamApp) {
         const val FEATURE = "remote-control"
         private const val AGAIN_MS = 2_000L
 
-        /** The viewer for [device] on the server at [base]. */
-        fun pageUrl(base: HttpUrl, device: String): String = base.beamPath("/").newBuilder().fragment("remote=$device").build().toString()
+        /** The viewer for [device] on the server at [base]; (1.28) [screen]: a work PC's Remote Desktop session. */
+        fun pageUrl(base: HttpUrl, device: String, screen: Int = -1): String =
+            base.beamPath("/").newBuilder().fragment("remote=$device" + (if (screen in 0..65535) "&screen=$screen" else "")).build().toString()
 
         /** (1.15) PC [device]'s shared folders on the server at [base] (server 1.28.1: the page of its own). */
         fun filesUrl(base: HttpUrl, device: String): String = base.beamPath("/").newBuilder().fragment("files=$device").build().toString()

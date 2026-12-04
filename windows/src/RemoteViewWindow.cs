@@ -59,10 +59,13 @@ namespace Beam
         string lastPasteKey;       // the clipboard's files the PC last got (paths, sizes, times): not sent again
         bool followingTransfers;
 
-        public RemoteViewWindow(App app, string device, string deviceName)
+        readonly int screen = -1; // (1.39) a work PC's Remote Desktop session, or -1
+
+        public RemoteViewWindow(App app, string device, string deviceName, int screen = -1)
         {
             this.app = app;
             this.device = device;
+            this.screen = screen;
             this.deviceName = deviceName;
             Text = deviceName + " · Beam";
             Ui.StyleForm(this);
@@ -157,7 +160,7 @@ namespace Beam
                 }
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(IdentityScript());
                 await SetCookie();
-                core.Navigate(Origin + "/#remote=" + Uri.EscapeDataString(device));
+                core.Navigate(Origin + "/#remote=" + Uri.EscapeDataString(device) + (screen >= 0 ? "&screen=" + screen : ""));
             }
             catch (Exception ex)
             {

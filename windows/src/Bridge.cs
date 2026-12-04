@@ -13,7 +13,7 @@ namespace Beam
     class Bridge
     {
         public const int Version = 1;
-        public static readonly string[] Features = { "transfers", "localFiles", "settings", "clipboard", "pickFiles", "pickFolder", "dragOut", "dragOutDone", "openPanel", "remoteDesktop", "phoneNotifications", "remoteControl", "restoreSettings", "copyFiles", "dragOutMany", "family", "allowApps", "appAsk", "sharedFolders", "look", "allowRemoteControl", "adminHelper", "saveText", "allowCommands", "weather", "allowCollect", "logFolders", "beamCommand" };
+        public static readonly string[] Features = { "transfers", "localFiles", "settings", "clipboard", "pickFiles", "pickFolder", "dragOut", "dragOutDone", "openPanel", "remoteDesktop", "phoneNotifications", "remoteControl", "restoreSettings", "copyFiles", "dragOutMany", "family", "allowApps", "appAsk", "sharedFolders", "look", "allowRemoteControl", "adminHelper", "saveText", "allowCommands", "weather", "allowCollect", "logFolders", "beamCommand", "remoteScreens" };
 
         // Several files at once (copyFiles, dragOut with itemIds; Beam 1.12): more than this is a mistake, not a selection.
         const int MaxFilesAtOnce = 1000;
@@ -289,7 +289,8 @@ namespace Beam
                 }
                 case "openRemote": // Beam 1.6: "Control" opens a viewer window of its own
                 {
-                    string err = app.OpenRemote(Json.Str(m, "device"));
+                    long screen = Json.Long(m, "screen", -1); // (1.39) a work PC's Remote Desktop session
+                    string err = app.OpenRemote(Json.Str(m, "device"), screen >= 0 && screen <= 65535 ? (int)screen : -1);
                     if (err != null) Fail(id, "bad-request", err); else Reply(id, null);
                     break;
                 }

@@ -21,16 +21,16 @@ namespace BeamWork
 {
     static class Screen
     {
-        sealed class Session { public string Id, By; public CancellationTokenSource Stop = new CancellationTokenSource(); }
+        sealed class Session { public string Id, By; public int Screen = -1; public CancellationTokenSource Stop = new CancellationTokenSource(); }
         static readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
 
         public static void OnRequest(Agent agent, Dictionary<string, object> d)
         {
             string id = Json.Str(d, "id");
             if (id == null || id.Length != 16 || Json.Str(d, "kind") != "vnc") return;
-            var s = new Session { Id = id, By = Json.Str(d, "by") ?? "another device" };
+            var s = new Session { Id = id, By = Json.Str(d, "by") ?? "another device", Screen = (int)Math.Max(-1, Math.Min(65535, Json.Long(d, "screen", -1))) };
             lock (sessions) { if (sessions.ContainsKey(id)) return; sessions[id] = s; }
-            Log.Write("Screen: " + s.By + " asked to control this PC");
+            Log.Write("Screen: " + s.By + " asked to control this PC" + (s.Screen >= 0 ? " (session " + s.Screen + ")" : ""));
             Task.Run(() => Run(agent, s));
         }
 
@@ -60,7 +60,7 @@ namespace BeamWork
                 });
                 string pipe = "BeamWork-" + Config.Hex(Config.RandomBytes(8));
                 var server = MakePipe(pipe);
-                helper = StartHelper(pipe);
+                helper = StartHelper(pipe, s.Screen);
                 var accept = server.WaitForConnectionAsync(ct);
                 if (await Task.WhenAny(accept, Task.Delay(15000, ct)).ConfigureAwait(false) != accept) throw new IOException("the screen helper didn't start");
                 await accept.ConfigureAwait(false);
@@ -126,7 +126,8 @@ namespace BeamWork
         }
 
         // The helper: as SYSTEM in the session at the screen (the service), or a plain child (console / test mode).
-        static Process StartHelper(string pipe)
+        // (1.4) screen: a Remote Desktop session's (its id), or -1: the PC's own screen (the console session).
+        static Process StartHelper(string pipe, int screen)
         {
             string exe = Process.GetCurrentProcess().MainModule.FileName;
             string args = "helper " + pipe;
@@ -134,6 +135,11 @@ namespace BeamWork
             using (var me = WindowsIdentity.GetCurrent()) system = me.IsSystem;
             if (!system) return Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
             uint session = Native.WTSGetActiveConsoleSessionId();
+            if (screen >= 0 && (uint)screen != session)
+            {
+                if (!Status.Active(screen)) throw new InvalidOperationException("that Remote Desktop session isn't active now (disconnected, or signed out)");
+                session = (uint)screen;
+            }
             if (session == Native.NoSession) throw new InvalidOperationException("there's no screen session (is the PC at a Remote Desktop session only?)");
             int pid = SessionProcess.Start(exe, "\"" + exe + "\" " + args, session);
             return Process.GetProcessById(pid);

@@ -156,8 +156,11 @@ control and look after it from your own devices, in **Settings → Work PCs** (a
 with how many are online). Each one's Device info has:
 
 - **Control**, also at the sign-in and lock screens and over UAC prompts, with a **Ctrl+Alt+Del** button. It's shown in
-  the VNC viewer (Linux computers use the same one): a lighter picture than your own PCs' video, made for helping, not
-  for watching video.
+  the VNC viewer (Linux computers use the same one). (Beam 1.50, the agent 1.4) Moving pictures (a scroll, a dragged
+  window) come as H.264 video where the PC and the browser can (Windows 10 and 11; Edge, Chrome and the Android app),
+  then sharp once still; **Paste there** and **Copy** carry the clipboard both ways.
+- **Control <user>'s Remote Desktop** (Beam 1.50): on a server people use through Remote Desktop, each session going on
+  is its own screen to control; **Signed in** in its Device info says who is where.
 - **Restart or shut down…**: restart, shut down, sign out whoever is at the screen, lock it, or cancel a restart that's
   waiting. A restart or shutdown can wait (1 minute to an hour) with a note: whoever is there sees Windows' own notice
   with the time left.
@@ -166,8 +169,13 @@ with how many are online). Each one's Device info has:
   on (they download as they arrive), **Upload files…** (or drop them on the list), **New folder…**, **New text file…**,
   **Rename…**, **Delete…** (to its Recycle Bin).
 - **On the phone** (the Android app 1.26): a **Work PCs** row with the same cards; Control opens the app's own viewer.
+  (1.28) A work PC's menu in Settings → Devices has **Restart or shut down…** and its Remote Desktop sessions too.
 - Tailscale's tray icon is hidden on a work PC once Tailscale runs unattended (the install command makes it so): its
   service keeps the PC connected; Tailscale is still in the Start menu.
+- **Logs** (Beam 1.50): `beam collect "<work PC>" …` reads its event logs, log folders and drives, processes and
+  services, read only, like a PC that allows collecting (no switch at a work PC).
+- **Apps** (Beam 1.50): Settings → Apps installs your apps on work PCs too, for every user, without asking anyone there.
+  A setup program needs its silent switches (like `/S` or `/quiet`) as the app's switches.
 - **Beam log** (the agent's), **Remote Desktop** (when it's on there), **Wake**, its history and alerts, as for your PCs
   (the agent 1.2 sends Windows' own records of its restarts, sign-ins and crashes).
 - **Health** (Beam 1.49, the agent 1.3): its Device info's Health section and its card's line: what needs a look (a
