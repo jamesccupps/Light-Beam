@@ -214,6 +214,16 @@ namespace Beam
             catch (Exception ex) { Log.Error("Clearing the chat window's data", ex); return false; }
         }
 
+        // (1.40) Windows' web view runtime changing under a running Beam (it updates itself): a new web view can fail with
+        // "Class not registered" (REGDB_E_CLASSNOTREG) until the new one is in place (Robin Laptop 2026-12-06: the viewer
+        // window twice, then fine two minutes later, in the same Beam).
+        public static bool RuntimeChanging(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+                if (e.HResult == unchecked((int)0x80040154)) return true;
+            return false;
+        }
+
         // UI thread, for every web view about to start.
         public static Task<CoreWebView2Environment> Environment(Config cfg)
         {

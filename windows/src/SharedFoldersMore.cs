@@ -42,9 +42,9 @@ namespace Beam
         static bool InCloud(Entry e) { return (e.Attributes & (Offline | RecallOnOpen | RecallOnDataAccess)) != 0; }
 
         // The shared folder asked for when it's one shared with the asker; else null, and the answer says no.
-        static SharedFolder Asked(App app, Dictionary<string, object> answer, string by, string byName, string share)
+        static SharedFolder Asked(List<SharedFolder> list, App app, Dictionary<string, object> answer, string by, string byName, string share)
         {
-            var f = Visible(app, by).FirstOrDefault(x => x.Id == share);
+            var f = list.FirstOrDefault(x => x.Id == share);
             if (f == null || by == app.Me) No(answer, "not-shared", "That folder isn't shared with " + byName);
             return f;
         }
@@ -97,7 +97,7 @@ namespace Beam
             {
                 var exts = Json.StrList(d, "exts").Where(x => x == "/" || (x.Length > 1 && x.Length <= 17 && x[0] == '.' && x.Skip(1).All(c => char.IsLetterOrDigit(c) || c == '_' || c == '+' || c == '-')))
                     .Select(x => x.ToLowerInvariant()).Distinct().Take(MaxIcons).ToList();
-                if (Visible(app, by).Count == 0 || by == app.Me) No(answer, "not-shared", "Nothing here is shared with " + byName);
+                if ((await AccessFor(app, d)).Shares.Count == 0 || by == app.Me) No(answer, "not-shared", "Nothing here is shared with " + byName);
                 else
                 {
                     var icons = new Dictionary<string, object>();
@@ -135,7 +135,7 @@ namespace Beam
             var answer = Start(d);
             try
             {
-                var f = Asked(app, answer, by, byName, share);
+                var f = Asked((await AccessFor(app, d)).Shares, app, answer, by, byName, share);
                 if (f != null)
                 {
                     string norm;
@@ -191,7 +191,7 @@ namespace Beam
             var answer = Start(d);
             try
             {
-                var f = Asked(app, answer, by, byName, share);
+                var f = Asked((await AccessFor(app, d)).Shares, app, answer, by, byName, share);
                 if (f != null)
                 {
                     string norm = "", file = null;
@@ -204,7 +204,8 @@ namespace Beam
                     if (file == null || e.Dir) No(answer, "not-found", "That file isn't there");
                     else
                     {
-                        var p = await OnSta(() => PreviewOf(file, e));
+                        bool office = !(app.Cfg.CustomPath && app.Cfg.Quiet) || Environment.GetEnvironmentVariable("BEAM_TEST_OFFICE") == "1"; // (1.40: never in a test, unless asked)
+                        var p = await OnSta(() => PreviewOf(file, e, office));
                         string where = f.Name + "\\" + (norm.Length > 0 ? norm.Replace('/', '\\') + "\\" : "") + name.Replace('/', '\\');
                         if (p == null) No(answer, "no-preview", "There's no preview for this kind of file: copy it to open it");
                         else
@@ -224,7 +225,7 @@ namespace Beam
             await Answer(app, answer);
         }
 
-        static Preview PreviewOf(string file, Entry e)
+        static Preview PreviewOf(string file, Entry e, bool office)
         {
             string ext = Ext(e.Name), type;
             if (WebPictures.TryGetValue(ext, out type) && e.Size <= PictureBytes) return new Preview { Kind = "picture", Type = type, Bytes = ReadStart(file, PictureBytes) };
@@ -245,6 +246,13 @@ namespace Beam
             {
                 var frame = ShellJpeg(file, FramePx, ThumbnailOnly);
                 return frame == null ? null : new Preview { Kind = "video", Type = "image/jpeg", Bytes = frame };
+            }
+            if (OfficePdf.Handles(ext)) // (1.40) Word, Excel, PowerPoint: a PDF made by Office here, else Windows' picture of it
+            {
+                var pdf = office ? OfficePdf.Make(file, ext, PdfBytes) : null;
+                if (pdf != null) return new Preview { Kind = "pdf", Type = "application/pdf", Bytes = pdf };
+                var page = ShellJpeg(file, FramePx, ThumbnailOnly);
+                return page == null ? null : new Preview { Kind = "picture", Type = "image/jpeg", Bytes = page };
             }
             var start = ReadStart(file, TextBytes);
             if (LooksText(start)) return new Preview { Kind = "text", Type = "text/plain", Bytes = start, Truncated = e.Size > start.Length };
@@ -285,7 +293,7 @@ namespace Beam
             var answer = Start(d);
             try
             {
-                var f = Asked(app, answer, by, byName, share);
+                var f = Asked((await AccessFor(app, d)).Shares, app, answer, by, byName, share);
                 if (f != null)
                 {
                     string norm = "";

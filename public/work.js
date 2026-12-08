@@ -409,94 +409,8 @@ function workCard(d) {
     el('div', { class: 'work-card-acts' }, ...acts));
 }
 
-// ---- a work PC's files (1.47; the user: "we should have some way to browse files on the pc and either copy from or paste
-// to the pc in that or make new files, like opening windows explorer but itd be that pcs files"): Shared folders' window
-// on its drives, with this toolbar (its agent writes as SYSTEM), and what's copied from it downloaded here as it arrives.
-
-const canWriteShared = d => Boolean(d?.can?.write) && serverHas('work-files');
-
-// The toolbar above the list. bar.sync() after a pick: Rename for one, Delete for some.
-function workFilesBar() {
-  const v = sharedView;
-  const input = el('input', { type: 'file', multiple: true, hidden: true });
-  input.onchange = () => { const list = [...input.files]; input.value = ''; if (list.length) uploadToWork(list); };
-  const field = el('input', { type: 'text', class: 'shared-work-name', maxlength: '255', spellcheck: 'false', 'aria-label': 'Name' });
-  const okBtn = el('button', { class: 'btn small-btn', type: 'button' }, 'OK');
-  const cancelBtn = el('button', { class: 'btn small-btn ghost', type: 'button' }, 'Cancel');
-  const ask = el('div', { class: 'shared-work-ask', hidden: true }, field, okBtn, cancelBtn);
-  let mode = null;
-  const askFor = (m, value) => { mode = m; field.value = value; ask.hidden = false; field.focus(); field.select(); };
-  const done = () => { mode = null; ask.hidden = true; };
-  const go = async () => {
-    const name = field.value.trim();
-    if (!name || !mode) return;
-    const m = mode;
-    okBtn.disabled = true;
-    try {
-      if (m === 'rename') await apiJson(sharedApi(v.device, 'rename'), jsonBody({ share: v.share, path: v.path, name: [...v.picked.keys()][0], to: name }));
-      else await apiJson(sharedApi(v.device, m), jsonBody({ share: v.share, path: v.path, name }));
-      done();
-      toast(m === 'rename' ? `Renamed to ${name}` : m === 'mkdir' ? `Folder ${name} made` : `${name} made`);
-      openSharedFolder(v.share, v.path);
-    } catch (err) { toast(friendlyError(err), { error: true }); } finally { okBtn.disabled = false; }
-  };
-  okBtn.onclick = go;
-  cancelBtn.onclick = done;
-  field.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); } };
-  const rename = smallBtn('Rename…', () => askFor('rename', [...v.picked.keys()][0] || ''), { ic: 'edit', kind: 'ghost' });
-  const del = smallBtn('Delete…', () => deleteWorkPicked(), { ic: 'trash', kind: 'ghost' });
-  const bar = el('div', { class: 'shared-work' },
-    el('div', { class: 'shared-work-row' },
-      input,
-      smallBtn('Upload files…', () => input.click(), { ic: 'upload', title: 'Files from this device into this folder (or drop them on the list)' }),
-      smallBtn('New folder…', () => askFor('mkdir', 'New folder'), { ic: 'folder', kind: 'ghost' }),
-      smallBtn('New text file…', () => askFor('new', 'New Text Document.txt'), { ic: 'file', kind: 'ghost' }),
-      rename, del),
-    ask);
-  bar.sync = () => { const n = v.picked.size; rename.disabled = n !== 1 || Boolean(v.search); del.disabled = n === 0 || Boolean(v.search); };
-  bar.sync();
-  return bar;
-}
-
-// Files from here into the folder shown: each sent to the work PC alone (an item), then saved there by its agent (never
-// over a file), then the items go (they were only the way there).
-async function uploadToWork(files) {
-  const v = sharedView, d = v.device, { share, path } = v;
-  if (!share || v.search) return;
-  toast(`Sending ${plural(files.length, 'file')} to ${d.name}…`, { ms: 4000 });
-  const ids = [];
-  try {
-    for (const f of files) {
-      const r = await apiJson(`api/file?name=${encodeURIComponent(f.name)}&to=${encodeURIComponent(d.id)}`, { method: 'PUT', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
-      ids.push(r.id);
-    }
-    const r = await apiJson(sharedApi(d, 'put'), jsonBody({ share, path, items: ids }));
-    const skipped = r.skipped || [];
-    toast(`${plural(r.saved || 0, 'file')} saved on ${d.name}${skipped.length ? ` (not: ${skipped.slice(0, 3).map(s => `${s.n}: ${s.why}`).join(', ')})` : ''}`, { error: !r.saved });
-  } catch (err) { toast(friendlyError(err), { error: true }); } finally {
-    for (const id of ids) api(`api/items/${id}`, { method: 'DELETE' }).catch(() => {});
-    if (sharedView.device === d && sharedView.share === share && sharedView.path === path) openSharedFolder(share, path);
-  }
-}
-
-async function deleteWorkPicked() {
-  const v = sharedView, d = v.device, { share, path } = v;
-  const names = [...v.picked.keys()];
-  if (!names.length) return;
-  const ok = await confirmDialog({
-    title: `Delete ${names.length === 1 ? names[0] : plural(names.length, 'item')} on ${d.name}?`,
-    text: `${names.length === 1 ? 'It goes' : 'They go'} to ${d.name}’s Recycle Bin (as SYSTEM: an administrator there can put ${names.length === 1 ? 'it' : 'them'} back).`,
-    confirm: 'Delete', danger: true,
-  });
-  if (ok) {
-    try {
-      const r = await apiJson(sharedApi(d, 'delete'), jsonBody({ share, path, names }));
-      const skipped = r.skipped || [];
-      toast(`${plural(r.deleted || 0, 'item')} in ${d.name}’s Recycle Bin${skipped.length ? ` (not: ${skipped.slice(0, 3).map(s => `${s.n}: ${s.why}`).join(', ')})` : ''}`, { error: !r.deleted });
-    } catch (err) { toast(friendlyError(err), { error: true }); }
-  }
-  openSharedFolder(share, path);
-}
+// ---- a work PC's files (1.47): files.js (1.52: the browser for every PC); what's copied from one downloads here as it
+// arrives (watchWorkCopies, below)
 
 // What's copied from a work PC lands as items from it; there's no conversation with it to show them, so each is
 // downloaded here as it arrives (for 10 minutes; a folder comes as its .zip).
@@ -557,8 +471,8 @@ async function startWorkPage() {
 // Back (the Android app's back button on #work): a folder up in a work PC's files, else the dialog closes; false when
 // nothing is open (the app closes the screen).
 function workBack() {
+  if ($('#filesDlg')?.open) { if (!sharedBack()) $('#filesDlg').close(); return true; } // (1.52: a PC's files)
   if (!$('#genDlg').open) return false;
-  if (sharedView.device && dialogGen === sharedView.dlgGen && typeof sharedBack === 'function' && sharedBack() === true) return true;
   $('#genDlg').close();
   return true;
 }

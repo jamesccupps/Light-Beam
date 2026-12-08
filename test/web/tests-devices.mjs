@@ -450,199 +450,246 @@ export default function register(test) {
     await page.evaluate(`$('#genDlg').close()`);
   });
 
-  test('shared folders (1.26): Device info → Shared folders asks the PC, opens its one folder, goes into a subfolder and back up, filters, and copies the ticked files here', async ctx => {
-    const page = await ctx.signedIn();
+  test('Files (1.52): Device info → Files opens the full-window browser over the app: the PC’s places (a chosen folder, a drive), into a folder and back (Back, Forward, Backspace), a filter, picking (a click, Ctrl, Shift, Ctrl+A on 2,000 quickly), Copy here 100 at a time; the Windows app’s This PC card', async ctx => {
+    const page = await ctx.signedIn({ width: 1280, height: 860 });
     await recordToasts(page);
-    await page.waitFor(`serverHas('shared-folders')`, 8000, 'the server offers it');
-    const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Files PC', 'windows', ctx.nextIp(), '1.18.0');
+    await page.evaluate(`store.remove('beam.sharedLook'); true`);
+    const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Files PC', 'windows', ctx.nextIp(), '1.20.0');
     await pc.me();
     const stream = pc.stream();
     ctx.defer(() => stream.close());
-    await page.waitFor(`deviceById('${pc.id}')?.online === true && deviceById('${pc.id}')?.can?.files === true`, 8000, 'online, and shares folders');
-    // The PC's stand-in answers what it's asked: one folder (Downloads) with a subfolder and two files
-    const asked = [];
+    await page.waitFor(`deviceById('${pc.id}')?.online === true && deviceById('${pc.id}')?.can?.files2 === true`, 8000, 'online, a 1.20 PC');
+    const now = Date.now();
+    const big = Array.from({ length: 2000 }, (_, i) => ({ n: `IMG_${String(i).padStart(4, '0')}.jpg`, s: 1000 + i, m: now - i * 1000 }));
+    const top = [{ n: 'Photos', dir: true, m: now }, { n: 'report.pdf', s: 1048576, m: now - 86400e3 }, { n: 'setup.exe', s: 5242880, m: now }, { n: 'notes.txt', s: 12, m: now }];
+    const copies = [];
     let seen = 0;
     const answer = async () => {
       for (const e of stream.events.slice(seen)) {
         seen++;
-        if (e.event === 'files-request') {
-          asked.push(e.data);
-          const body = !e.data.share ? { ok: true, shares: [{ id: 'a1b2c3d4', name: 'Downloads' }] }
-            : e.data.path === 'Photos' ? { ok: true, share: 'a1b2c3d4', name: 'Downloads', path: 'Photos', entries: [{ n: 'beach.jpg', s: 2048, m: Date.now() }] }
-              : { ok: true, share: 'a1b2c3d4', name: 'Downloads', path: '', entries: [{ n: 'Photos', dir: true, m: Date.now() }, { n: 'report.pdf', s: 1048576, m: Date.now() - 86400e3 }, { n: 'setup.exe', s: 5242880, m: Date.now() }] };
-          await pc.post('/api/devices/me/files', { id: e.data.id, ...body });
-        } else if (e.event === 'files-copy') {
-          asked.push(e.data);
-          await pc.post('/api/devices/me/files', { id: e.data.id, ok: true, sending: e.data.names.length, skipped: [] });
-        }
+        if (!/^files-/.test(e.event)) continue;
+        const d = e.data;
+        const body = e.event === 'files-request'
+          ? (!d.share ? { ok: true, shares: [{ id: 'a1b2c3d4', name: 'Downloads' }, { id: '00000043', name: 'Local Disk (C:)', drive: true }] }
+            : d.share === '00000043' ? { ok: true, share: d.share, name: 'C:', path: d.path, entries: big }
+              : d.path === 'Photos' ? { ok: true, share: d.share, name: 'Downloads', path: 'Photos', entries: [{ n: 'beach.jpg', s: 2048, m: now }] }
+                : { ok: true, share: d.share, name: 'Downloads', path: '', entries: top })
+          : e.event === 'files-copy' ? (copies.push(d.names.length), { ok: true, sending: d.names.length, skipped: d.names.slice(0, 1).map(n => ({ n, why: 'in use' })) })
+            : e.event === 'files-icons' ? { ok: true, icons: {}, types: {} } : { ok: true, thumbs: {}, none: d.names || [] };
+        await pc.post('/api/devices/me/files', { id: d.id, ...body });
       }
     };
     const pump = setInterval(() => answer().catch(() => {}), 100);
     ctx.defer(() => clearInterval(pump));
     await page.evaluate(`openDeviceInfo(deviceById('${pc.id}'))`);
-    await page.waitFor(`[...$('#genFoot').querySelectorAll('button')].some(b => b.textContent.trim() === 'Shared folders')`, 5000, 'the button');
-    await page.evaluate(`[...$('#genFoot').querySelectorAll('button')].find(b => b.textContent.trim() === 'Shared folders').click()`);
-    // Its only folder opens at once: folders first, then files with their sizes; Copy is off until a file is ticked
-    await page.waitFor(`$('#genTitle')?.textContent === 'Files PC: Downloads' && $$('#genBody .shared-item').length === 3`, 8000, 'the folder');
-    const rows = await page.evaluate(`[...$$('#genBody .shared-item')].map(r => r.textContent)`);
-    assert(/^Photos/.test(rows[0]) && /^report\.pdf.*1\.0 MB/.test(rows[1]), JSON.stringify(rows));
-    assert(await page.evaluate(`!$('#genBody .shared-item input') || $$('#genBody .shared-item input').length === 2`), 'a 1.18 PC: only files tick');
-    assert(await page.evaluate(`$('#genFoot .shared-copy').disabled`), 'nothing ticked: Copy is off');
-    // Into Photos, and back up
-    await page.evaluate(`$('#genBody .shared-item .shared-open').click()`);
-    await page.waitFor(`$('#genTitle').textContent === 'Files PC: Photos' && /beach\\.jpg/.test($('#genBody .shared-list').textContent) && /Downloads/.test($('#genBody .shared-crumbs').textContent)`, 8000, 'the subfolder');
-    await page.evaluate(`$('#genBody .shared-item.up .shared-open').click()`);
-    await page.waitFor(`$('#genTitle').textContent === 'Files PC: Downloads' && $$('#genBody .shared-item').length === 3`, 8000, 'back up');
-    // The filter, then both files ticked and copied
-    await page.evaluate(`(() => { const i = $('#genBody .shared-filter'); i.value = 'PDF'; i.dispatchEvent(new Event('input')); return true; })()`);
-    await page.waitFor(`$$('#genBody .shared-item').length === 1 && /report\\.pdf/.test($('#genBody .shared-item').textContent)`, 3000, 'filtered');
-    await page.evaluate(`(() => { const i = $('#genBody .shared-filter'); i.value = ''; i.dispatchEvent(new Event('input')); return true; })()`);
-    await page.evaluate(`[...$$('#genBody .shared-item input')].forEach(b => b.click())`);
-    await page.waitFor(`!$('#genFoot .shared-copy').disabled && /Copy 2 files to this device/.test($('#genFoot .shared-copy').textContent)`, 3000, 'two ticked');
-    await page.evaluate(`$('#genFoot .shared-copy').click()`);
-    await page.waitFor(`__toasts.some(t => /Files PC is sending 2 files: they arrive in your conversation with it/.test(t))`, 8000, 'the toast');
-    const copy = asked.find(a => a.names);
-    assert(copy && copy.share === 'a1b2c3d4' && copy.path === '' && JSON.stringify(copy.names) === '["report.pdf","setup.exe"]', JSON.stringify(copy));
-    assert(await page.evaluate(`$('#genFoot .shared-copy').disabled`), 'the ticks are cleared');
-    await page.evaluate(`$('#genDlg').close()`);
+    await page.waitFor(`[...$('#genFoot').querySelectorAll('button')].some(b => b.textContent.trim() === 'Files')`, 5000, 'Files in Device info');
+    await page.evaluate(`[...$('#genFoot').querySelectorAll('button')].find(b => b.textContent.trim() === 'Files').click()`);
+    await page.waitFor(`$('#filesDlg')?.open && $$('#filesDlg .fb-place').length === 2 && $$('#filesDlg .fb-root').length === 2`, 10000, 'its places');
+    eq(await page.evaluate(`(() => { const r = $('#filesDlg').getBoundingClientRect(); return [Math.round(r.width) === innerWidth, Math.round(r.height) === innerHeight, $('#filesDlg .fb-title').textContent]; })()`), [true, true, 'Files PC'], 'the whole window');
+    await page.evaluate(`$$('#filesDlg .fb-root')[0].click(); true`);
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 4 && /Downloads/.test($('#filesDlg .fb-crumbs').textContent)`, 8000, 'Downloads');
+    eq(await page.evaluate(`[...$$('#filesDlg .fb-row .fb-name')].map(n => n.firstChild.textContent)`), ['Photos', 'notes.txt', 'report.pdf', 'setup.exe'], 'folders first, then by name');
+    const bar = label => `[...$$('#filesDlg .fb-bar button')].find(b => b.getAttribute('aria-label') === '${label}')`;
+    const press = async (what, expr) => assert(await page.evaluate(`(() => { const b = ${expr}; if (!b || b.disabled) return false; b.click(); return true; })()`), `no ${what} to press`);
+    await page.evaluate(`$$('#filesDlg .fb-row')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); true`);
+    await page.waitFor(`/beach\\.jpg/.test($('#filesDlg .fb-list').textContent) && /Photos/.test($('#filesDlg .fb-crumbs').textContent)`, 8000, 'into Photos');
+    await press('Back', bar('Back'));
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 4`, 8000, 'Back');
+    await press('Forward', bar('Forward'));
+    await page.waitFor(`/beach\\.jpg/.test($('#filesDlg .fb-list').textContent)`, 8000, 'Forward');
+    await page.evaluate(`$('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true })); true`);
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 4`, 8000, 'Backspace: up');
+    await page.evaluate(`(() => { const i = $('#filesDlg .fb-filter'); i.value = 'PDF'; i.dispatchEvent(new Event('input')); return true; })()`);
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 1`, 3000, 'filtered');
+    await page.evaluate(`(() => { const i = $('#filesDlg .fb-filter'); i.value = ''; i.dispatchEvent(new Event('input')); return true; })()`);
+    const click = (i, extra = '') => `$$('#filesDlg .fb-row')[${i}].dispatchEvent(new MouseEvent('click', { bubbles: true${extra} }))`;
+    await page.evaluate(`${click(1)}; ${click(3, ', ctrlKey: true')}; true`);
+    eq(await page.evaluate(`[...fb.picked.keys()]`), ['notes.txt', 'setup.exe'], 'a click, then Ctrl');
+    await page.evaluate(`${click(1)}; ${click(3, ', shiftKey: true')}; true`);
+    eq(await page.evaluate(`[...fb.picked.keys()]`), ['notes.txt', 'report.pdf', 'setup.exe'], 'Shift: a run');
+    assert(/3 selected/.test(await page.evaluate(`$('#filesDlg .fb-status').textContent`)), 'the status line');
+    await press('Copy here', bar('Copy here'));
+    await page.waitFor(`__toasts.some(t => /Files PC is sending 3 files/.test(t))`, 8000, 'Copy here').catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await page.evaluate('__toasts'))}`); });
+    await page.evaluate(`$$('#filesDlg .fb-place')[1].click(); true`);
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 2000`, 10000, 'the drive');
+    const ms = await page.evaluate(`(() => { const t = performance.now(); $('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); return performance.now() - t; })()`);
+    eq(await page.evaluate(`fb.picked.size`), 2000, 'Ctrl+A');
+    assert(ms < 1500, `Ctrl+A took ${Math.round(ms)} ms`);
+    copies.length = 0;
+    await press('Copy here', bar('Copy here'));
+    await page.waitFor(`__toasts.some(t => /Files PC is sending 2,000 files/.test(t))`, 20000, '2,000 copied');
+    eq(copies, Array(20).fill(100), '20 copies of 100');
+    await page.evaluate(`$('#filesDlg').close(); true`);
     eq(page.errors, [], 'no page errors');
-    // The Windows app's This PC: the folders and who sees each (read-only); its button asks the app for its own window
+    console.log(`    (Ctrl+A of 2,000: ${Math.round(ms)} ms)`);
     const { page: host } = await hostPage(ctx, { features: ['transfers', 'localFiles', 'settings', 'openPanel', 'sharedFolders'],
       settings: { sharedFolders: [{ name: 'Downloads', path: 'D:/Shared/Downloads', devices: ['Robin Laptop', 'Pixel'] }] } });
     await host.waitFor(`paired && hostState.ready`);
     await host.evaluate(`openSettings('control')`);
-    await host.waitFor(`/Shared folders/.test($('#set-control')?.textContent || '') && /DownloadsD:\\/Shared\\/DownloadsSeen from Robin Laptop, Pixel/.test($('#set-control').textContent)`, 5000, 'the folders');
+    await host.waitFor(`/Shared folders/.test($('#set-control')?.textContent || '') && /DownloadsD:\\/Shared\\/DownloadsSeen from Robin Laptop, Pixel/.test($('#set-control').textContent)`, 5000, 'This PC’s folders');
     await host.evaluate(`[...$('#set-control').querySelectorAll('button')].find(b => /Shared folders…/.test(b.textContent)).click()`);
     await host.waitFor(`__host.log.some(m => m.type === 'sharedFolders')`, 3000, 'the app’s own window');
     eq(host.errors, [], 'no page errors (This PC)');
   });
 
-  test('shared folders like Explorer (1.28): the PC’s icons and type names, sorting, Select all, a grid of thumbnails, a file’s preview (text, picture), a search in subfolders, copying from it and a whole folder', async ctx => {
-    const page = await ctx.signedIn();
-    await recordToasts(page);
-    await page.evaluate(`store.remove('beam.sharedLook'); Object.assign(sharedLook, { view: 'list', sort: 'name', desc: false }); true`);
-    await page.waitFor(`serverHas('shared-folders-2')`, 8000, 'the server offers it');
-    const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Explorer PC', 'windows', ctx.nextIp(), '1.20.0');
+  test('Files previews (1.52): the PC’s icons and type names, the grid’s thumbnails; beside the list: a text with Show more (a piece from the PC), a picture zoomed (its original, from the PC in pieces), a video on the PC’s stream; Enter over the list, → steps, Esc back; a search below', async ctx => {
+    const page = await ctx.signedIn({ width: 1280, height: 860 });
+    await page.evaluate(`store.remove('beam.sharedLook'); true`);
+    const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Preview PC', 'windows', ctx.nextIp(), '1.40.0');
     await pc.me();
     const stream = pc.stream();
     ctx.defer(() => stream.close());
-    await page.waitFor(`deviceById('${pc.id}')?.online === true && deviceById('${pc.id}')?.can?.files2 === true`, 8000, 'online, a 1.20 PC');
+    await page.waitFor(`deviceById('${pc.id}')?.online === true && deviceById('${pc.id}')?.can?.stream === true`, 8000, 'online, a 1.40 PC');
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-    const day = 86400e3, now = Date.now();
-    const entries = [{ n: 'Photos', dir: true, m: now - 5 * day }, { n: 'notes.txt', s: 300, m: now - 2 * day }, { n: 'report.pdf', s: 2e6, m: now - 9 * day }, { n: 'sunset.png', s: 40000, m: now - day }];
+    const pngBytes = Buffer.from(png, 'base64');
+    const text = Buffer.from('first line\n' + 'x'.repeat(300) + '\nthe end\n');
+    const now = Date.now();
+    const entries = [{ n: 'Photos', dir: true, m: now }, { n: 'clip.mp4', s: 5000, m: now }, { n: 'notes.txt', s: text.length, m: now }, { n: 'sunset.png', s: pngBytes.length, m: now }];
     const asked = [];
     let seen = 0;
     const answer = async () => {
       for (const e of stream.events.slice(seen)) {
         seen++;
         if (!/^files-/.test(e.event)) continue;
-        asked.push({ event: e.event, ...e.data });
         const d = e.data;
+        asked.push({ event: e.event, ...d });
+        if (e.event === 'files-range') {
+          const all = d.name === 'notes.txt' ? text : d.name === 'sunset.png' ? pngBytes : Buffer.alloc(5000);
+          await fetch(`${ctx.srv.base}/api/devices/me/files/range?id=${d.id}`, { method: 'POST', headers: { ...pc.headers, 'X-Beam-Size': String(all.length), 'Content-Type': 'application/octet-stream' }, body: all.subarray(d.start, d.start + d.length) });
+          continue;
+        }
         const body = e.event === 'files-request' ? (!d.share ? { ok: true, shares: [{ id: 'a1b2c3d4', name: 'Downloads' }] } : { ok: true, share: 'a1b2c3d4', name: 'Downloads', path: '', entries })
           : e.event === 'files-icons' ? { ok: true, icons: Object.fromEntries(d.exts.map(x => [x, png])), types: { '.txt': 'Text Document', '/': 'File folder' } }
             : e.event === 'files-thumbs' ? { ok: true, thumbs: d.names.includes('sunset.png') ? { 'sunset.png': '/9j/4AAQSkZJRg==' } : {}, none: d.names.filter(n => n !== 'sunset.png') }
-              : e.event === 'files-preview' ? (d.name === 'notes.txt' ? { ok: true, kind: 'text', type: 'text/plain', size: 300, data: Buffer.from('first line\nsecond line\n').toString('base64') }
-                : d.name === 'sunset.png' ? { ok: true, kind: 'picture', type: 'image/png', size: 40000, data: png } : { ok: false, reason: 'no-preview', error: 'no' })
-                : e.event === 'files-search' ? { ok: true, results: [{ p: 'Photos/2026', n: 'beach.jpg', s: 5000, m: now }] }
-                  : { ok: true, sending: d.names.length, skipped: [] };
+              : e.event === 'files-preview' ? { ok: true, kind: 'text', type: 'text/plain', size: text.length, data: text.subarray(0, 20).toString('base64'), truncated: true }
+                : e.event === 'files-search' ? { ok: true, results: [{ p: 'Photos/2026', n: 'beach.jpg', s: 5000, m: now }] } : { ok: true, sending: 1, skipped: [] };
         await pc.post('/api/devices/me/files', { id: d.id, ...body });
       }
     };
-    const pump = setInterval(() => answer().catch(() => {}), 100);
+    const pump = setInterval(() => answer().catch(() => {}), 50);
     ctx.defer(() => clearInterval(pump));
     await page.evaluate(`openSharedFolders(deviceById('${pc.id}')); true`);
-    await page.waitFor(`$('#genTitle')?.textContent === 'Explorer PC: Downloads' && $$('#genBody .shared-item').length === 4`, 8000, 'the folder');
-    // The PC's icons and type names, asked once for the types here
-    await page.waitFor(`$$('#genBody img.shared-ic').length === 4 && /Text Document/.test($('#genBody').textContent)`, 5000, 'icons and type names');
-    const icons = asked.filter(a => a.event === 'files-icons');
-    eq(icons.length, 1, 'asked once');
-    eq([...icons[0].exts].sort(), ['.pdf', '.png', '.txt', '/'], 'for each type in the folder');
-    const names = () => page.evaluate(`[...$$('#genBody .shared-item .shared-name')].map(n => n.textContent)`);
-    eq(await names(), ['Photos', 'notes.txt', 'report.pdf', 'sunset.png'], 'by name, folders first');
-    // Sorting: by size (smallest first), turned round; by date (newest first); remembered here
-    await page.evaluate(`(() => { const s = $('#genBody .shared-sort'); s.value = 'size'; s.onchange(); return true; })()`);
-    eq(await names(), ['Photos', 'notes.txt', 'sunset.png', 'report.pdf'], 'by size');
-    await page.evaluate(`$('#genBody .shared-bar .mini').click()`);
-    eq(await names(), ['Photos', 'report.pdf', 'sunset.png', 'notes.txt'], 'largest first');
-    await page.evaluate(`(() => { const s = $('#genBody .shared-sort'); s.value = 'date'; s.onchange(); return true; })()`);
-    eq(await names(), ['Photos', 'sunset.png', 'notes.txt', 'report.pdf'], 'newest first');
-    eq(await page.evaluate(`store.json('beam.sharedLook', {}).sort`), 'date', 'remembered');
-    // Select all: the folder too (a .zip); then nothing
-    await page.evaluate(`$('#genBody .shared-head input').click()`);
-    await page.waitFor(`/Copy 4 items to this device/.test($('#genFoot .shared-copy').textContent) && /1 folder as \\.zip files/.test($('#genBody .shared-head').textContent)`, 3000, 'all four');
-    await page.evaluate(`$('#genBody .shared-head input').click()`);
-    await page.waitFor(`$('#genFoot .shared-copy').disabled`, 3000, 'none');
-    // A text file's preview: its lines; → the next one (a picture, shown from the PC's bytes); Back to the list
-    await page.evaluate(`[...$$('#genBody .shared-item .shared-open')].find(b => /notes\\.txt/.test(b.textContent)).click()`);
-    await page.waitFor(`$('#genTitle').textContent === 'Explorer PC: notes.txt' && /second line/.test($('#genBody pre.file-preview')?.textContent || '')`, 8000, 'the text');
-    await page.evaluate(`[...$('#genFoot').querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'The one before').click()`);
-    await page.waitFor(`$('#genTitle').textContent === 'Explorer PC: sunset.png' && /^blob:/.test($('#genBody .shared-stage img')?.src || '')`, 8000, 'the picture before it (by date)');
-    await page.evaluate(`[...$('#genFoot').querySelectorAll('button')].find(b => /Back to the folder/.test(b.textContent)).click()`);
-    await page.waitFor(`$('#genTitle').textContent === 'Explorer PC: Downloads' && $$('#genBody .shared-item').length === 4`, 3000, 'back');
-    const previews = asked.filter(a => a.event === 'files-preview').map(a => a.name);
-    eq(previews, ['notes.txt', 'sunset.png'], 'each asked of the PC when looked at');
-    // As pictures: Windows' thumbnails for the tiles in sight (only for pictures, videos and PDFs)
-    await page.evaluate(`[...$$('#genBody .shared-bar .mini')].find(b => b.getAttribute('aria-label') === 'Show as pictures').click()`);
-    await page.waitFor(`$$('#genBody .shared-list.grid .shared-tile').length === 4 && Boolean($('#genBody .shared-tile img.thumb'))`, 8000, 'a grid with a thumbnail');
-    const thumbs = asked.filter(a => a.event === 'files-thumbs').flatMap(a => a.names).sort();
-    eq(thumbs, ['report.pdf', 'sunset.png'], 'thumbnails asked for the picture and the PDF only');
-    eq(await page.evaluate(`store.json('beam.sharedLook', {}).view`), 'grid', 'the grid remembered');
-    // A search in the folder and its subfolders; a result copied (its name inside its folder); back to the folder
-    await page.evaluate(`(() => { const i = $('#genBody .shared-filter'); i.value = 'beach'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); return true; })()`);
-    await page.waitFor(`/Names with “beach”, subfolders too/.test($('#genBody .shared-crumbs').textContent) && /in Photos \\/ 2026/.test($('#genBody .shared-list').textContent)`, 8000, 'the results');
-    eq(asked.filter(a => a.event === 'files-search').map(a => [a.path, a.q]), [['', 'beach']], 'asked of the PC');
-    await page.evaluate(`$('#genBody .shared-tile input').click(); $('#genFoot .shared-copy').click(); true`);
-    await page.waitFor(`__toasts.some(t => /Explorer PC is sending 1 file/.test(t))`, 8000, 'copied');
-    eq(asked.filter(a => a.event === 'files-copy').map(a => a.names), [['Photos/2026/beach.jpg']], 'by its name inside its folder');
-    await page.evaluate(`[...$('#genFoot').querySelectorAll('button')].find(b => /Back to the folder/.test(b.textContent)).click()`);
-    await page.waitFor(`$$('#genBody .shared-tile').length === 4 && !/Names with/.test($('#genBody .shared-crumbs').textContent)`, 3000, 'the folder again');
-    // A whole folder: ticked and copied (the PC sends a .zip)
-    await page.evaluate(`[...$$('#genBody .shared-tile')].find(t => /Photos/.test(t.textContent)).querySelector('input').click(); $('#genFoot .shared-copy').click(); true`);
-    await page.waitFor(`__toasts.some(t => /Folders come as \\.zip files/.test(t))`, 8000, 'a folder copied');
-    eq(asked.filter(a => a.event === 'files-copy').map(a => a.names)[1], ['Photos'], 'the folder by its name');
-    await page.evaluate(`$('#genDlg').close(); store.remove('beam.sharedLook'); true`);
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 4`, 10000, 'its one folder, at once');
+    await page.waitFor(`$$('#filesDlg img.fb-ic-img').length === 4 && /Text Document/.test($('#filesDlg .fb-list').textContent)`, 5000, 'the PC’s icons and type names');
+    eq(asked.filter(a => a.event === 'files-icons').length, 1, 'icons asked once');
+    const row = n => `[...$$('#filesDlg .fb-row')].find(r => r.dataset.rel === '${n}')`;
+    // A text beside the list: its start, then Show more (the rest, a piece from the PC)
+    await page.evaluate(`${row('notes.txt')}.click(); true`);
+    await page.waitFor(`$('#filesDlg').classList.contains('with-pane') && /first line/.test($('#filesDlg .fb-pane pre')?.textContent || '')`, 8000, 'the text’s start');
+    await page.evaluate(`[...$$('#filesDlg .fb-pane button')].find(b => b.textContent === 'Show more').click(); true`);
+    await page.waitFor(`/the end/.test($('#filesDlg .fb-pane pre').textContent)`, 8000, 'Show more');
+    // A picture: its original from the PC (a piece), zoomable
+    await page.evaluate(`${row('sunset.png')}.click(); true`);
+    await page.waitFor(`$('#filesDlg .fb-zoom img')?.complete && $('#filesDlg .fb-zoom img').naturalWidth === 1`, 8000, 'the picture');
+    const src = await page.evaluate(`$('#filesDlg .fb-zoom img').getAttribute('src')`);
+    assert(/\/files\/stream\?share=a1b2c3d4&path=&name=sunset\.png$/.test(src), src);
+    await page.evaluate(`[...$$('#filesDlg .fb-zoom-tools button')].find(b => b.getAttribute('aria-label') === 'Bigger').click(); true`);
+    assert(/scale\(/.test(await page.evaluate(`$('#filesDlg .fb-zoom img').style.transform`)), 'zoomed');
+    // A video: played from the PC's stream
+    await page.evaluate(`${row('clip.mp4')}.click(); true`);
+    await page.waitFor(`$('#filesDlg .fb-pane video')`, 5000, 'the video');
+    assert(/\/files\/stream\?.*name=clip\.mp4$/.test(await page.evaluate(`$('#filesDlg .fb-pane video').getAttribute('src')`)), 'on the stream');
+    for (let i = 0; i < 80 && !asked.some(a => a.event === 'files-range' && a.name === 'clip.mp4'); i++) await new Promise(r => setTimeout(r, 100));
+    assert(asked.some(a => a.event === 'files-range' && a.name === 'clip.mp4'), 'the video asked the PC for a piece');
+    // Enter: over the list; → steps to the next file; Esc back to the folder
+    await page.evaluate(`fbPick('notes.txt', 'only'); $('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); true`);
+    await page.waitFor(`$('#filesDlg').classList.contains('full') && fb.focus === 'notes.txt'`, 3000, 'over the list');
+    await page.evaluate(`$('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); true`);
+    await page.waitFor(`fb.focus === 'sunset.png'`, 3000, '→ the next file');
+    await page.evaluate(`$('#filesDlg').dispatchEvent(new Event('cancel', { cancelable: true })); true`);
+    await page.waitFor(`!$('#filesDlg').classList.contains('full') && $('#filesDlg').open`, 3000, 'Esc: back to the folder');
+    // The grid: the PC's thumbnail
+    await page.evaluate(`[...$$('#filesDlg .fb-bar button')].find(b => b.getAttribute('aria-label') === 'Show as pictures').click(); true`);
+    await page.waitFor(`$$('#filesDlg .fb-tile').length === 4 && $('#filesDlg .fb-tile[data-rel="sunset.png"] img.thumb')`, 8000, 'a thumbnail');
+    // A search below
+    await page.evaluate(`(() => { const i = $('#filesDlg .fb-filter'); i.value = 'beach'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await page.waitFor(`/beach\\.jpg/.test($('#filesDlg .fb-list').textContent) && /in Photos › 2026/.test($('#filesDlg .fb-list').textContent)`, 8000, 'the search');
+    await page.evaluate(`$('#filesDlg').close(); true`);
     eq(page.errors, [], 'no page errors');
   });
 
-  test('shared folders: Select all in a folder of 2,000 files is quick, and copying them goes 100 at a time (the audit, 2026-10-29)', async ctx => {
-    const page = await ctx.signedIn();
+  test('Files changes and PC to PC (1.52): a folder the PC lets this device change (write): New folder, Rename (F2), Delete (confirmed), Upload (sent with put=1, then put, then the items gone); Send to… a folder on another PC (its places, a folder, Send here); files-sent says how it went; a work PC’s drives get the same toolbar', async ctx => {
+    const page = await ctx.signedIn({ width: 1280, height: 860 });
     await recordToasts(page);
-    await page.evaluate(`store.remove('beam.sharedLook'); Object.assign(sharedLook, { view: 'list', sort: 'name', desc: false }); true`);
-    const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Big PC', 'windows', ctx.nextIp(), '1.20.0');
-    await pc.me();
-    const stream = pc.stream();
-    ctx.defer(() => stream.close());
-    await page.waitFor(`deviceById('${pc.id}')?.online === true && deviceById('${pc.id}')?.can?.files2 === true`, 8000, 'online, a 1.20 PC');
-    const entries = Array.from({ length: 2000 }, (_, i) => ({ n: `IMG_${String(i).padStart(4, '0')}.jpg`, s: 1000 + i, m: Date.now() - i * 1000 }));
-    const copies = [];
-    let seen = 0;
-    const answer = async () => {
-      for (const e of stream.events.slice(seen)) {
-        seen++;
-        const d = e.data;
-        if (e.event === 'files-request') await pc.post('/api/devices/me/files', { id: d.id, ...(!d.share ? { ok: true, shares: [{ id: 'a1b2c3d4', name: 'Camera' }] } : { ok: true, share: 'a1b2c3d4', name: 'Camera', path: '', entries }) });
-        else if (e.event === 'files-copy') { copies.push(d.names.length); await pc.post('/api/devices/me/files', { id: d.id, ok: true, sending: d.names.length, skipped: d.names.slice(0, 1).map(n => ({ n, why: 'in use' })) }); }
-        else if (/^files-/.test(e.event)) await pc.post('/api/devices/me/files', { id: d.id, ok: true, icons: {}, types: {} });
-      }
-    };
-    const pump = setInterval(() => answer().catch(() => {}), 100);
-    ctx.defer(() => clearInterval(pump));
-    await page.evaluate(`openSharedFolders(deviceById('${pc.id}')); true`);
-    await page.waitFor(`$('#genTitle')?.textContent === 'Big PC: Camera' && $$('#genBody .shared-item').length === 2000`, 10000, 'the folder');
-    const ms = await page.evaluate(`(() => { const t = performance.now(); $('#genBody .shared-head input').click(); return performance.now() - t; })()`);
-    await page.waitFor(`/Copy 2,000 files to this device/.test($('#genFoot .shared-copy').textContent) && /2,000 selected/.test($('#genBody .shared-head').textContent)`, 3000, 'all ticked');
-    assert(ms < 1500, `Select all took ${Math.round(ms)} ms`);
-    await page.evaluate(`$('#genFoot .shared-copy').click()`);
-    await page.waitFor(`__toasts.some(t => /Big PC is sending 2,000 files/.test(t))`, 15000, 'copied');
-    eq(copies, Array(20).fill(100), '20 copies of 100');
-    const toast = await page.evaluate(`__toasts.find(t => /Big PC is sending/.test(t))`);
-    assert(/left out: IMG_0000\.jpg \(in use\), .*, and 15 more/.test(toast), toast);
-    await page.evaluate(`$('#genDlg').close(); true`);
+    await page.waitFor(`serverHas('pc-files') && serverHas('files-send')`, 8000, 'the server offers it');
+    await page.evaluate(`(() => {
+      window.__calls = [];
+      const real = window.fetch;
+      const reply = o => Promise.resolve(new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      window.fetch = (u, o = {}) => {
+        const s = String(u).replace(location.origin, '').replace(/^\\//, '');
+        const files = /^api\\/devices\\/(winfake0000[12]|work-fake000001)\\/files(?:\\/(\\w+))?$/.exec(s);
+        if (!files && !/^api\\/file\\?name=/.test(s) && !/^api\\/items\\/fakeitem/.test(s)) return real(u, o);
+        const body = typeof o.body === 'string' ? JSON.parse(o.body) : null;
+        window.__calls.push({ s, m: o.method || 'GET', body });
+        if (/^api\\/file\\?name=/.test(s)) return reply({ id: 'fakeitem00000001', put: true });
+        if (/^api\\/items\\//.test(s)) return reply({ ok: true });
+        const [, dev, what = ''] = files;
+        if (!what) return reply(!body.share ? { shares: [{ id: 'a1b2c3d4', name: 'Downloads' }, { id: '00000043', name: 'Local Disk (C:)', drive: true }] }
+          : { share: body.share, name: body.share === '00000043' ? 'C:' : 'Downloads', path: body.path || '', entries: [{ n: 'Users', dir: true, m: Date.now() }, { n: 'report.txt', s: 12, m: Date.now() }], ...(dev !== 'work-fake000001' && { write: true }) });
+        if (what === 'put') return reply({ saved: 1, skipped: [] });
+        if (what === 'delete') return reply({ deleted: 1, skipped: [] });
+        if (what === 'send') return reply({ sending: 1, skipped: [], ticket: 'tkt' });
+        return reply({ name: body.to || body.name });
+      };
+      const can = { files: true, files2: true, write: true, stream: true };
+      window.__fakes = [{ id: 'winfake00001', name: 'Desk PC', platform: 'windows', online: true, lastSeen: Date.now(), can, status: {} },
+        { id: 'winfake00002', name: 'Laptop PC', platform: 'windows', online: true, lastSeen: Date.now(), can, status: {} }];
+      setDevices([...devices, ...window.__fakes]);
+      openSharedFolders(deviceById('winfake00001'));
+    })()`);
+    await page.waitFor(`$$('#filesDlg .fb-root').length === 2`, 8000, 'its places');
+    await page.evaluate(`$$('#filesDlg .fb-root')[0].click(); true`);
+    const labels = `[...$$('#filesDlg .fb-bar .small-btn')].map(b => b.getAttribute('aria-label')).join('|')`;
+    const press = async (what, expr) => assert(await page.evaluate(`(() => { const b = ${expr}; if (!b || b.disabled) return false; b.click(); return true; })()`), `no ${what} to press (${await page.evaluate(labels)})`);
+    await page.waitFor(`${labels} === 'Copy here|Send to…|Upload|New folder|New file|Rename|Delete'`, 8000, 'the toolbar of a folder it may change');
+    const fill = (value, button) => `(() => { const i = $('#genDlg input'); i.value = '${value}'; const b = [...$$('#genDlg button')].find(x => x.textContent.includes('${button}')); if (!b) return 'no ${button}: ' + [...$$('#genDlg button')].map(x => x.textContent).join('|'); b.click(); return true; })()`;
+    await press('New folder', `[...$$('#filesDlg .fb-bar button')].find(b => b.getAttribute('aria-label') === 'New folder')`);
+    await page.waitFor(`$('#genDlg').open && $('#genDlg input')?.value === 'New folder'`, 3000, 'its name asked');
+    eq(await page.evaluate(fill('Taxes', 'Make it')), true, 'Make it');
+    await page.waitFor(`__calls.some(c => /files\\/mkdir$/.test(c.s) && c.body.name === 'Taxes' && c.body.share === 'a1b2c3d4')`, 5000, 'mkdir');
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 2`, 5000, 'the folder again');
+    await page.evaluate(`fbPick('report.txt', 'only'); $('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true })); true`);
+    await page.waitFor(`$('#genDlg').open && $('#genDlg input')?.value === 'report.txt'`, 3000, 'F2: rename');
+    eq(await page.evaluate(fill('final.txt', 'Rename')), true, 'Rename');
+    await page.waitFor(`__calls.some(c => /files\\/rename$/.test(c.s) && c.body.name === 'report.txt' && c.body.to === 'final.txt')`, 5000, 'rename');
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 2 && !$('#genDlg').open`, 5000, 'the folder again');
+    await page.evaluate(`fbPick('report.txt', 'only'); $('#filesDlg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); true`);
+    await page.waitFor(`$('#confirmDlg')?.open || [...$$('dialog[open]')].some(d => /Recycle Bin/.test(d.textContent))`, 3000, 'the delete confirmation');
+    await page.evaluate(`(() => { const dlg = [...$$('dialog[open]')].find(d => /Recycle Bin/.test(d.textContent)); [...dlg.querySelectorAll('button')].find(b => b.textContent === 'Delete').click(); return true; })()`);
+    await page.waitFor(`__calls.some(c => /files\\/delete$/.test(c.s) && c.body.names[0] === 'report.txt')`, 5000, 'delete');
+    await page.waitFor(`__toasts.some(t => /1 item in Desk PC’s Recycle Bin/.test(t))`, 5000, 'its toast');
+    await page.evaluate(`fbUpload([new File(['hello'], 'hello.txt')]); true`);
+    await page.waitFor(`__calls.some(c => /files\\/put$/.test(c.s) && c.body.items[0] === 'fakeitem00000001') && __calls.some(c => /^api\\/items\\/fakeitem/.test(c.s) && c.m === 'DELETE')`, 8000, 'upload: put, then the item gone');
+    assert(await page.evaluate(`__calls.some(c => /^api\\/file\\?name=hello\\.txt&to=winfake00001&put=1$/.test(c.s))`), 'sent with put=1');
+    // Send to… another PC's folder
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 2`, 5000, 'the folder again');
+    // (the server's next device list takes the made-up PCs away again: back first)
+    await page.evaluate(`(() => { setDevices([...devices.filter(d => !d.id.startsWith('winfake')), ...window.__fakes]); fbPick('report.txt', 'only'); return true; })()`);
+    await press('Send to…', `[...$$('#filesDlg .fb-bar button')].find(b => b.getAttribute('aria-label') === 'Send to…')`);
+    await page.waitFor(`$('#genDlg').open && /Laptop PC/.test($('#genDlg .fb-dest').textContent)`, 5000, 'the PCs to send to');
+    await page.evaluate(`[...$$('#genDlg .fb-dest .fb-row')].find(b => /Laptop PC/.test(b.textContent)).click(); true`);
+    await page.waitFor(`[...$$('#genDlg .fb-dest .fb-row')].some(b => /Local Disk/.test(b.textContent))`, 5000, 'its places');
+    await page.evaluate(`[...$$('#genDlg .fb-dest .fb-row')].find(b => /Local Disk/.test(b.textContent)).click(); true`);
+    await page.waitFor(`[...$$('#genDlg .fb-dest .fb-row')].some(b => /Users/.test(b.textContent))`, 5000, 'a folder there');
+    await page.evaluate(`[...$$('#genDlg .fb-dest .fb-row')].find(b => /Users/.test(b.textContent)).click(); true`);
+    await page.waitFor(`!$('#genDlg .btn.primary').disabled`, 5000, 'Send here on');
+    await page.evaluate(`$('#genDlg .btn.primary').click(); true`);
+    await page.waitFor(`__calls.some(c => /winfake00001\\/files\\/send$/.test(c.s) && c.body.to.device === 'winfake00002' && c.body.to.share === '00000043' && c.body.to.path === 'Users' && c.body.names[0] === 'report.txt')`, 5000, 'sent');
+    await page.waitFor(`__toasts.some(t => /Desk PC is sending 1 item to Laptop PC/.test(t))`, 5000, 'its toast');
+    await page.evaluate(`onFilesSent({ ok: true, name: 'report.txt', to: 'Laptop PC' }); true`);
+    await page.waitFor(`__toasts.some(t => /report\\.txt is on Laptop PC now/.test(t))`, 3000, 'files-sent');
+    await page.evaluate(`$('#filesDlg').close(); true`);
+    // A work PC: no write in its answers, its toolbar all the same (its agent changes files as SYSTEM)
+    await page.evaluate(`setDevices([...devices, { id: 'work-fake000001', name: 'Front Desk', platform: 'work', work: true, online: true, lastSeen: Date.now(), can: { files: true, write: true }, status: {} }]); openSharedFolders(deviceById('work-fake000001')); true`);
+    await page.waitFor(`$$('#filesDlg .fb-root').length === 2`, 8000, 'the work PC');
+    await page.evaluate(`$$('#filesDlg .fb-root')[1].click(); true`);
+    await page.waitFor(`/Upload\\|New folder/.test(${labels})`, 8000, 'a work PC’s toolbar');
+    await page.evaluate(`$('#filesDlg').close(); true`);
     eq(page.errors, [], 'no page errors');
-    console.log(`    (Select all of 2,000: ${Math.round(ms)} ms)`);
   });
 
-  test('the shared folders page of its own (1.28.1, #files=, the Android app’s screen): only the folders, full screen; Back steps back inside; closing leaves the page; an offline PC says so', async ctx => {
+  test('Files alone (1.52, #files=, the Android app’s screen): the browser on its own page, full screen; Back steps back inside (a file over the list, a subfolder); closing leaves the page; an offline PC says so', async ctx => {
     const page = await ctx.signedIn({ width: 412, height: 860, mobile: true });
     const pc = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Page PC', 'windows', ctx.nextIp(), '1.20.0');
     const away = ctx.srv.device(`win${ctx.uid()}${ctx.uid()}`, 'Away PC', 'windows', ctx.nextIp(), '1.20.0');
@@ -670,25 +717,21 @@ export default function register(test) {
     ctx.defer(() => clearInterval(pump));
     await page.goto('about:blank');
     await page.goto(`${ctx.srv.base}/#files=${pc.id}`);
-    // Only the folders: its one shared folder straight away, the whole screen, nothing of the chat app
-    await page.waitFor(`document.documentElement.classList.contains('files-mode') && $('#genTitle')?.textContent === 'Page PC: Downloads' && $$('#genBody .shared-item').length === 2`, 10000, 'the folder');
-    const look = await page.evaluate(`(() => { const r = $('#genDlg').getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), iw: innerWidth, ih: innerHeight, app: getComputedStyle($('#app')).display, me: me.id }; })()`);
+    await page.waitFor(`document.documentElement.classList.contains('files-mode') && $('#filesDlg')?.open && $$('#filesDlg .fb-row').length === 2`, 10000, 'its one folder');
+    const look = await page.evaluate(`(() => { const r = $('#filesDlg').getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), iw: innerWidth, ih: innerHeight, app: getComputedStyle($('#app')).display }; })()`);
     assert(look.w === look.iw && look.h === look.ih && look.app === 'none', JSON.stringify(look));
-    // Back steps back inside: a subfolder to its folder, a file looked at to its folder; at the top, nothing (the app closes)
-    await page.evaluate(`$('#genBody .shared-item .shared-open').click(); true`);
-    await page.waitFor(`$('#genTitle').textContent === 'Page PC: Photos'`, 8000, 'the subfolder');
+    await page.evaluate(`[...$$('#filesDlg .fb-row')].find(r => r.dataset.rel === 'Photos').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); true`);
+    await page.waitFor(`/Photos/.test($('#filesDlg .fb-crumbs').textContent) && /beach/.test($('#filesDlg .fb-list').textContent)`, 8000, 'the subfolder');
     eq(await page.evaluate(`sharedBack()`), true, 'back from the subfolder');
-    await page.waitFor(`$('#genTitle').textContent === 'Page PC: Downloads' && $$('#genBody .shared-item').length === 2`, 8000, 'its folder');
-    await page.evaluate(`[...$$('#genBody .shared-item .shared-open')].find(b => /notes/.test(b.textContent)).click(); true`);
-    await page.waitFor(`/hello there/.test($('#genBody pre.file-preview')?.textContent || '')`, 8000, 'the file looked at');
+    await page.waitFor(`$$('#filesDlg .fb-row').length === 2 && !/Photos ›/.test($('#filesDlg .fb-crumbs').textContent)`, 8000, 'its folder');
+    await page.evaluate(`[...$$('#filesDlg .fb-row')].find(r => r.dataset.rel === 'notes.txt').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); true`);
+    await page.waitFor(`$('#filesDlg').classList.contains('full') && /hello there/.test($('#filesDlg .fb-pane pre')?.textContent || '')`, 8000, 'the file over the list');
     eq(await page.evaluate(`sharedBack()`), true, 'back from the file');
-    await page.waitFor(`$('#genTitle').textContent === 'Page PC: Downloads' && !sharedView.preview`, 3000, 'the folder again');
-    eq(await page.evaluate(`sharedBack()`), false, 'at the top: the app closes');
+    await page.waitFor(`!$('#filesDlg').classList.contains('full')`, 3000, 'the folder again');
+    eq(await page.evaluate(`sharedBack()`), false, 'at the top: the app closes the screen');
     eq(page.errors, [], 'no page errors');
-    // Closing the folders leaves the page (for Beam's own: the Android app closes its screen as it goes)
-    await page.evaluate(`$('#genDlg .dlg-head [data-close]').click(); true`);
-    await page.waitFor(`location.hash === '' && !document.documentElement.classList.contains('files-mode')`, 8000, 'left');
-    // A PC that's offline: said on the page, with Close
+    await page.evaluate(`$('#filesDlg .fb-close').click(); true`);
+    await page.waitFor(`location.hash === '' && !document.documentElement.classList.contains('files-mode')`, 8000, 'closing leaves the page');
     await page.goto('about:blank');
     await page.goto(`${ctx.srv.base}/#files=${away.id}`);
     await page.waitFor(`/Away PC is offline/.test($('#genBody')?.textContent || '') && $('#genDlg').open`, 10000, 'offline, said');
@@ -1027,73 +1070,6 @@ export default function register(test) {
     await page.waitFor(`[...document.querySelectorAll('#genFoot button')].some(b => /Restart or shut down/.test(b.textContent))`, 8000, 'the power button');
     await page.evaluate(`[...document.querySelectorAll('#genFoot button')].find(b => /Restart or shut down/.test(b.textContent)).click()`);
     await page.waitFor(`[...document.querySelectorAll('dialog[open] select option')].some(o => o.textContent === 'Lock the screen')`, 8000, 'its choices');
-    eq(page.errors, [], 'no page errors');
-  });
-
-  test('Work PC files (1.47): the work PC’s drives in the files window with its toolbar: New folder, New text file, Rename (one picked), Delete (to its Recycle Bin, confirmed), Upload (each file sent to it alone, then put in the folder, then the items gone)', async ctx => {
-    const page = await ctx.signedIn();
-    await page.waitFor(`serverHas('work-files') && serverHas('shared-folders')`, 8000, 'the server offers it');
-    const PC = 'work-fake000001';
-    await page.evaluate(`(() => {
-      window.__calls = [];
-      const real = window.fetch;
-      const reply = o => Promise.resolve(new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-      window.fetch = (u, o = {}) => {
-        const s = String(u).replace(location.origin, '').replace(/^\\//, '');
-        const files = /^api\\/devices\\/${PC}\\/files(?:\\/(\\w+))?$/.exec(s);
-        if (!files && !/^api\\/file\\?name=/.test(s) && !/^api\\/items\\/fakeitem/.test(s)) return real(u, o);
-        const body = typeof o.body === 'string' ? JSON.parse(o.body) : null;
-        window.__calls.push({ s, m: o.method || 'GET', body });
-        if (/^api\\/file\\?name=/.test(s)) return reply({ id: 'fakeitem00000001' });
-        if (/^api\\/items\\//.test(s)) return reply({ ok: true });
-        const what = files[1] || '';
-        if (!what) return reply(body.share ? { share: body.share, name: 'C:', path: body.path || '', entries: [{ n: 'Users', dir: true, m: Date.now() }, { n: 'report.txt', s: 12, m: Date.now() }] }
-          : { shares: [{ id: '00000043', name: 'Local Disk (C:)' }] });
-        if (what === 'put') return reply({ saved: 1, skipped: [] });
-        if (what === 'delete') return reply({ deleted: 1, skipped: [] });
-        return reply({ name: body.to || body.name });
-      };
-      setDevices([...devices, { id: '${PC}', name: 'Front Desk', platform: 'work', online: true, lastSeen: Date.now(), work: true, can: { files: true, write: true, power: true }, status: {} }]);
-      openSharedFolders(deviceById('${PC}'));
-    })()`);
-    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-work-row button')].map(b => b.textContent).join('|') === 'Upload files…|New folder…|New text file…|Rename…|Delete…'`, 8000, 'its toolbar');
-    eq(await page.evaluate(`$('#genTitle').textContent`), 'Front Desk: C:');
-    eq(await page.evaluate(`[...document.querySelectorAll('#genBody .shared-work-row button')].filter(b => b.disabled).map(b => b.textContent)`), ['Rename…', 'Delete…'], 'nothing picked yet');
-    const last = () => page.evaluate('window.__calls.at(-1)');
-    const click = text => page.evaluate(`[...document.querySelectorAll('#genBody button, dialog[open] button')].find(b => b.textContent === ${JSON.stringify(text)} && !b.disabled).click()`);
-    // New folder
-    await click('New folder…');
-    await page.waitFor(`!$('#genBody .shared-work-ask').hidden && $('#genBody .shared-work-name').value === 'New folder'`, 4000, 'its name asked');
-    await click('OK');
-    await page.waitFor(`window.__calls.some(c => /files\\/mkdir$/.test(c.s))`, 4000, 'mkdir asked');
-    eq((await page.evaluate(`window.__calls.find(c => /files\\/mkdir$/.test(c.s)).body`)), { share: '00000043', path: '', name: 'New folder' });
-    // Rename (one picked)
-    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].some(r => /report\\.txt/.test(r.textContent))`, 4000, 'the list again');
-    await page.evaluate(`(() => { const row = [...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].find(r => /report\\.txt/.test(r.textContent)); row.querySelector('input[type=checkbox]').click(); })()`);
-    await page.waitFor(`![...document.querySelectorAll('#genBody .shared-work-row button')].find(b => b.textContent === 'Rename…').disabled`, 4000, 'Rename for one');
-    await click('Rename…');
-    await page.evaluate(`(() => { const f = $('#genBody .shared-work-name'); f.value = 'report2.txt'; })()`);
-    await click('OK');
-    await page.waitFor(`window.__calls.some(c => /files\\/rename$/.test(c.s))`, 4000, 'rename asked');
-    eq((await page.evaluate(`window.__calls.find(c => /files\\/rename$/.test(c.s)).body`)), { share: '00000043', path: '', name: 'report.txt', to: 'report2.txt' });
-    // Upload: sent to it alone, put, the item gone
-    await page.evaluate(`uploadToWork([new File(['hi'], 'up.txt')])`);
-    await page.waitFor(`window.__calls.some(c => /^api\\/items\\/fakeitem/.test(c.s) && c.m === 'DELETE')`, 6000, 'the upload’s steps');
-    const steps = await page.evaluate(`window.__calls.filter(c => /^api\\/file\\?|files\\/put$|^api\\/items\\//.test(c.s)).map(c => [c.m, c.s.replace(/\\?.*/, ''), c.body])`);
-    eq(steps[0].slice(0, 2), ['PUT', 'api/file']);
-    eq(steps[1], ['POST', `api/devices/${PC}/files/put`, { share: '00000043', path: '', items: ['fakeitem00000001'] }]);
-    eq(steps[2].slice(0, 2), ['DELETE', 'api/items/fakeitem00000001']);
-    assert(await page.evaluate(`window.__calls.some(c => /^api\\/file\\?name=up\\.txt&to=${PC}$/.test(c.s))`), 'to the work PC alone');
-    // Delete (confirmed)
-    await page.waitFor(`[...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].some(r => /report\\.txt/.test(r.textContent))`, 4000, 'the list again');
-    await page.evaluate(`(() => { const row = [...document.querySelectorAll('#genBody .shared-list [role=listitem], #genBody .shared-list .shared-row')].find(r => /report\\.txt/.test(r.textContent)); row.querySelector('input[type=checkbox]').click(); })()`);
-    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/work-files.png`);
-    await click('Delete…');
-    await page.waitFor(`/Recycle Bin/.test(document.querySelector('dialog[open]')?.textContent || '')`, 4000, 'its confirmation');
-    await click('Delete');
-    await page.waitFor(`window.__calls.some(c => /files\\/delete$/.test(c.s))`, 4000, 'delete asked');
-    eq((await page.evaluate(`window.__calls.find(c => /files\\/delete$/.test(c.s)).body`)), { share: '00000043', path: '', names: ['report.txt'] });
-    void last;
     eq(page.errors, [], 'no page errors');
   });
 

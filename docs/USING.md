@@ -95,6 +95,17 @@
   switch for a device's health). The phone sends it every 5 minutes while Beam runs; its Beam: Settings → **Phone
   health** turns it off, and turns on Android's Usage access for **Apps used today** (how long each app was on screen
   and its data). Which app uses the battery, only the phone's own Settings → Battery → Battery usage says.
+- **Files on every PC** (Beam 1.52, the Windows app 1.40): a PC's Device info (or its menu) → **Files** opens its files
+  in a window of their own over Beam: its places down the side (the folders it shares with this device, and its drives
+  when this device may control that PC), a path you can click, back and forward, a list or pictures, sort, picking
+  (click, Ctrl, Shift, Ctrl+A, or the ticks), and a preview beside the list (Enter, or a double click, shows it over
+  the list; ← → step through): videos and music play from the PC, pictures zoom (the wheel, a pinch, dragging), texts
+  show whole (Show more), PDFs any size, and Word, Excel and PowerPoint files as PDFs made by Office on that PC (when
+  it's there and that Office app isn't open). On a PC this device may control: **Upload** (or drop files on the list),
+  **New folder**, **New file**, **Rename** (F2), **Delete** (to its Recycle Bin), never over an existing file; the PC
+  shows a notice. **Send to…** copies the picked files straight into a folder on another PC (never between two work
+  PCs): you see when each one is there. Who may: the devices remote control allows at that PC (turn remote control off
+  there and only its shared folders remain, read only).
 - **Shared folders** (Beam 1.26, the Windows app 1.18): copy files from another of your PCs without remoting in. At the
   PC, Settings → Control & sharing → **Shared folders…** chooses the folders, and for each one the devices that may see it
   (nothing until you add a folder; only there, never from another device, and not while the PC is being controlled).
@@ -446,8 +457,8 @@ Funnel). If your policy is still Tailscale's default (everyone reaches everythin
   - Launcher shortcuts.
   - Camera and photo picker in the composer.
   - Search.
-- **Shared folders** (Android app 1.15): long-press a PC's conversation (or Settings → Devices, that PC) → **Shared
-  folders**: the folders that PC shares with the phone, with everything the web page has (pictures, a look at a file,
+- **Files** (Android app 1.15; Beam 1.52: the new browser, everything above but Upload): long-press a PC's conversation
+  (or Settings → Devices, that PC) → **Files** (on older Beams: **Shared folders**): the folders that PC shares with the phone, with everything the web page has (pictures, a look at a file,
   search, sort, whole folders). Back steps back a folder; what you copy arrives in your conversation with that PC.
 - **Offline:** history, outbox and drafts work offline, and transfers survive network switches and restarts.
 - **Settings:** per-device mute and auto-copy, Wi-Fi-only downloads, server info, and battery exemption.

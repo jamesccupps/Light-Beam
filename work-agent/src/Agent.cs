@@ -80,10 +80,11 @@ namespace BeamWork
         }
 
         // (1.1) A body of its own (a file's stream: a work PC's files sent to a device).
-        public async Task<string> Send(HttpMethod method, string path, HttpContent content)
+        public async Task<string> Send(HttpMethod method, string path, HttpContent content, Dictionary<string, string> headers = null)
         {
             var req = Make(method, path, null);
             req.Content = content;
+            if (headers != null) foreach (var h in headers) req.Headers.TryAddWithoutValidation(h.Key, h.Value); // (1.5) a piece's X-Beam-Size
             using (var res = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, CancellationToken.None).ConfigureAwait(false))
             {
                 string text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -310,7 +311,7 @@ namespace BeamWork
                 case "command-run": case "command-stop": Commands.OnEvent(ev, d); break;
                 case "rc-request": Screen.OnRequest(this, d); break;
                 case "files-request": case "files-copy": case "files-search": case "files-preview": case "files-icons": case "files-thumbs":
-                case "files-put": case "files-mkdir": case "files-new": case "files-rename": case "files-delete": Files.OnEvent(this, ev, d); break; // (1.1)
+                case "files-put": case "files-mkdir": case "files-new": case "files-rename": case "files-delete": case "files-range": Files.OnEvent(this, ev, d); break; // (1.1; 1.5: range)
                 case "rc-end": Screen.OnEnd(d); break;
                 case "power": Power.OnEvent(this, d); break;
                 case "log-request": SendLog(d); break;

@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -384,6 +385,23 @@ namespace Beam
             return closing;
         }
 
+        // (1.40) A PC short on memory gives back the host kept warm (~150 MB; Robin Laptop at 98 % 2026-12-06). True if
+        // one was there. RemoteControl warms one again once there's room.
+        public static Task<bool> DropParked(string why)
+        {
+            if (!RcThread.Started) return Task.FromResult(false);
+            return RcThread.Run(() =>
+            {
+                var p = parked;
+                if (p == null) return false;
+                parked = null;
+                if (parkTimer != null) parkTimer.Stop();
+                Log.Write("Remote control: the capture host kept warm is closed (" + why + ")");
+                var ignored = p.CloseHere(false);
+                return true;
+            });
+        }
+
         // (1.12.4) The KVM uses this PC: a session's host stays parked after it.
         public static void KeepWarm()
         {
@@ -421,6 +439,37 @@ namespace Beam
                 }
             }
         }
+    }
+
+    // (1.40) How much of this PC's memory is free (Windows' own count: free + standby, what a program can have at once).
+    static class FreeMemory
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Status
+        {
+            public uint Length, Load;
+            public ulong TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GlobalMemoryStatusEx(ref Status m);
+
+        public static int TestPercent = -1; // tests: a made-up share free (0-100), -1 = this PC's own
+
+        // The share free (0-100) and the words for the log ("1.4 GB free of 15.7 GB"); false if Windows didn't say.
+        public static bool Read(out int percent, out string words)
+        {
+            percent = 100;
+            words = "";
+            var m = new Status();
+            m.Length = (uint)Marshal.SizeOf(typeof(Status));
+            if (!GlobalMemoryStatusEx(ref m) || m.TotalPhys == 0) return false;
+            percent = (int)(m.AvailPhys * 100 / m.TotalPhys);
+            words = Gb(m.AvailPhys) + " free of " + Gb(m.TotalPhys);
+            if (TestPercent >= 0) { percent = TestPercent; words = TestPercent + " % free (a test)"; }
+            return true;
+        }
+
+        static string Gb(ulong b) { return (b / 1073741824.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB"; }
     }
 
     // (1.12.1) The thread the capture hosts live on: an STA with its own message loop, started at the first session and

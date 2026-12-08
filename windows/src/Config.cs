@@ -82,6 +82,7 @@ namespace Beam
         public string TestAdminHelperRoot;     // tests (custom --config only, 1.22): the setup's "Program Files", store and policy as files here
         public bool TestNoWarmHost;            // tests (custom --config only, 1.25): no capture host kept warm for remote control
         public bool TestFakeCapture;           // tests (custom --config only, 1.37): the capture host shares Chromium's made-up screen
+        public int TestViewFailures;           // tests (custom --config only, 1.40): the viewer window's first starts fail with "Class not registered"
         public int WebViewReleaseSec = 180;    // the hidden messenger window's web view is released after this
         public string BadUpdateVersion;        // an update that failed its health check; skipped until a newer one
         public bool AutostartInitialized;      // "start with Windows" was set up once; the user owns it from then on
@@ -324,6 +325,7 @@ namespace Beam
                     c.TestAdminHelperRoot = Json.Str(d, "testAdminHelperRoot");
                     c.TestNoWarmHost = Json.Bool(d, "testNoWarmHost", false);
                     c.TestFakeCapture = Json.Bool(d, "testFakeCapture", false);
+                    c.TestViewFailures = (int)Math.Max(0, Math.Min(10, Json.Long(d, "testViewFailures", 0)));
                 }
                 c.WebViewReleaseSec = (int)Math.Max(5, Json.Long(d, "webViewReleaseSec", 180));
                 c.BadUpdateVersion = Json.Str(d, "badUpdateVersion");

@@ -50,6 +50,26 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// (1.52) A part of the app loaded the first time it's needed: index.html names it (and its styles) in a <template>,
+// so the server gives it its version; the first open stays small. Resolves once its script has run.
+const lazyScripts = new Map();
+function lazyScript(id, file) {
+  let p = lazyScripts.get(id);
+  if (!p) {
+    const tpl = $(`#${id}`)?.content;
+    for (const l of tpl?.querySelectorAll('link[rel="stylesheet"]') || []) document.head.append(el('link', { rel: 'stylesheet', href: l.getAttribute('href') }));
+    p = new Promise((ok, no) => {
+      const s = document.createElement('script');
+      s.src = tpl?.querySelector('script')?.getAttribute('src') || file;
+      s.onload = ok;
+      s.onerror = () => { lazyScripts.delete(id); no(new Error('Beam couldn’t load that part of the app: check the connection and try again')); };
+      document.head.append(s);
+    });
+    lazyScripts.set(id, p);
+  }
+  return p;
+}
+
 function icon(name, cls = 'i') {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', cls);

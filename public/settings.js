@@ -1231,3 +1231,20 @@ async function showPairingLink() {
     toast(friendlyError(err), { error: true });
   }
 }
+
+// Settings → Control & sharing (host mode, Beam for Windows 1.18): the folders shared from here and who sees each (chosen
+// only in the app's own window: Shared folders…). (1.52: from files.js, loaded on demand now)
+function sharedPcCard(s) {
+  if (!Array.isArray(s?.sharedFolders)) return null;
+  const list = s.sharedFolders;
+  return card('Shared folders',
+    cardInfo(list.length
+      ? 'The devices ticked for a folder can look in it and copy files from it. The devices that may control this PC see its drives too, and may change files here.'
+      : 'Nothing is shared: only the devices that may control this PC see its files (its drives).'),
+    ...list.map(f => el('div', { class: 'set-row set-share' }, el('span', { class: 'set-text' }, el('b', {}, f.name),
+      el('small', { class: 'muted block' }, f.path), el('small', { class: 'block' }, f.devices?.length ? `Seen from ${f.devices.join(', ')}` : 'No device yet')))),
+    hostHas('sharedFolders') && buttonRow(smallBtn('Shared folders…', async () => {
+      const r = await hostDo('sharedFolders');
+      if (r?.settings) { hostState.settings = r.settings; renderSettings(); }
+    }, { ic: 'folder' })));
+}

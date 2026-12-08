@@ -132,7 +132,7 @@ function deviceActions(d) {
   // (1.20) its Beam log, from anywhere (Beam for Windows 1.14+)
   if (can.log && d.online && d.id !== me.id && serverHas('device-logs')) acts.push({ label: 'Beam log', icon: 'file', action: () => showDeviceLog(d) });
   // (1.26) the folders it shares with this device (Beam for Windows 1.18+; chosen there): files.js
-  if (canBrowseShared(d)) acts.push({ label: d.platform === 'work' ? 'Files' : 'Shared folders', icon: 'folder', action: () => openSharedFolders(d) }); // (1.47: a work PC's whole drives)
+  if (canBrowseShared(d)) acts.push({ label: 'Files', icon: 'folder', action: () => openSharedFolders(d) }); // (1.52: every PC's) (1.47: a work PC's whole drives)
   // (1.32) a command on it (Beam for Windows 1.25+, "Allow commands too" on there): commands.js
   if (canRunCommandsOn(d)) acts.push({ label: 'Run a command', icon: 'terminal', action: () => openCommands(d) });
   // (1.46) a work PC's agent: restart, shut down, sign out, lock (work.js)
@@ -922,3 +922,10 @@ function rcPcCard(s) {
     mine.length > 0 && el('div', { class: 'set-row' }, ...mine.map(x => el('p', { class: 'rc-line small' }, icon('screen', 'i tiny'), el('span', {}, rcLineText(x)), ' · ',
       el('button', { class: 'linkish', type: 'button', onclick: () => endRcFromHere(x, { name: 'this PC' }) }, 'End')))));
 }
+
+// ---- (1.52) a PC's files: the browser is files.js (and files.css), loaded the first time it's opened
+const canBrowseShared = d => Boolean(d?.can?.files) && d.online && d.id !== me.id && serverHas('shared-folders');
+const withFiles = then => lazyScript('filesScript', 'files.js').then(then, err => toast(friendlyError(err), { error: true }));
+function openSharedFolders(d) { withFiles(() => openFiles(d)); }
+function startSharedPage(id) { withFiles(() => filesPage(id)); } // (#files=<PC id>: the Android app's Files screen)
+function sharedBack() { return typeof filesBack === 'function' ? filesBack() : false; } // (that screen's back button)

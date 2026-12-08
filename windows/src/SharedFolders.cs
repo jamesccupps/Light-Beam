@@ -28,6 +28,7 @@ namespace Beam
     {
         public string Id, Name, Path;
         public List<string> Devices = new List<string>(); // the devices that may see it
+        public bool Drive; // (1.40) one of this PC's drives, for a device that may control it (never saved)
 
         public static SharedFolder Parse(Dictionary<string, object> d)
         {
@@ -311,11 +312,12 @@ namespace Beam
             answer["id"] = id;
             try
             {
-                var mine = Visible(app, by);
+                var access = await AccessFor(app, d); // (1.40) the drives too, for a device that may control this PC
+                var mine = access.Shares;
                 if (share.Length == 0)
                 {
                     answer["ok"] = true;
-                    answer["shares"] = mine.Select(f => { var o = new Dictionary<string, object>(); o["id"] = f.Id; o["name"] = f.Name; return (object)o; }).ToArray();
+                    answer["shares"] = mine.Select(f => { var o = new Dictionary<string, object>(); o["id"] = f.Id; o["name"] = f.Name; if (f.Drive) o["drive"] = true; return (object)o; }).ToArray();
                     Log.Write("Shared folders: " + byName + " asked which folders it may see (" + mine.Count + ")");
                 }
                 else
@@ -342,6 +344,7 @@ namespace Beam
                             answer["share"] = f.Id;
                             answer["name"] = f.Name;
                             answer["path"] = norm;
+                            if (access.Full) answer["write"] = true; // (1.40) it may change files here
                             answer["entries"] = entries.Take(MaxEntries).Select(e =>
                             {
                                 var o = new Dictionary<string, object>();
@@ -374,7 +377,7 @@ namespace Beam
             answer["id"] = id;
             try
             {
-                var f = Visible(app, by).FirstOrDefault(x => x.Id == share);
+                var f = (await AccessFor(app, d)).Shares.FirstOrDefault(x => x.Id == share);
                 if (f == null || by == app.Me)
                 {
                     No(answer, "not-shared", "That folder isn't shared with " + byName);
@@ -406,9 +409,13 @@ namespace Beam
                     if (dir == null) No(answer, "not-found", "That folder isn't there");
                     else
                     {
-                        var to = new List<string> { by };
-                        int sending = paths.Count > 0 ? app.SendFiles(paths, to, false, "shared folder", null, false) : 0;
-                        if (folders.Count > 0) sending += app.SendFiles(folders, to, false, "shared folder", null, false, ZipShown);
+                        // (1.40, Beam 1.52) PC to PC: to another PC with the server's ticket (put into a folder there), else to the asker
+                        var dest = Json.Obj(Json.Get(d, "dest"));
+                        string destDevice = Json.Str(dest, "device"), ticket = Json.Str(dest, "ticket");
+                        bool toPc = Config.ValidId(destDevice) && destDevice != app.Me && !string.IsNullOrEmpty(ticket) && ticket.Length <= 64;
+                        var to = new List<string> { toPc ? destDevice : by };
+                        int sending = paths.Count > 0 ? app.SendFiles(paths, to, false, "shared folder", null, false, null, null, toPc ? ticket : null) : 0;
+                        if (folders.Count > 0) sending += app.SendFiles(folders, to, false, "shared folder", null, false, ZipShown, null, toPc ? ticket : null);
                         paths.AddRange(folders);
                         answer["ok"] = true;
                         answer["sending"] = sending;

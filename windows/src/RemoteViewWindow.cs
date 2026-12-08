@@ -29,6 +29,10 @@ namespace Beam
         public static readonly string[] Features = { "keyboardHook", "fullscreen", "rcFiles" };
         static Task<CoreWebView2Environment> environment;
         static bool clearOnOpen;   // signed out while the profile couldn't be deleted: the next window clears it first
+        static int testFailures = -1; // tests (1.40): starts left to fail as a runtime update makes them fail
+        // (1.40) Waits before each new try while Windows' web view runtime is changing (about a minute in all)
+        static readonly int[] RetrySec = { 2, 5, 10, 20, 30 };
+        bool starting;             // (1.40) EnsureWeb is under way (its tries included)
 
         readonly App app;
         readonly string device;
@@ -139,9 +143,59 @@ namespace Beam
 
         async void EnsureWeb()
         {
-            if (web != null) return;
-            try
+            if (web != null || starting) return;
+            starting = true; // (1.40: Control again while it waits to try again starts nothing more)
+            try { await StartWithRetries(); }
+            finally { starting = false; }
+        }
+
+        async Task StartWithRetries()
+        {
+            for (int attempt = 0; ; attempt++)
             {
+                Exception ex;
+                try
+                {
+                    await StartWeb(attempt);
+                    return;
+                }
+                catch (Exception e) { ex = e; }
+                // (1.40) Windows' web view runtime is changing (an update while Beam runs): the same start works a little
+                // later, so it tries again with a fresh start, the title saying so, before giving up with the message.
+                if (!IsDisposed && attempt < RetrySec.Length && WebHost.RuntimeChanging(ex))
+                {
+                    int wait = RetrySec[attempt];
+                    Log.Write("Remote view: Windows' web view isn't ready (" + ex.Message + "); trying again in " + wait + " s (" + (attempt + 1) + " of " + RetrySec.Length + ")");
+                    DropWeb();
+                    Text = deviceName + " · Beam (waiting for Windows' web view…)";
+                    await Task.Delay(wait * 1000);
+                    if (IsDisposed) return;
+                    continue;
+                }
+                if (IsDisposed) return;
+                Log.Error("Remote view", ex);
+                MessageBox.Show(this, "The remote control window couldn't start (" + ex.Message + ").", "Beam", MessageBoxButtons.OK, MessageBoxIcon.None);
+                Close();
+                return;
+            }
+        }
+
+        // (1.40) A start that failed: its web view goes, and the next one starts a fresh environment.
+        void DropWeb()
+        {
+            var w = web;
+            web = null;
+            core = null;
+            environment = null;
+            if (w == null) return;
+            try { Controls.Remove(w); w.Dispose(); } catch (Exception ex) { Log.Error("Remote view: removing a web view that didn't start", ex); }
+        }
+
+        async Task StartWeb(int attempt)
+        {
+            {
+                if (testFailures < 0) testFailures = app.Cfg.CustomPath ? app.Cfg.TestViewFailures : 0;
+                if (testFailures > 0) { testFailures--; throw new COMException("Class not registered (a test)", unchecked((int)0x80040154)); }
                 var env = await Environment(app.Cfg);
                 if (IsDisposed) return;
                 var w = new WebView2();
@@ -161,12 +215,11 @@ namespace Beam
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(IdentityScript());
                 await SetCookie();
                 core.Navigate(Origin + "/#remote=" + Uri.EscapeDataString(device) + (screen >= 0 ? "&screen=" + screen : ""));
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Remote view", ex);
-                MessageBox.Show(this, "The remote control window couldn't start (" + ex.Message + ").", "Beam", MessageBoxButtons.OK, MessageBoxIcon.None);
-                Close();
+                if (attempt > 0)
+                {
+                    Text = deviceName + " · Beam";
+                    Log.Write("Remote view: started on try " + (attempt + 1) + " (Windows' web view is ready)");
+                }
             }
         }
 

@@ -790,6 +790,12 @@ namespace Beam
                 case "files-search": // ...names in a folder and its subfolders
                     Shares.OnSearch(this, d);
                     break;
+                case "files-put": case "files-mkdir": case "files-new": case "files-rename": case "files-delete": // Beam 1.52: a device that may control this PC changes files
+                    Shares.OnWrite(this, name, d);
+                    break;
+                case "files-range": // ...and any device that may see a file reads it in pieces (a video, a whole text)
+                    Shares.OnRange(this, d);
+                    break;
                 case "upload": // a file still arriving (Beam 1.4 servers can already serve what has arrived)
                     OnUploadProgress(d);
                     break;
@@ -1063,7 +1069,7 @@ namespace Beam
         {
             if (!ServerHas("live-download") || !St.Initialized || !devicesLoaded) return;
             var it = Item.Parse(d);
-            if (it == null) return;
+            if (it == null || it.Put) return; // (1.40) to be put in a folder here: never saved by itself
             it.Kind = "file";
             // (1.37) A big file of a remote control viewer's drop or paste starts saving while it arrives too (into its
             // batch's folder, "Save files by themselves" or not).
@@ -2042,6 +2048,7 @@ namespace Beam
 
         void ReceiveFile(Item it)
         {
+            if (it.Put) return; // (1.40, Beam 1.52) sent to be put in a folder here: its files-put fetches it, nothing else
             if (TakeRemote(it)) return; // (1.37) a remote control viewer's drop or paste: RcFiles has it
             // ...or one of its files that came before the viewer named it (a small one can): held until it does, or the
             // batch ends (then received as any other)
@@ -2341,7 +2348,7 @@ namespace Beam
         // Files are uploaded natively (resumable, surviving restarts). Folders are zipped first. (1.18) mayDelete false:
         // never the outbox's delete-after-sending (a shared folder's copies: the original always stays). (1.20) zipper: how a
         // folder is zipped (a shared folder's: only what it shows), else Zip.Folder.
-        public int SendFiles(IEnumerable<string> paths, List<string> to, bool notify, string origin, Action<UploadJob> finished, bool mayDelete = true, Func<string, string, string> zipper = null, List<UploadJob> jobs = null)
+        public int SendFiles(IEnumerable<string> paths, List<string> to, bool notify, string origin, Action<UploadJob> finished, bool mayDelete = true, Func<string, string, string> zipper = null, List<UploadJob> jobs = null, string ticket = null)
         {
             int count = 0;
             foreach (var p in paths)
@@ -2357,6 +2364,7 @@ namespace Beam
                 job.NotifyWhenDone = notify;
                 job.Finished = finished;
                 job.Origin = origin;
+                job.Ticket = ticket; // (1.40) PC to PC: the server's ticket (the file is put into a folder there)
                 if (origin == "outbox") job.OutboxEntry = p;
                 Uploads.Add(job);
                 count++;
@@ -2364,6 +2372,7 @@ namespace Beam
                 {
                     job.SourceFolder = p;
                     job.Zipper = zipper;
+                    job.Folder = ticket != null; // (1.40) unpacked there
                     job.Name = FileUtil.SafeName(Path.GetFileName(p.TrimEnd('\\'))) + ".zip";
                     job.State = JobState.Preparing;
                     job.Status = "Zipping the folder…";

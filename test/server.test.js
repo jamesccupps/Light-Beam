@@ -2187,7 +2187,7 @@ test('QW-A: device status is stored, shown without MAC addresses, and validated'
     assert.equal(d.status.macs, undefined);
     // (1.17: + Tailscale's own view of the machine: the fake says nothing about Online or a key expiry)
     assert.deepEqual(d.tailscale, { name: 'gaming-pc', dns: 'gaming-pc.tail1234.ts.net', ip: '100.64.50.1', online: false, keyExpiry: null });
-    assert.deepEqual(d.can, { ring: true, wake: true, remoteDesktop: true, remoteControl: false, log: false, apps: false, files: false, files2: false, commands: false, collect: false });
+    assert.deepEqual(d.can, { ring: true, wake: true, remoteDesktop: true, remoteControl: false, log: false, apps: false, files: false, files2: false, write: false, commands: false, collect: false });
     assert.deepEqual(devs.find(x => x.id === 'phone000001').can, { ring: true, wake: false, remoteDesktop: false, remoteControl: false, log: false, apps: false, files: false, files2: false, commands: false, collect: false });
     // a partial report keeps the rest; null clears a field
     r = await put({ battery: null });
@@ -8818,6 +8818,26 @@ test('1.46 the work agent (BeamWork.exe, console + test mode): installs with an 
     assert.equal((await s.req('GET', `/api/file/${back.id}`, { headers: own })).body, 'hello from the work PC');
     r = await files('/delete', { share, path: rel, names: ['notes2.txt', 'nope.txt'] });
     assert.equal(r.json.deleted, 1, r.body);
+    // (1.52, the agent 1.5) A piece of a file; PC to PC: from the work PC into a folder on a Windows PC 1.40 the asker may
+    // control (here the asking laptop itself, which answers the put)
+    const piece = await s.req('GET', `/api/devices/${pc.id}/files/stream?share=${share}&path=${encodeURIComponent(rel)}&name=a.txt`, { headers: { ...own, Range: 'bytes=6-9' } });
+    assert.deepEqual([piece.status, piece.body, piece.headers['content-range']], [206, 'from', 'bytes 6-9/22'], piece.body);
+    const own140 = { ...own, 'X-Beam-App-Version': '1.40.0' };
+    assert.equal((await s.req('PUT', '/api/devices/me/status', { headers: json(own140), body: JSON.stringify({ remoteControl: true, locked: false }) })).status, 204);
+    const ownEv = await openEvents(s.port, own140);
+    try {
+      await ownEv.wait('hello');
+      const sendR = await post(s, `/api/devices/${pc.id}/files/send`, { share, path: rel, names: ['a.txt'], to: { device: 'ownlaptop01', share: '00000043', path: 'Inbox' } }, own140);
+      assert.deepEqual([sendR.status, sendR.json.sending], [200, 1], sendR.body);
+      const putAsk = (await ownEv.wait('files-put', undefined, 15000)).data;
+      assert.deepEqual([putAsk.share, putAsk.path, putAsk.by], ['00000043', 'Inbox', 'ownlaptop01']);
+      const sentItem = await s.req('GET', `/api/items/${putAsk.items[0]}`, { headers: own });
+      assert.deepEqual([sentItem.json.from, sentItem.json.put, sentItem.json.name], [pc.id, true, 'a.txt']);
+      assert.equal((await s.req('GET', `/api/file/${putAsk.items[0]}`, { headers: own })).body, 'hello from the work PC');
+      await s.req('POST', '/api/devices/me/files', { headers: json(own140), body: JSON.stringify({ id: putAsk.id, ok: true, saved: 1 }) });
+      const told = (await ownEv.wait('files-sent', undefined, 5000)).data;
+      assert.deepEqual([told.ok, told.from, told.name], [true, 'Security Desktop', 'a.txt']);
+    } finally { ownEv.close(); }
     assert.equal(r.json.skipped.length, 1);
     assert.ok(!fs.existsSync(path.join(scratch, 'notes2.txt')));
     assert.equal((await post(s, '/api/devices/ownlaptop01/files/mkdir', { share, path: rel, name: 'x' }, own)).status, 409, 'not a work PC');
@@ -8877,8 +8897,8 @@ test('1.50 the work agent 1.4 (console + test mode): collect answered as SYSTEM 
     assert.ok(pc, `it reports its sessions: ${out}`);
     // 1. its sessions: this PC's console (the test's own account signed in at it)
     assert.ok(pc.status.screens.some(x => x.console && x.state === 'active'), JSON.stringify(pc.status.screens));
-    await waitFor(() => /still runs the work agent 1\.4\.\d+: told again about 9\.9\.9/.test(s.out), 10000).catch(() => {});
-    assert.match(s.out, /Camera Server still runs the work agent 1\.4\.\d+: told again about 9\.9\.9/);
+    await waitFor(() => /still runs the work agent 1\.\d+\.\d+: told again about 9\.9\.9/.test(s.out), 10000).catch(() => {});
+    assert.match(s.out, /Camera Server still runs the work agent 1\.\d+\.\d+: told again about 9\.9\.9/);
     await waitFor(() => /Update: 9\.9\.9 is there/.test(out), 10000).catch(() => {});
     assert.match(out, /Update: 9\.9\.9 is there \(not installed while running in the console\)/);
     // 2. collect (read only)
@@ -8886,7 +8906,7 @@ test('1.50 the work agent 1.4 (console + test mode): collect answered as SYSTEM 
     const collect = body => post(s, `/api/devices/${pc.id}/collect`, body, own);
     r = await collect({ what: 'system' });
     assert.equal(r.status, 200, r.body);
-    assert.match(r.json.beam, /^work agent 1\.4\.\d+$/);
+    assert.match(r.json.beam, /^work agent 1\.\d+\.\d+$/);
     assert.ok(r.json.memory.total > 0 && r.json.disks.length > 0 && r.json.tz.name, r.body);
     r = await collect({ what: 'folders' });
     assert.ok(r.json.folders.some(f => f.name === 'Beam work agent logs'), r.body);
@@ -9047,6 +9067,127 @@ test('1.50 the work agent 1.4 (console + test mode): collect answered as SYSTEM 
     if (agent) agent.kill();
     await s.stop();
     await ts.close();
+  }
+});
+
+test('1.52 files on every PC: a Windows PC 1.40 that allows remote control hears the asker’s Tailscale facts with its files requests (drives and writes decided there), its write and drives passed on; writes need 1.40 and remote control, items to it with put=1; ranges relayed (a piece: 206; a whole file piece by piece; html as text; the type from the name); PC to PC through a ticket (the item put there, files-sent, then gone; a folder unpacked; a ticket only for its PC); nothing of the names in the log', async () => {
+  const t = await rcSetup('files152');
+  const evs = [];
+  try {
+    const { s, laptop, status } = t;
+    const pc = { ...t.pc, 'X-Beam-App-Version': '1.40.0' };
+    const other = { ...t.other, 'X-Beam-App-Version': '1.40.0' };
+    const dev = async id => (await s.req('GET', '/api/devices', { headers: laptop })).json.devices.find(d => d.id === id);
+    const info = (await s.req('GET', '/api/info', { headers: laptop })).json;
+    for (const f of ['pc-files', 'files-stream', 'files-send']) assert.ok(info.features.includes(f), f);
+    assert.equal((await status(pc, { locked: false })).status, 204);
+    assert.equal((await dev('rcdesk00001')).can.write, false, 'remote control off: no writes');
+    assert.equal((await status(pc, { remoteControl: true })).status, 204);
+    await status(other, { remoteControl: true, locked: false });
+    const d = await dev('rcdesk00001');
+    assert.deepEqual([d.can.write, d.can.stream], [true, true]);
+    const pcEv = await openEvents(s.port, pc), otherEv = await openEvents(s.port, other), lapEv = await openEvents(s.port, laptop);
+    evs.push(pcEv, otherEv, lapEv);
+    for (const e of evs) await e.wait('hello');
+    const seen = new Set();
+    const next = async (ev, name) => { const e = await ev.wait(name, x => !seen.has(x.id)); seen.add(e.data.id); return e.data; };
+    const answer = (h, body) => s.req('POST', '/api/devices/me/files', { headers: json(h), body: JSON.stringify(body) });
+    const ask = (route, body) => s.req('POST', `/api/devices/rcdesk00001/files${route}`, { headers: json(laptop), body: JSON.stringify(body) });
+    const piece = (id, size, body) => s.req('POST', `/api/devices/me/files/range?id=${id}`, { headers: { ...pc, 'X-Beam-Size': String(size), 'Content-Type': 'application/octet-stream' }, body });
+    // 1. The asker's Tailscale facts with each request; the drives and write come back
+    let pending = ask('', {});
+    let q = await next(pcEv, 'files-request');
+    assert.equal(q.by, 'rclaptop001');
+    assert.equal(q.viewer?.ip4, RC_NET.laptop.ip4, JSON.stringify(q));
+    await answer(pc, { id: q.id, ok: true, shares: [{ id: 'abcdef12', name: 'Downloads' }, { id: '00000043', name: 'Local Disk (C:)', drive: true }] });
+    let r = await pending;
+    assert.deepEqual(r.json.shares, [{ id: 'abcdef12', name: 'Downloads' }, { id: '00000043', name: 'Local Disk (C:)', drive: true }]);
+    pending = ask('', { share: '00000043', path: 'Users' });
+    q = await next(pcEv, 'files-request');
+    await answer(pc, { id: q.id, ok: true, share: '00000043', name: 'C:', path: 'Users', entries: [{ n: 'a.txt', s: 3, m: 1 }], write: true });
+    r = await pending;
+    assert.deepEqual([r.json.write, r.json.entries.length], [true, 1]);
+    // 2. Writes to a Windows PC: only items sent to it with put=1
+    const upload = (h, query, body = 'hey') => s.req('PUT', `/api/file?${query}`, { headers: { ...h, 'Content-Type': 'application/octet-stream' }, body });
+    let up = await upload(laptop, 'name=n.txt&to=rcdesk00001');
+    assert.equal(up.json.put, undefined);
+    r = await ask('/put', { share: '00000043', path: 'Users', items: [up.json.id] });
+    assert.deepEqual([r.status, r.json.reason], [400, 'item']);
+    up = await upload(laptop, 'name=n.txt&to=rcdesk00001&put=1');
+    assert.equal(up.json.put, true);
+    pending = ask('/put', { share: '00000043', path: 'Users', items: [up.json.id] });
+    q = await next(pcEv, 'files-put');
+    assert.ok(q.viewer, 'its Tailscale facts too');
+    await answer(pc, { id: q.id, ok: true, saved: 1, skipped: [] });
+    assert.equal((await pending).json.saved, 1);
+    // 3. Ranges
+    const stream = (n, h = laptop) => s.req('GET', `/api/devices/rcdesk00001/files/stream?share=00000043&path=Users&name=${encodeURIComponent(n)}`, { headers: h });
+    pending = stream('clip.mp4', { ...laptop, Range: 'bytes=4-' });
+    q = await next(pcEv, 'files-range');
+    assert.deepEqual([q.name, q.start, q.length, Boolean(q.viewer)], ['clip.mp4', 4, 2 * 1024 * 1024, true]);
+    assert.equal((await piece(q.id, 10, '456789')).status, 204);
+    r = await pending;
+    assert.deepEqual([r.status, r.headers['content-range'], r.headers['content-type'], r.body], [206, 'bytes 4-9/10', 'video/mp4', '456789']);
+    assert.equal(r.headers['accept-ranges'], 'bytes');
+    pending = stream('page.html');
+    q = await next(pcEv, 'files-range');
+    assert.equal(q.start, 0);
+    await piece(q.id, 10, '<b>h');
+    q = await next(pcEv, 'files-range');
+    assert.equal(q.start, 4, 'the next piece from where the last ended');
+    await piece(q.id, 10, 'i</b>!');
+    r = await pending;
+    assert.deepEqual([r.status, r.headers['content-type'], r.headers['x-content-type-options'], r.body], [200, 'text/plain', 'nosniff', '<b>hi</b>!']);
+    assert.match(r.headers['content-security-policy'], /sandbox/);
+    pending = stream('setup.exe', { ...laptop, Range: 'bytes=0-1' });
+    q = await next(pcEv, 'files-range');
+    assert.equal(q.length, 2);
+    await piece(q.id, 5, 'MZ');
+    r = await pending;
+    assert.equal(r.headers['content-type'], 'application/octet-stream');
+    assert.match(r.headers['content-disposition'], /^attachment/);
+    assert.equal((await piece('0000000000000000', 1, 'x')).status, 404, 'no such ask');
+    // 4. PC to PC: Desktop → Other PC
+    pending = ask('/send', { share: '00000043', path: 'Users', names: ['a.txt', 'Photos'], to: { device: 'rcother0001', share: '00000044', path: 'In' } });
+    q = await next(pcEv, 'files-copy');
+    assert.equal(q.dest.device, 'rcother0001');
+    const ticket = q.dest.ticket;
+    await answer(pc, { id: q.id, ok: true, sending: 2, skipped: [] });
+    r = await pending;
+    assert.deepEqual([r.status, r.json.sending, r.json.ticket], [200, 2, ticket]);
+    const stray = await upload(other, `name=x.txt&to=rcdesk00001&ticket=${ticket}`);
+    assert.equal(stray.json.ticket, undefined, 'a ticket only for the PC it was given to, to its target');
+    const sent = await upload(pc, `name=a.txt&to=rcother0001&ticket=${ticket}`, 'abc');
+    assert.deepEqual([sent.status, sent.json.put, sent.json.ticket], [201, true, ticket]);
+    q = await next(otherEv, 'files-put');
+    assert.deepEqual([q.share, q.path, q.items, q.by, Boolean(q.viewer), q.unzip], ['00000044', 'In', [sent.json.id], 'rclaptop001', true, undefined]);
+    await answer(other, { id: q.id, ok: true, saved: 1 });
+    let told = (await lapEv.wait('files-sent', x => x.name === 'a.txt')).data;
+    assert.deepEqual([told.ok, told.from, told.to], [true, 'Desktop', 'Other PC']);
+    await waitFor(async () => (await s.req('GET', `/api/items/${sent.json.id}`, { headers: laptop })).status === 404, 3000);
+    // a folder, through a resumable upload: unpacked there
+    const u = await s.req('POST', '/api/uploads', { headers: json(pc), body: JSON.stringify({ name: 'Photos.zip', size: 3, to: ['rcother0001'], ticket, folder: true }) });
+    assert.equal(u.status, 201, u.body);
+    const upEv = (await otherEv.wait('upload', x => x.id === u.json.id)).data;
+    assert.equal(upEv.put, true, 'the PC there doesn’t start saving it to Downloads');
+    const chunk = await s.req('PUT', `/api/uploads/${u.json.id}?offset=0`, { headers: { ...pc, 'Content-Type': 'application/octet-stream' }, body: 'zip' });
+    assert.equal(chunk.status, 201, chunk.body);
+    q = await next(otherEv, 'files-put');
+    assert.deepEqual(q.unzip, [u.json.id]);
+    await answer(other, { id: q.id, ok: false, reason: 'error', error: 'no room there' });
+    told = (await lapEv.wait('files-sent', x => x.name === 'Photos.zip')).data;
+    assert.deepEqual([told.ok, told.why], [false, 'no room there']);
+    // 5. An older Windows app: no writes, no ranges, no PC to PC from it
+    await status({ ...other, 'X-Beam-App-Version': '1.39.0' }, { remoteControl: true });
+    const o = await dev('rcother0001');
+    assert.deepEqual([o.can.write, o.can.stream], [false, undefined]);
+    r = await ask('/send', { share: '00000043', path: 'Users', names: ['a.txt'], to: { device: 'rcother0001', share: '00000044', path: 'In' } });
+    assert.deepEqual([r.status, r.json.reason], [409, 'not-work']);
+    const named = s.out.split('\n').filter(l => /clip\.mp4|page\.html/.test(l)); // (a file sent is logged as any send is)
+    assert.deepEqual(named, [], 'no names of files read in pieces in the log');
+  } finally {
+    for (const e of evs) e.close();
+    await t.stop();
   }
 });
 

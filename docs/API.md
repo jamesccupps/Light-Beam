@@ -887,6 +887,33 @@ inside AppData, Windows or Program Files.
 | `POST /api/devices/{id}/files/search` | **(1.28)** `{ "share", "path", "q" }` (1–100 characters) → `{ "results": [{ "p", "n", "dir"?, "s", "m" }], "more"? }`: names with `q` in them (case not counting) in that folder and every folder below it (`p`: the folder inside `path`); 300 at most, the PC stops after 50,000 entries or about 8 s (`more`) |
 | `POST /api/devices/me/files` | the PC's answer: `{ "id", "ok": true, … }` as above, or `{ "id", "ok": false, "reason", "error" }` (1 MB at most, **(1.28)** 16 MB while a preview from it is waited for; names cleaned of control and bidi characters) → `204`; `404` for a request that isn't for this device or timed out |
 
+**(1.52, Beam for Windows 1.40, the work agent 1.5) Files on every PC.** Features `pc-files`, `files-stream`, `files-send`.
+A request to a Windows PC 1.40 that allows remote control carries the asker's Tailscale facts (`viewer`: `ip`, `ip4`,
+`ip6`, `node`, `user`, `platform`, as a command's); the PC checks them as a remote control request (on its list, from the
+machine it was pinned to). An asker that passes sees the PC's drives too (shares with `"drive": true`, ids from the
+letter: `00000043` is C:) and a folder's answer says `"write": true`: it may change files there (put, mkdir, new,
+rename, delete: as a work PC's, below, to the Recycle Bin). Inside a drive the same rules as a shared folder (nothing
+hidden or system, no names starting with `.`, no links). Devices' `can.write` (a Windows PC 1.40 with remote control on;
+a work PC) and `can.stream` (a Windows PC 1.40; the work agent 1.5).
+- **Items and uploads with `put`** (`PUT /api/file?…&put=1`, `POST /api/uploads { …, put: true }`; only to one PC whose
+  files Beam can change): sent to be put into a folder there; its Beam app never saves them by themselves (`put` is in
+  the item, the `upload` event and its items). `/files/put` to a Windows PC takes only such items (`400 reason item`).
+- **`GET /api/devices/{id}/files/stream?share&path&name`**: the file in pieces. With `Range: bytes=a-b` (or `a-`): one
+  piece of 2 MB at most, `206` with `Content-Range`; without: the whole file, piece by piece (`200`). `Content-Type`
+  from the name (video, audio, pictures, PDF; text types as `text/plain`, html and svg too; anything else
+  `application/octet-stream` with `Content-Disposition: attachment`), `nosniff`, a sandboxing CSP (not on a PDF:
+  Chrome shows none sandboxed), `Accept-Ranges: bytes`, never cached. A cookie's request only from Beam's own page
+  (`Sec-Fetch-Site: same-origin`, else `403 csrf`). Each piece is a `files-range` `{ id, by, share, path, name, start,
+  length, viewer? }` to the PC, which POSTs the bytes to **`/api/devices/me/files/range?id=<ask>`** (raw, 4 MB at most,
+  `X-Beam-Size`: the file's size) or answers an error through `/api/devices/me/files`. 8 pieces may wait at once.
+- **`POST /api/devices/{id}/files/send { share, path, names, to: { device, share, path } }`**: PC to PC. The asker may
+  read them here and change files there (a work PC: a trusted, lasting sign-in; a Windows PC: its Tailscale facts,
+  kept with a ticket of 30 minutes and checked there); never between two work PCs (`409 work`). The PC hears
+  `files-copy` with `dest: { device, ticket }` and sends them to that PC (`?ticket=` / `ticket` on the upload, `folder`
+  for a folder's .zip: the items get `put`, `ticket`, `folder`); as each arrives the server asks that PC to put it
+  (`files-put` with `by` the asker, `unzip: [id]` for a folder: unpacked into a new folder of its name), the item goes,
+  and the asker hears **`files-sent`** `{ ticket, name, from, to, ok, saved, why? }`. → `{ sending, skipped, ticket }`.
+
 ### Beam for Linux (1.22)
 Feature `linux`. A Raspberry Pi (or another Linux computer that stays on) as a device of its own: the command-line client
 (`cli/beam.js`) run as a service, `beam agent`. `linux/build.mjs` makes it into `dist/beam-linux.js` (the client with

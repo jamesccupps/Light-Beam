@@ -12,6 +12,28 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.52.0 (2026-12-08): files on every PC, a better browser and previews
+
+**Versions:** server 1.52.0; the Windows app 1.40.0; the work agent 1.5.0; the Android app 1.28.0 and Beam for Linux
+1.9.0 unchanged (the Android app's Files screen shows the new browser).
+
+- **Files on every PC:** a device that may control a Windows PC (remote control's list, checked at that PC from the
+  asker's Tailscale facts) sees its drives next to its shared folders, and may change files there: upload (or drop),
+  new folder, new file, rename, delete to the Recycle Bin, never over an existing file. Other devices keep the shared
+  folders, read only.
+- **A window of its own:** places down the side, a clickable path, back and forward, list or pictures, sort, picking
+  with Ctrl and Shift, keys (Enter, Backspace, Delete, F2, Ctrl+A), and a preview beside the list. Loaded the first
+  time it's opened: the app's first open is 10 KB smaller.
+- **Real previews:** videos and music play from the PC with seeking, pictures zoom, whole texts, PDFs of any size
+  (`GET /api/devices/{id}/files/stream`, Range), Word/Excel/PowerPoint as PDFs made by Office on that PC.
+- **PC to PC:** Send to… copies picked files straight into a folder on another PC (`POST …/files/send`, a ticket,
+  `files-sent`); never between two work PCs.
+- The work agent 1.5: pieces of a file, sending to another PC, unpacking a folder sent from one; its own update
+  restarts no longer count as crashing services in its health.
+- **A busy PC (Windows 1.40):** the remote control window tries again for about a minute while Windows' web view
+  is updating itself (it used to say "Class not registered" and close); a PC short on memory (under 15 % free) gives
+  back the capture host it keeps ready for remote control (~150 MB) until 25 % is free again.
+
 ## 1.51.1 (2026-12-04): a work PC's picture stayed black
 
 **Versions:** the web app only (no server restart); the server stays 1.51.0, the work agent 1.4.1, the Windows app

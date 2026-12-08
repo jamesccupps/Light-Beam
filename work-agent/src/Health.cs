@@ -277,8 +277,12 @@ namespace BeamWork
                         else if (p == "Microsoft-Windows-Kernel-Power") unexpected++;
                         else if (p == "Service Control Manager")
                         {
-                            services++;
                             string sn = ServiceOf(e);
+                            // (1.5.0; the hub's chat: 9 "crashes" in a week on the camera server were this agent's own updates)
+                            // its own service isn't counted: each update ends it on purpose for Windows to start the new one, which
+                            // Windows records as an unexpected stop (an agent that really stops shows in Beam as the PC going offline)
+                            if (sn != null && (sn.Equals("Beam work agent", StringComparison.OrdinalIgnoreCase) || sn.Equals(Install.ServiceName, StringComparison.OrdinalIgnoreCase))) continue;
+                            services++;
                             if (sn != null) { int c; crashed.TryGetValue(sn, out c); crashed[sn] = c + 1; }
                         }
                     }

@@ -29,7 +29,6 @@
   <script src="signin.js" defer></script>
   <script src="settings.js" defer></script>
   <script src="devices.js" defer></script>
-  <script src="files.js" defer></script>
   <script src="apps.js" defer></script>
   <script src="phone.js" defer></script>
   <script src="extras.js" defer></script>
@@ -44,6 +43,7 @@
   <template id="viewerScript"><script src="remote.js"></script></template>
   <!-- (1.23) A Linux computer's viewer: app.js loads it only for #vnc=<device id> (a module, with noVNC) -->
   <template id="vncScript"><script type="module" src="vnc.js"></script></template>
+  <template id="filesScript"><script src="files.js"></script><link rel="stylesheet" href="files.css"></template>
   <template id="buildingScript"><script src="building.js"></script></template>
 </head>
 <body>

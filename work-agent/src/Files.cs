@@ -40,6 +40,7 @@ namespace BeamWork
                 catch (DirectoryNotFoundException) { answer = No("not-found", "That folder isn't there any more"); }
                 catch (IOException ex) { answer = No("error", ex.Message); }
                 catch (Exception ex) { Log.Error("files " + ev, ex); answer = No("error", "The work agent couldn't do that"); }
+                if (answer == null) return; // (1.5: a piece is its own answer)
                 answer["id"] = id;
                 try { await agent.Api.Call(HttpMethod.Post, "/api/devices/me/files", answer, 60, CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception ex) { Log.Write("Files: couldn't answer (" + Agent.Describe(ex) + ")"); }
@@ -69,6 +70,7 @@ namespace BeamWork
                 case "files-new": return Make(dir, Json.Str(d, "name"), false);
                 case "files-rename": return Rename(dir, Json.Str(d, "name"), Json.Str(d, "to"));
                 case "files-delete": return Delete(dir, Names(d));
+                case "files-range": return await Range(agent, d, dir).ConfigureAwait(false); // (1.5)
             }
             throw new Refused("error", "The work agent doesn't know that request");
         }
@@ -225,11 +227,40 @@ namespace BeamWork
             return a;
         }
 
+        // ---- (1.5, Beam 1.52) a piece of a file (a video played, a whole text): raw to the server, X-Beam-Size
+
+        static async Task<Dictionary<string, object>> Range(Agent agent, Dictionary<string, object> d, string dir)
+        {
+            var f = new FileInfo(Child(dir, Names(d).FirstOrDefault() ?? Json.Str(d, "name") ?? ""));
+            if (!f.Exists) throw new Refused("not-found", "It isn't there any more");
+            long start = Math.Max(0, Json.Long(d, "start", 0));
+            int length = (int)Math.Max(0, Math.Min(4L << 20, Json.Long(d, "length", 0)));
+            byte[] data;
+            long size;
+            using (var s = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                size = s.Length;
+                int n = (int)Math.Max(0, Math.Min(length, size - start));
+                data = new byte[n];
+                if (n > 0) { s.Seek(start, SeekOrigin.Begin); int got = 0, r; while (got < n && (r = s.Read(data, got, n - got)) > 0) got += r; if (got < n) Array.Resize(ref data, got); }
+            }
+            var headers = new Dictionary<string, string>();
+            headers["X-Beam-Size"] = size.ToString();
+            var content = new ByteArrayContent(data);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            await agent.Api.Send(HttpMethod.Post, "/api/devices/me/files/range?id=" + Uri.EscapeDataString(Json.Str(d, "id") ?? ""), content, headers).ConfigureAwait(false);
+            return null; // (answered with the piece itself)
+        }
+
         // ---- copying to the device that asked (as Beam items, as any file from this PC; a folder as a .zip)
 
         static Dictionary<string, object> Copy(Agent agent, Dictionary<string, object> d, string dir)
         {
             string to = Json.Str(d, "by");
+            // (1.5, Beam 1.52) PC to PC: to another PC with the server's ticket (put into a folder there)
+            var dest = Json.Obj(Json.Get(d, "dest"));
+            string ticket = Json.Str(dest, "ticket"), destDevice = Json.Str(dest, "device");
+            if (!string.IsNullOrEmpty(ticket) && ticket.Length <= 64 && !string.IsNullOrEmpty(destDevice) && destDevice.Length <= 64) to = destDevice; else ticket = null;
             var send = new List<string>();
             var skipped = new List<object>();
             foreach (string n in Names(d))
@@ -257,7 +288,7 @@ namespace BeamWork
                             file = zip;
                             name += ".zip";
                         }
-                        await Upload(agent, file, name, to).ConfigureAwait(false);
+                        await Upload(agent, file, name, to, ticket, zip != null).ConfigureAwait(false);
                     }
                     catch (Exception ex) { Log.Write("Files: one couldn't be sent (" + Agent.Describe(ex) + ")"); }
                     finally { if (zip != null) try { File.Delete(zip); } catch { } }
@@ -271,14 +302,15 @@ namespace BeamWork
 
         static object Skip(string n, string why) { var s = new Dictionary<string, object>(); s["n"] = n; s["why"] = why; return s; }
 
-        static async Task Upload(Agent agent, string file, string name, string to)
+        static async Task Upload(Agent agent, string file, string name, string to, string ticket = null, bool folder = false)
         {
             using (var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 var content = new StreamContent(s, 1 << 20);
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 content.Headers.ContentLength = s.Length;
-                await agent.Api.Send(HttpMethod.Put, "/api/file?name=" + Uri.EscapeDataString(name) + "&to=" + Uri.EscapeDataString(to), content).ConfigureAwait(false);
+                await agent.Api.Send(HttpMethod.Put, "/api/file?name=" + Uri.EscapeDataString(name) + "&to=" + Uri.EscapeDataString(to)
+                    + (ticket != null ? "&ticket=" + Uri.EscapeDataString(ticket) + (folder ? "&folder=1" : "") : ""), content).ConfigureAwait(false);
             }
         }
 
@@ -288,6 +320,7 @@ namespace BeamWork
         {
             if (!Directory.Exists(dir)) throw new Refused("not-found", "That folder isn't there any more");
             var items = (Json.Get(d, "items") as object[] ?? new object[0]).OfType<string>().ToList();
+            var unzip = new HashSet<string>((Json.Get(d, "unzip") as object[] ?? new object[0]).OfType<string>()); // (1.5) a folder from another PC
             int saved = 0;
             var skipped = new List<object>();
             foreach (string item in items)
@@ -297,6 +330,20 @@ namespace BeamWork
                 {
                     var meta = Json.ParseObject(await agent.Api.Call(HttpMethod.Get, "/api/items/" + item, null, 30, CancellationToken.None).ConfigureAwait(false));
                     name = SafeName(Json.Str(meta, "name") ?? "file");
+                    if (unzip.Contains(item) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && name.Length > 4)
+                    {
+                        string folder = Unique(Path.Combine(dir, name.Substring(0, name.Length - 4)));
+                        string zip = Path.Combine(dir, ".beam-put-" + item);
+                        try
+                        {
+                            await agent.Api.Download("/api/file/" + item, zip, CancellationToken.None).ConfigureAwait(false);
+                            Directory.CreateDirectory(folder);
+                            ZipFile.ExtractToDirectory(zip, folder); // (nothing outside it)
+                        }
+                        finally { try { File.Delete(zip); } catch { } }
+                        saved++;
+                        continue;
+                    }
                     string dest = Unique(Path.Combine(dir, name));
                     string part = dest + ".beam-part";
                     await agent.Api.Download("/api/file/" + item, part, CancellationToken.None).ConfigureAwait(false);

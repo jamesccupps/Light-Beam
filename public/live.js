@@ -95,6 +95,7 @@ function connect() {
   on('sites', onSitesEvent); // (1.31: the Sites list reads it again while open)
   on('inbox', onInboxEvent); // (1.33) the alerts inbox
   on('inbox-changed', onInboxChanged);
+  on('files-sent', d => { if (typeof onFilesSent === 'function') onFilesSent(d); }); // (1.52) PC to PC
   on('building', () => { if (typeof loadBuilding === 'function') loadBuilding(true); }); // (1.51) the Building row
   on('inbox-read', onInboxRead);
   on('hello', () => { if (alertsBox.loaded) loadInbox(); }); // (what came while the stream was away)

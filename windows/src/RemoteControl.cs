@@ -149,6 +149,11 @@ namespace Beam
                 warm.Tick += (s, e) => { warm.Stop(); warm.Dispose(); WarmHost("Beam started"); };
                 warm.Start();
             }
+            // (1.40) Memory, every minute: a PC short on it gives the warm capture host back (CheckMemory).
+            memoryTimer = new Timer();
+            memoryTimer.Interval = 60000;
+            memoryTimer.Tick += (s, e) => CheckMemory();
+            memoryTimer.Start();
             window = new RcWindow(this);
             RcPointer.Recover(app.Cfg); // (1.12.6) still hidden when Beam last stopped: shown again
             tick = new Timer();
@@ -635,6 +640,9 @@ namespace Beam
         void WarmHost(string why, bool again = false)
         {
             if (!app.Cfg.AllowRemoteControl || current != null || closing || app.Cfg.TestNoWarmHost) return;
+            string mem;
+            ReadMemory(out mem);
+            if (shortOnMemory) { Log.Write("Remote control: no capture host kept warm (" + why + "): this PC is short on memory (" + mem + ")"); return; }
             var layout = DesktopLayout.Current();
             var primary = layout.Primary;
             var warming = RcHost.Warm(app.Cfg, layout.SourceName(primary != null ? primary.Id : 0), app.DevTools);
@@ -652,6 +660,41 @@ namespace Beam
                     retry.Start();
                 });
             }, TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        // (1.40) A PC short on memory (under 15 % free) gives back the capture host kept warm (~150 MB; a session starts
+        // ~1 s slower without it); once there's room again (25 % free: a gap, so it doesn't come and go) one is warmed again.
+        // Robin Laptop, 2026-12-06: 98 % used at its peak, Windows compressing 2.2 GB.
+        Timer memoryTimer;
+        bool shortOnMemory;
+        const int ShortBelowPercent = 15, RoomAtPercent = 25;
+
+        // Reads this PC's memory and updates shortOnMemory; true if that changed.
+        bool ReadMemory(out string words)
+        {
+            int percent;
+            if (!FreeMemory.Read(out percent, out words)) return false;
+            bool was = shortOnMemory;
+            if (!was && percent < ShortBelowPercent) shortOnMemory = true;
+            else if (was && percent >= RoomAtPercent) shortOnMemory = false;
+            return shortOnMemory != was;
+        }
+
+        void CheckMemory()
+        {
+            if (closing || !app.Cfg.AllowRemoteControl) return;
+            string mem;
+            bool changed = ReadMemory(out mem);
+            if (shortOnMemory)
+            {
+                if (changed) Log.Write("Remote control: this PC is short on memory (" + mem + "): no capture host kept warm until there's room");
+                var ignored = RcHost.DropParked("this PC is short on memory");
+            }
+            else if (changed)
+            {
+                Log.Write("Remote control: this PC has room again (" + mem + ")");
+                if (current == null) WarmHost("memory has room again");
+            }
         }
 
         // The gate behind ScreenCaptureStarting: this session's capture host, the session going on, its banner up.
@@ -2015,6 +2058,13 @@ namespace Beam
                     break;
                 }
                 case "warm": WarmHost("test"); break;                            // (1.12.4) as 20 s after Beam starts
+                case "memory": // (1.40) memory:<percent free>|off, then the minute's check at once
+                {
+                    int pct;
+                    FreeMemory.TestPercent = int.TryParse(arg ?? "", out pct) ? Math.Max(0, Math.Min(100, pct)) : -1;
+                    CheckMemory();
+                    break;
+                }
                 case "pointerreveal": if (pointer != null) pointer.Reveal(); break; // (1.12.6) as this PC's own mouse moving
                 case "kvmback": KvmBack("test"); break;                        // (1.12) as the tray's "Back to …"
                 case "kvmbanner": KvmBanner(arg != "hide", "test"); break;      // kvmbanner:show|hide

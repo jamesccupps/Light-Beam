@@ -267,6 +267,8 @@ namespace Beam
         public string Mime;
         public string Origin;             // "send", "outbox", "clipboard", "page"… (for the log only)
         public string OutboxEntry;        // (1.23, the review's M26) the outbox entry it sends (a file, or the folder zipped into Path)
+        public string Ticket;             // (1.40, Beam 1.52) PC to PC: the server's ticket (not kept over a restart: then an ordinary send)
+        public bool Folder;               // ...a folder's .zip, unpacked there
         public List<string> To = new List<string>();
         public string UploadId;
         public long Offset;
@@ -641,6 +643,7 @@ namespace Beam
             body["size"] = job.Size;
             body["mime"] = job.Mime;
             body["to"] = job.To.ToArray();
+            if (job.Ticket != null) { body["ticket"] = job.Ticket; if (job.Folder) body["folder"] = true; } // (1.40)
             int w, h;
             if (Thumbnail.Dimensions(job.Path, out w, out h)) { body["w"] = w; body["h"] = h; }
             var d = Json.Obj(await api().Call(HttpMethod.Post, "/api/uploads", body, 60, ct).ConfigureAwait(false));

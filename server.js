@@ -1946,6 +1946,7 @@ const WORK_ROUTES = new Set([
   'speedDown', 'speedUp', 'speedResult', 'listItems', 'ackSome', 'getItem', 'getItemText', 'ackItem', 'getThumb', 'putThumb',
   'postText', 'postFile', 'getFile', 'createUpload', 'getUpload', 'putChunk', 'cancelUpload', 'events', 'pokeStream',
   'getUpdates', 'downloadApp',
+  'postDeviceFileRange', // (1.52) a work PC's pieces of a file
 ]);
 // Of those, the ones about one item (its id first in the path) or one upload: only its own.
 const WORK_ITEM_ROUTES = new Set(['getItem', 'getItemText', 'ackItem', 'getThumb', 'putThumb', 'getFile']);
@@ -3347,7 +3348,8 @@ function capabilitiesOf(device, ts = tailscaleOf(device)) {
     apps: canInstallApps(device), // (1.21) its Beam app installs Beam's apps (once allowed there)
     files: canShareFiles(device), // (1.26) its Beam app shares folders chosen there (shared folders)
     files2: canShareMore(device), // (1.28) ...with icons, thumbnails, previews, search and whole folders
-    ...(device.platform === 'work' && { write: canWriteFiles(device) }), // (1.47) a work PC's files: put, new, rename, delete
+    ...((device.platform === 'work' || device.platform === 'windows') && { write: canWriteFiles(device) }), // (1.47) a work PC's files: put, new, rename, delete; (1.52) a Windows PC's, for the devices that may control it
+    ...(canStream(device) && { stream: true }), // (1.52) its files read in pieces (GET …/files/stream), and sent to another PC
     commands: canRunCommands(device), // (1.32) its Beam app runs commands from the devices that may control it (on there)
     collect: canCollect(device), // (1.41) its Beam app answers read-only requests (logs, processes…), once allowed there
   };
@@ -5418,10 +5420,26 @@ const filesAsks = new Map(); // request id -> { target, by, event, done(answer) 
 // (1.47) A work PC's agent answers them too, with its drives as the roots (and writes: canWriteFiles).
 const canShareFiles = d => (d?.platform === 'work' && Boolean(d.rcMachine)) || (d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_MIN));
 const canShareMore = d => d?.platform === 'work' ? canShareFiles(d) : canShareFiles(d) && versionAtLeast(d.appVersion, sharesLib.APP_MORE);
-const canWriteFiles = d => d?.platform === 'work' && canShareFiles(d);
 
-// One request to the PC (`files-request`, `files-copy`, …) and its answer, or the error it gave. `more`: one of 1.28's.
-async function askFiles(req, url, id, event, fields, { more = false, wait = FILES_ANSWER_MS } = {}) {
+// (1.52) Files on every PC: a Windows PC (Beam for Windows 1.40) gives the devices that may control it its drives and
+// lets them change files there (the user, 2026-12-04: "I should be able to do that feature to all my computers, not just
+// work ones too"; who: remote control's devices). The PC decides: a request to it carries the asker's Tailscale facts
+// (`viewer`, as a command's), checked there as a remote control request is (RemoteControl.Vouch). None (an asker that
+// couldn't control it anyway): the folders chosen there only, read only, as before.
+const canWriteFiles = d => (d?.platform === 'work' && canShareFiles(d)) || (d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_WRITE) && rcAllowed(d));
+const canStream = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_WRITE)) || (d?.platform === 'work' && canShareFiles(d) && versionAtLeast(d.appVersion, sharesLib.AGENT_STREAM));
+async function filesViewer(req, url, me, target) {
+  if (target.platform !== 'windows' || !versionAtLeast(target.appVersion, sharesLib.APP_WRITE) || !rcAllowed(target)) return null;
+  if (rcViewerIneligible(req, url, me)) return null;
+  const you = await tailnetIdentity(machineOf(req));
+  if (!you || !rcOwnerOk(you.user)) return null;
+  const ip = clientIp(req);
+  return { ip: tailscale.isTailscaleIp(ip) ? ip : you.ip4 || you.ip6, ip4: you.ip4, ip6: you.ip6, node: you.node, user: you.user, platform: devices[me]?.platform || null };
+}
+
+// The checks before a request to the PC: { target, by, viewer }. `pending`: how many may wait at once (a video asks for
+// several ranges together).
+async function filesAskSetup(req, url, id, { more = false, pending = FILES_PENDING_MAX, event = null } = {}) {
   requireLasting(req, url, 'browse another device’s shared folders');
   if (!isTrusted(authOf(req))) throw notTrusted('browse another device’s shared folders');
   const target = targetDevice(id);
@@ -5431,9 +5449,14 @@ async function askFiles(req, url, id, event, fields, { more = false, wait = FILE
   if (!canShareFiles(target)) throw httpError(409, `${target.name} can’t share folders (that needs Beam for Windows ${sharesLib.APP_MIN} or later)`);
   if (more && !canShareMore(target)) throw httpError(409, `${target.name} needs Beam for Windows ${sharesLib.APP_MORE} or later for that`, { reason: 'old-app' });
   if (!isOnline(target.id)) throw httpError(409, `${target.name} is offline`);
-  if ([...filesAsks.values()].filter(a => a.target === target.id && a.by === by).length >= FILES_PENDING_MAX) {
+  if ([...filesAsks.values()].filter(a => a.target === target.id && a.by === by && (event === 'files-range') === (a.event === 'files-range')).length >= pending) {
     throw httpError(429, `${target.name} is still answering this device`);
   }
+  return { target, by, viewer: await filesViewer(req, url, by, target) };
+}
+
+// One request to the PC and its answer (or the error it gave, thrown).
+async function askPc(target, by, event, fields, wait) {
   const askId = crypto.randomBytes(8).toString('hex');
   const got = await new Promise(resolve => {
     const timer = setTimeout(() => resolve(null), wait);
@@ -5446,6 +5469,13 @@ async function askFiles(req, url, id, event, fields, { more = false, wait = FILE
     const status = got.reason === 'not-found' ? 404 : got.reason === 'no-preview' ? 415 : got.reason === 'busy' || got.reason === 'error' ? 409 : 403;
     throw httpError(status, got.error || `${target.name} said no`, { reason: got.reason });
   }
+  return got;
+}
+
+// One request to the PC (`files-request`, `files-copy`, …) and its answer, or the error it gave. `more`: one of 1.28's.
+async function askFiles(req, url, id, event, fields, { more = false, wait = FILES_ANSWER_MS } = {}) {
+  const { target, by, viewer } = await filesAskSetup(req, url, id, { more, event });
+  const got = await askPc(target, by, event, { ...fields, ...(viewer && { viewer }) }, wait);
   return { target, by, got };
 }
 
@@ -5463,7 +5493,7 @@ async function askDeviceFiles(req, res, [id], url) {
   const body = await filesBody(req, ['share', 'path'], true);
   const share = sharesLib.shareOf(body.share, false), path = sharesLib.pathOf(body.path);
   const { got } = await askFiles(req, url, id, 'files-request', { share, path });
-  const answer = share ? { share: got.share || share, name: got.name || '', path: got.path ?? path, entries: got.entries || [], ...(got.more && { more: true }) } : { shares: got.shares || [] };
+  const answer = share ? { share: got.share || share, name: got.name || '', path: got.path ?? path, entries: got.entries || [], ...(got.more && { more: true }), ...(got.write && { write: true }) } : { shares: got.shares || [] };
   send(res, 200, answer, { 'Cache-Control': 'no-store' });
 }
 
@@ -5532,7 +5562,7 @@ async function askDeviceFileSearch(req, res, [id], url) {
 
 function workWriteTarget(id) {
   const target = targetDevice(id);
-  if (!canWriteFiles(target)) throw httpError(409, `${target.name} isn’t a work PC whose files Beam can change`, { reason: 'not-work' });
+  if (!canWriteFiles(target)) throw httpError(409, target.platform === 'windows' ? `Beam can’t change files on ${target.name}: that needs Beam for Windows ${sharesLib.APP_WRITE} or later, with remote control on` : `${target.name} isn’t a PC whose files Beam can change`, { reason: 'not-work' });
   return target;
 }
 
@@ -5549,6 +5579,7 @@ async function askDeviceFilesPut(req, res, [id], url) {
   for (const i of body.items) {
     const item = findItem(i);
     if (!item || item.kind !== 'file' || item.from !== me || item.to?.length !== 1 || item.to[0] !== target.id) throw httpError(400, 'Each item must be a file this device sent to that PC alone', { reason: 'item' });
+    if (target.platform === 'windows' && !item.put) throw httpError(400, 'Each item must be sent with put=1 (a Windows PC saves the others to its Downloads)', { reason: 'item' });
   }
   const { got } = await askFiles(req, url, id, 'files-put', { share, path, items: body.items }, { wait: 10 * 60e3 });
   log.info(`${whoName(me)} put ${got.saved || 0} file${got.saved === 1 ? '' : 's'} on ${target.name}`);
@@ -5585,6 +5616,148 @@ async function askDeviceFilesDelete(req, res, [id], url) {
   const { got } = await askFiles(req, url, id, 'files-delete', { share, path, names }, { wait: 60e3 });
   log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} put ${got.saved || 0} item${got.saved === 1 ? '' : 's'} of ${target.name} in its Recycle Bin`);
   send(res, 200, { deleted: got.saved || 0, skipped: got.skipped || [] });
+}
+
+// ---- (1.52) a PC's file read in pieces (Range): a video or music played with seeking, a picture as it is, a whole text
+// or PDF. GET /api/devices/{id}/files/stream?share&path&name: with Range, one piece (2 MB at most: 206); without, the
+// whole file piece by piece (200). Each piece is a `files-range` { share, path, name, start, length } to the PC, which
+// POSTs its bytes to /api/devices/me/files/range?id=<ask> (X-Beam-Size: the file's size). The type comes from the name
+// (never html or svg: those as text; anything not in the list is a download), nosniff, sandboxed. A page's own request
+// only (Sec-Fetch-Site same-origin for a cookie's). The log counts, never a name.
+const FILES_RANGE_CHUNK = 2 * MB;
+const FILES_RANGE_MAX = 4 * MB;
+const FILES_RANGE_PENDING = 8;
+const STREAM_TYPES = {
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', weba: 'audio/webm',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon',
+  pdf: 'application/pdf',
+};
+const STREAM_TEXT = new Set(['txt', 'log', 'csv', 'tsv', 'ini', 'cfg', 'conf', 'json', 'xml', 'md', 'ps1', 'psm1', 'bat', 'cmd', 'reg', 'yml', 'yaml', 'sql',
+  'js', 'mjs', 'cjs', 'ts', 'py', 'cs', 'java', 'c', 'h', 'cpp', 'go', 'rs', 'rb', 'php', 'sh', 'html', 'htm', 'css', 'svg', 'toml', 'properties', 'env', 'srt', 'vtt', 'nfo', 'url']);
+function streamTypeOf(name) {
+  const ext = (/\.([a-z0-9]{1,10})$/i.exec(name)?.[1] || '').toLowerCase();
+  return STREAM_TYPES[ext] || (STREAM_TEXT.has(ext) ? 'text/plain' : null);
+}
+const STREAM_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox";
+
+async function streamDeviceFile(req, res, [id], url) {
+  const auth = authOf(req);
+  const site = req.headers['sec-fetch-site'];
+  if (auth.source === 'cookie' && site && site !== 'same-origin') throw httpError(403, 'Only Beam’s own pages may open a PC’s files', { reason: 'csrf' });
+  const share = sharesLib.shareOf(url.searchParams.get('share'), true), path = sharesLib.pathOf(url.searchParams.get('path') || '');
+  const [name] = sharesLib.namesOf([url.searchParams.get('name') || ''], 1);
+  const target = targetDevice(id);
+  if (!canStream(target)) throw httpError(409, `${target.name} needs a newer Beam app to open its files here`, { reason: 'old-app' });
+  const { by, viewer } = await filesAskSetup(req, url, id, { more: true, pending: FILES_RANGE_PENDING, event: 'files-range' });
+  const ask = (start, length) => askPc(target, by, 'files-range', { share, path, name, start, length, ...(viewer && { viewer }) }, FILES_PREVIEW_MS);
+  const type = streamTypeOf(name.split('/').pop());
+  const base = name.split('/').pop();
+  const headers = {
+    'Content-Type': type || 'application/octet-stream', 'Content-Disposition': contentDisposition(type ? 'inline' : 'attachment', base),
+    'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Accept-Ranges': 'bytes',
+    ...(type !== 'application/pdf' && { 'Content-Security-Policy': STREAM_CSP }), // (Chrome shows no sandboxed PDF)
+  };
+  logOnce(`stream ${by} ${target.id}`, `${nameOf(by)} opened a file on ${target.name} (a preview, a video or music)`, n => `${nameOf(by)} read ${n} more pieces of files on ${target.name}`);
+  const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || '').trim());
+  if (m) {
+    const start = Number(m[1]);
+    const end = m[2] ? Number(m[2]) : null;
+    if (!Number.isSafeInteger(start) || (end !== null && (!Number.isSafeInteger(end) || end < start))) return send(res, 416, '', { 'Content-Range': 'bytes */*' });
+    const got = await ask(start, Math.min(FILES_RANGE_CHUNK, end === null ? FILES_RANGE_CHUNK : end - start + 1));
+    if (start >= got.size && got.size > 0) return send(res, 416, '', { 'Content-Range': `bytes */${got.size}` });
+    const data = got.data || Buffer.alloc(0);
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${start + Math.max(0, data.length - 1)}/${got.size}`, 'Content-Length': data.length });
+    return res.end(data);
+  }
+  // The whole file, piece after piece (a page that left the request is a stop)
+  let got = await ask(0, FILES_RANGE_CHUNK);
+  const size = got.size;
+  res.writeHead(200, { ...headers, 'Content-Length': size });
+  let at = 0;
+  for (;;) {
+    const data = got.data || Buffer.alloc(0);
+    if (data.length && !res.write(data)) await new Promise(r => res.once('drain', r));
+    at += data.length;
+    if (at >= size || !data.length || res.destroyed) break;
+    try { got = await ask(at, FILES_RANGE_CHUNK); } catch { res.destroy(); return; }
+  }
+  res.end();
+}
+
+// POST /api/devices/me/files/range?id=<ask>: a PC's bytes for one of those (raw, 4 MB at most; X-Beam-Size).
+async function postDeviceFileRange(req, res, _m, url) {
+  const d = devices[deviceIdOf(req, url)];
+  if (!d) throw httpError(400, 'X-Beam-Device-Id is required');
+  const ask = filesAsks.get(url.searchParams.get('id') || '');
+  if (!ask || ask.target !== d.id || ask.event !== 'files-range') throw httpError(404, 'No such request (it may have timed out)');
+  const size = Number(req.headers['x-beam-size']);
+  if (!Number.isSafeInteger(size) || size < 0) throw httpError(400, 'X-Beam-Size must be the file’s size');
+  const data = await readBody(req, FILES_RANGE_MAX);
+  ask.done({ ok: true, data, size });
+  send(res, 204);
+}
+
+// ---- (1.52) PC to PC: POST /api/devices/{id}/files/send { share, path, names, to: { device, share, path } }: those files
+// from this PC straight into a folder on another, without the asking device in between. The asker may read them here and
+// change files there (a work PC: this sign-in; a Windows PC: its Tailscale facts, kept with the ticket and checked there
+// when they arrive). The PC sends them to the other with a ticket (items with `put`: not saved to Downloads there); each
+// one that arrives is put into the folder (`files-put`, a folder's .zip unpacked into a new folder), then the item goes.
+// The asker hears `files-sent` for each. Never between two work PCs (they send to nobody but a device that asked).
+const FILES_TICKET_MS = 30 * 60e3;
+const filesTickets = new Map(); // ticket -> { source, target, share, path, by, viewer, expires }
+const canSendOn = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, sharesLib.APP_WRITE)) || (d?.platform === 'work' && canShareFiles(d) && versionAtLeast(d.appVersion, sharesLib.AGENT_STREAM));
+
+function ticketFor(id, from, to) {
+  const t = typeof id === 'string' ? filesTickets.get(id) : null;
+  return t && t.expires > now() && t.source === from && to.length === 1 && to[0] === t.target ? t : null;
+}
+
+async function askDeviceFilesSend(req, res, [id], url) {
+  const body = await filesBody(req, ['share', 'path', 'names', 'to']);
+  const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path), names = sharesLib.namesOf(body.names);
+  const dest = body.to && typeof body.to === 'object' && !Array.isArray(body.to) ? body.to : null;
+  const target = dest && typeof dest.device === 'string' ? devices[resolveAlias(dest.device)] : null;
+  if (!target) throw httpError(400, 'to.device must be the PC to copy them to');
+  const source = targetDevice(id);
+  if (target.id === source.id) throw httpError(400, 'That’s the same PC: pick a folder on another one');
+  if (isWorkDevice(source.id) && isWorkDevice(target.id)) throw httpError(409, 'Work PCs don’t send files to each other: copy them through this device', { reason: 'work' });
+  if (!canSendOn(source)) throw httpError(409, `${source.name} needs a newer Beam app to send files to another PC`, { reason: 'old-app' });
+  if (!canWriteFiles(target)) throw httpError(409, `Beam can’t change files on ${target.name}${target.platform === 'windows' ? ` (that needs Beam for Windows ${sharesLib.APP_WRITE} or later, with remote control on)` : ''}`, { reason: 'not-work' });
+  if (!isOnline(target.id)) throw httpError(409, `${target.name} is offline`);
+  const toShare = sharesLib.shareOf(dest.share, true), toPath = sharesLib.pathOf(dest.path);
+  const me = resolveAlias(deviceIdOf(req, url) || '');
+  requireLasting(req, url, 'copy files between PCs');
+  if (!isTrusted(authOf(req))) throw notTrusted('copy files between PCs');
+  const viewer = await filesViewer(req, url, me, target);
+  if (target.platform === 'windows' && !viewer) throw httpError(403, `This device may not change files on ${target.name}: only the devices that may control it`, { reason: 'not-allowed' });
+  const ticket = crypto.randomBytes(9).toString('base64url');
+  filesTickets.set(ticket, { source: source.id, target: target.id, share: toShare, path: toPath, by: me, viewer, expires: now() + FILES_TICKET_MS });
+  for (const [k, t] of filesTickets) if (t.expires < now()) filesTickets.delete(k);
+  grantWork(source.id, target.id); // (a work PC may send them there)
+  let got;
+  try {
+    ({ got } = await askFiles(req, url, id, 'files-copy', { share, path, names, dest: { device: target.id, ticket } }));
+  } catch (err) { filesTickets.delete(ticket); throw err; }
+  log.info(`${nameOf(me)} copies ${got.sending || 0} item${got.sending === 1 ? '' : 's'} from ${source.name} to ${target.name}`);
+  send(res, 200, { sending: got.sending || 0, skipped: got.skipped || [], ticket });
+}
+
+// A ticket's file arrived at the other PC's Beam: put there, then the item goes; the asker hears how it went.
+async function putTicketed(item) {
+  const t = filesTickets.get(item.ticket);
+  const target = t && devices[t.target];
+  const done = () => removeItems(i => i.id === item.id);
+  if (!t || !target) return done();
+  let ok = false, saved = 0, why = null;
+  try {
+    const got = await askPc(target, t.by, 'files-put', { share: t.share, path: t.path, items: [item.id], ...(t.viewer && { viewer: t.viewer }), ...(item.folder && { unzip: [item.id] }) }, 10 * 60e3);
+    saved = got.saved || 0;
+    ok = saved > 0;
+    why = ok ? null : got.skipped?.[0]?.why || 'not saved';
+  } catch (err) { why = err.message; }
+  sendTo(new Set([t.by]), 'files-sent', { ticket: item.ticket, name: item.name, from: nameOf(t.source), to: target.name, ok, saved, ...(why && { why }) });
+  done();
 }
 
 async function postDeviceFiles(req, res, _m, url) {
@@ -8523,10 +8696,14 @@ async function postFile(req, res, _m, url) {
     await rmQuiet(dest);
     throw damaged(name, id, deviceIdOf(req, url), deviceNameOf(req, url));
   }
-  const item = newItem(req, url, { id, kind: 'file', name, size, mime: mimeFor(name, req.headers['content-type']), ...imageSize(url.searchParams.get('w'), url.searchParams.get('h')), sha256 }, to);
+  const ticket = ticketFor(url.searchParams.get('ticket'), resolveAlias(deviceIdOf(req, url) || ''), to); // (1.52) PC to PC
+  const put = Boolean(ticket) || (url.searchParams.get('put') === '1' && to.length === 1 && canWriteFiles(devices[to[0]])); // (1.52) to be put in a folder there
+  const item = newItem(req, url, { id, kind: 'file', name, size, mime: mimeFor(name, req.headers['content-type']), ...imageSize(url.searchParams.get('w'), url.searchParams.get('h')), sha256,
+    ...(put && { put: true }), ...(ticket && { ticket: url.searchParams.get('ticket'), ...(url.searchParams.get('folder') === '1' && { folder: true }) }) }, to);
   addItem(item);
   await saved();
   send(res, 201, publicItem(item));
+  if (item.ticket) putTicketed(item).catch(() => {});
 }
 
 function fileNameFrom(req, url) {
@@ -8647,7 +8824,7 @@ function uploadInfo(u) {
   return { id: u.id, name: u.name, size: u.size, offset: u.offset, received: Math.max(u.offset, u.received || 0), chunkSize: CHUNK_SIZE, maxChunkSize: MAX_CHUNK };
 }
 
-const uploadEvent = (u, offset = u.offset) => ({ id: u.id, name: u.name, size: u.size, offset, mime: u.mime, from: u.from, device: u.device, to: u.to });
+const uploadEvent = (u, offset = u.offset) => ({ id: u.id, name: u.name, size: u.size, offset, mime: u.mime, from: u.from, device: u.device, to: u.to, ...(u.put && { put: true }) });
 
 // (1.40, the 2026-11-21 audit's F1) Every upload's SHA-256, kept while its bytes are written (no second read of the
 // file): `hash` holds its first `hashed` bytes (a chunk that breaks off still writes, and hashes, all it got). When
@@ -8701,6 +8878,8 @@ async function createUpload(req, res, _m, url) {
   const expect = senderSha(body.sha256); // (1.40)
   await ensureSpace(size);
   const name = sanitizeName(body.name);
+  const ticket = ticketFor(body.ticket, resolveAlias(deviceIdOf(req, url) || ''), to) ? body.ticket : null; // (1.52) PC to PC
+  const put = Boolean(ticket) || (body.put === true && to.length === 1 && canWriteFiles(devices[to[0]]));
   const upload = {
     id: newId(),
     name,
@@ -8708,6 +8887,7 @@ async function createUpload(req, res, _m, url) {
     mime: mimeFor(name, body.mime),
     ...imageSize(body.w, body.h),
     ...(expect && { expect }),
+    ...(put && { put: true }), ...(ticket && { ticket, ...(body.folder === true && { folder: true }) }),
     to,
     from: deviceIdOf(req, url),
     device: deviceNameOf(req, url) || nameOf(deviceIdOf(req, url)) || 'Unknown device',
@@ -8852,7 +9032,8 @@ async function putChunk(req, res, [id], url) {
     await fsp.rename(uploadPaths(id).part, filePath(id));
     uploads.delete(id);
     const { name, size, mime, w, h, from, device, to } = upload;
-    const item = { id, kind: 'file', name, size, mime, ...(w && { w, h }), ...(sha256 && { sha256 }), from, device, to, delivered: {}, ts: now() };
+    const item = { id, kind: 'file', name, size, mime, ...(w && { w, h }), ...(sha256 && { sha256 }), from, device, to, delivered: {}, ts: now(),
+      ...(upload.put && { put: true }), ...(upload.ticket && { ticket: upload.ticket, ...(upload.folder && { folder: true }) }) }; // (1.52)
     if (size >= BIG_TRANSFER && upload.started) {
       log.info(`Upload finished: "${cutText(name, 80)}" [${shortId(id)}] in ${durationText(now() - upload.started)} (average ${speedText(size, now() - upload.started)})`);
     }
@@ -8865,6 +9046,7 @@ async function putChunk(req, res, [id], url) {
     await saved();
     await rmQuiet(uploadPaths(id).meta);
     send(res, 201, { done: true, item: publicItem(item) });
+    if (item.ticket) putTicketed(item).catch(() => {}); // (1.52) PC to PC
   } finally {
     upload.busy = false;
     upload.activeReq = null;
@@ -9616,6 +9798,9 @@ const FEATURES = [
   'work-collect', // (1.50.0: collect from a work PC (the work agent 1.4, always answered))
   'work-apps', // (1.50.0: apps on a work PC (the work agent 1.4: for every user, as SYSTEM); a work sign-in sees only the apps asked of it)
   'work-files', // (1.47.0: a work PC's files: its drives through shared folders' requests, and POST /api/devices/{id}/files/put|mkdir|new|rename|delete, can.write)
+  'pc-files', // (1.52.0: a Windows PC's drives and writes for the devices that may control it (Beam for Windows 1.40; `viewer` in its files requests, `write` and shares' `drive` in its answers), items and uploads with `put`)
+  'files-stream', // (1.52.0: GET /api/devices/{id}/files/stream (Range), `files-range`, POST /api/devices/me/files/range, can.stream)
+  'files-send', // (1.52.0: POST /api/devices/{id}/files/send (PC to PC: a ticket, `files-sent`), items' `ticket`/`folder`)
   'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
@@ -11063,6 +11248,7 @@ const routes = [
   ['GET', `/api/commands/${ID}`, watchCommand],
   ['POST', `/api/commands/${ID}/stop`, stopCommand],
   ['POST', '/api/devices/me/files', postDeviceFiles], // (1.26) shared folders
+  ['POST', '/api/devices/me/files/range', postDeviceFileRange], // (1.52) a PC's piece of a file
   ['POST', `/api/devices/${DEV}/files`, askDeviceFiles],
   ['POST', `/api/devices/${DEV}/files/copy`, askDeviceFilesCopy],
   ['POST', `/api/devices/${DEV}/files/icons`, askDeviceFileIcons], // (1.28)
@@ -11070,6 +11256,8 @@ const routes = [
   ['POST', `/api/devices/${DEV}/files/preview`, askDeviceFilePreview],
   ['POST', `/api/devices/${DEV}/files/search`, askDeviceFileSearch],
   ['POST', `/api/devices/${DEV}/files/put`, askDeviceFilesPut], // (1.47) a work PC's files
+  ['GET', `/api/devices/${DEV}/files/stream`, streamDeviceFile], // (1.52) a PC's file in pieces (Range)
+  ['POST', `/api/devices/${DEV}/files/send`, askDeviceFilesSend], // (1.52) PC to PC
   ['POST', `/api/devices/${DEV}/files/(mkdir|new)`, askDeviceFilesMake],
   ['POST', `/api/devices/${DEV}/files/rename`, askDeviceFilesRename],
   ['POST', `/api/devices/${DEV}/files/delete`, askDeviceFilesDelete],
