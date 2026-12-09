@@ -256,8 +256,10 @@ namespace Beam
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += (s, e) => Log.Write("UI error: " + e.Exception);
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => { Log.Write("Fatal: " + e.ExceptionObject); RcPointer.Emergency(); FileWriter.FlushAll(); Log.Flush(); }; // (1.12.6: the pointer back; 1.17.3: what's queued)
+            // (1.41) Both count among Beam's own problems (Problems.cs); a fatal one's count waits for the next start.
+            Application.ThreadException += (s, e) => { Log.Write("UI error: " + e.Exception); Problems.FromError("UI error", e.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => { Log.Write("Fatal: " + e.ExceptionObject); Problems.FromError("Fatal", e.ExceptionObject as Exception); Problems.Keep(); RcPointer.Emergency(); FileWriter.FlushAll(); Log.Flush(); }; // (1.12.6: the pointer back; 1.17.3: what's queued)
+            Problems.Restore(); // (1.41) a fatal error's count from the last run
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, e) => { Log.Error("Task", e.Exception); e.SetObserved(); };
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 

@@ -2468,10 +2468,10 @@ test('QW-E: battery and storage alerts fire once and re-arm; settings; alerts.js
     assert.equal(JSON.parse(fs.readFileSync(path.join(s.data, 'alerts.json'), 'utf8')).length, 4);
     // settings
     let r = await s.req('GET', '/api/settings', { headers: desk });
-    assert.deepEqual(r.json.alerts, { battery: true, storage: true, serverDisk: true, tailscaleKey: true, powerLoss: true, setup: true, hardware: true, down: true, health: true, offline: [] });
+    assert.deepEqual(r.json.alerts, { battery: true, storage: true, serverDisk: true, tailscaleKey: true, powerLoss: true, setup: true, hardware: true, down: true, health: true, problems: true, offline: [] });
     r = await s.req('PATCH', '/api/settings', { headers: json(desk), body: JSON.stringify({ alerts: { battery: false } }) });
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json.alerts, { battery: false, storage: true, serverDisk: true, tailscaleKey: true, powerLoss: true, setup: true, hardware: true, down: true, health: true, offline: [] }, 'partial changes keep the rest');
+    assert.deepEqual(r.json.alerts, { battery: false, storage: true, serverDisk: true, tailscaleKey: true, powerLoss: true, setup: true, hardware: true, down: true, health: true, problems: true, offline: [] }, 'partial changes keep the rest');
     for (const bad of [{ alerts: { battery: 'no' } }, { alerts: { nope: true } }, { alerts: { offline: 'phone' } }, { alerts: [] }]) {
       assert.equal((await s.req('PATCH', '/api/settings', { headers: json(desk), body: JSON.stringify(bad) })).status, 400, JSON.stringify(bad));
     }
@@ -3080,6 +3080,135 @@ test('1.20 a PC’s log from anywhere: asked through the server, answered by the
     st.close();
   } finally { await s.stop(); }
 });
+
+test('1.53 Beam’s own problems: each app’s errors by kind for 14 days, a new kind or a burst alerts (3 a device a day, then one saying so), the server’s own errors too, cleared by hand; Android 1.29 sends its log', async () => {
+  // The counting itself (lib/problems.js)
+  const P = require(path.join(ROOT, 'lib', 'problems.js'));
+  const t0 = new Date(2026, 11, 8, 12).getTime();
+  const DAY = 86400e3;
+  assert.equal(P.normalizeKind('Catch-up:  ApiException 404\u2028at deadbeef12'), 'Catch-up: ApiException N at H');
+  for (const bad of [{}, { problems: 'x' }, { problems: [{ kind: '', count: 1 }] }, { problems: [{ kind: 'x', count: 0 }] }, { problems: [{ kind: 'x', count: 1.5 }] },
+    { problems: [{ kind: 'x', count: 1, sample: 3 }] }, { problems: Array.from({ length: 51 }, () => ({ kind: 'x', count: 1 })) }]) {
+    assert.throws(() => P.parseReport(bad, t0), /Expected/, JSON.stringify(bad).slice(0, 80));
+  }
+  let list = P.parseReport({ problems: [{ kind: 'Update: IOException', count: 2, sample: 'disk\nfull', at: t0 + 3600e3 }] }, t0);
+  assert.deepEqual(list, [{ kind: 'Update: IOException', count: 2, sample: 'disk full', at: t0 }], 'one line; a time ahead counts as now');
+  let r = P.addReport(null, list, t0);
+  assert.deepEqual([r.added, r.bursts], [['Update: IOException'], []]);
+  assert.deepEqual([P.addReport(r.entry, list, t0).added, P.addReport(r.entry, list, t0).bursts], [[], []], 'known: no alert');
+  // 2 a day for 5 days, then 40 today: a burst, said once a day
+  let e = P.emptyEntry();
+  for (let i = 5; i >= 1; i--) e = P.addReport(e, [{ kind: 'K', count: 2, sample: '', at: t0 - i * DAY }], t0 - i * DAY).entry;
+  r = P.addReport(e, [{ kind: 'K', count: 29, sample: '', at: t0 }], t0);
+  assert.deepEqual(r.bursts, [], '29 today: under 30');
+  r = P.addReport(r.entry, [{ kind: 'K', count: 11, sample: '', at: t0 }], t0);
+  assert.deepEqual(r.bursts, ['K'], '40 today, 20 times its usual 2');
+  const sum = P.summarize(r.entry, t0);
+  assert.deepEqual(pick(sum[0], ['kind', 'total', 'today']), { kind: 'K', total: 50, today: 40 });
+  assert.equal(sum[0].days.length, 6);
+  assert.deepEqual(P.addReport(r.entry, [{ kind: 'K', count: 50, sample: '', at: t0 }], t0).bursts, [], 'once a day');
+  // 14 days kept: a kind not seen since then is gone, and new again
+  r = P.addReport(r.entry, [{ kind: 'K', count: 1, sample: '', at: t0 + 20 * DAY }], t0 + 20 * DAY);
+  assert.deepEqual(r.added, ['K']);
+  assert.equal(P.summarize(r.entry, t0 + 20 * DAY)[0].total, 1);
+  // 3 alerts a device a day, then one saying so, then none until tomorrow
+  e = P.emptyEntry();
+  assert.deepEqual([1, 2, 3, 4, 5].map(() => P.takeAlert(e, t0)), ['yes', 'yes', 'yes', 'last', 'no']);
+  assert.equal(P.takeAlert(e, t0 + DAY), 'yes');
+  // a bad file: what's readable stays
+  const v = P.validate({ devices: { short: { kinds: {} }, shoppc00153: { kinds: { A: { first: 1, last: 2, days: { '2026-12-08': 3, bad: 1 } }, B: { first: 1 } } } }, server: 7 }, id => id.length >= 8);
+  assert.deepEqual(v, { devices: { shoppc00153: { kinds: { A: { first: 1, last: 2, days: { '2026-12-08': 3 } } } } }, server: { kinds: {} } });
+
+  // The server: an app's report, the alerts, the list, clearing; the server's own error (a test one at its start)
+  const s = await startServer('problems153', 8797, { env: { BEAM_TEST_LOG_ERROR: 'more is not a function' } });
+  try {
+    const K = s.key;
+    const shop = app(K, 'shoppc00153', 'Shop Desktop', 'windows', { 'X-Beam-App-Version': '1.41.0', ...from('100.64.53.2') });
+    const phone = app(K, 'phone000153', 'Robin Phone', 'android', { 'X-Beam-App-Version': '1.29.0', ...from('100.64.53.3') });
+    const oldPhone = app(K, 'oldphone153', 'Old Phone', 'android', { 'X-Beam-App-Version': '1.28.0', ...from('100.64.53.4') });
+    const browser = app(K, 'browser0153', 'Chrome', 'web');
+    for (const h of [shop, phone, oldPhone, browser]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    assert.ok((await s.req('GET', '/api/info', { headers: shop })).json.features.includes('problems'));
+    const alerts = async () => (await s.req('GET', '/api/alerts', { headers: shop })).json.alerts.filter(a => a.kind === 'problems');
+    await waitFor(async () => (await alerts()).length === 1);
+    let a = await alerts();
+    assert.equal(a[0].device, null);
+    assert.equal(a[0].text, 'Beam’s server ran into something new: Test error: TypeError (“more is not a function”)');
+    r = (await s.req('GET', '/api/problems?of=server', { headers: shop })).json;
+    assert.deepEqual(pick(r.server[0], ['kind', 'total', 'today', 'sample']), { kind: 'Test error: TypeError', total: 1, today: 1, sample: 'more is not a function' });
+    assert.deepEqual(r.devices, []);
+
+    const report = (h, problems) => post(s, '/api/devices/me/problems', { problems }, h);
+    assert.equal((await report(shop, [{ kind: '', count: 1 }])).status, 400);
+    assert.equal((await report(browser, [{ kind: 'x', count: 1 }])).status, 403, 'only Beam’s apps');
+    assert.equal((await report(shop, [{ kind: 'Catch-up: ApiException', count: 1, sample: 'HTTP 404 Not Found' }, { kind: 'Remote view: COMException', count: 2, sample: 'Class not registered' }])).status, 204);
+    await waitFor(async () => (await alerts()).length === 3);
+    a = (await alerts()).filter(x => x.device === 'shoppc00153').map(x => x.text).sort();
+    assert.deepEqual(a, ['Beam on Shop Desktop ran into something new: Catch-up: ApiException (“HTTP 404 Not Found”)', 'Beam on Shop Desktop ran into something new: Remote view: COMException (“Class not registered”)']);
+    assert.equal((await report(shop, [{ kind: 'Catch-up: ApiException', count: 4, sample: 'HTTP 404 Not Found' }])).status, 204);
+    await sleep(300);
+    assert.equal((await alerts()).length, 3, 'a known kind: no alert');
+    // the third of the day alerts, the fourth says it's the last, the fifth only goes to the log
+    assert.equal((await report(shop, ['A', 'B', 'C'].map(k => ({ kind: `Thing ${k}: IOException`, count: 1 })))).status, 204);
+    await waitFor(async () => (await alerts()).length === 5);
+    a = (await alerts()).map(x => x.text);
+    assert.ok(a.some(t => /Thing B: IOException\. More are in its Device info \(no more of these alerts today\)$/.test(t)), JSON.stringify(a));
+    assert.ok(a.some(t => /Thing A: IOException$/.test(t)) && !a.some(t => /Thing C/.test(t)), JSON.stringify(a));
+    assert.match(s.out, /WARN {2}Beam’s own problems: Beam on Shop Desktop ran into something new: Thing C: IOException/);
+    // the list (trusted sign-ins), one device's, the server's
+    r = (await s.req('GET', '/api/problems', { headers: phone })).json;
+    assert.equal(r.days, 14);
+    assert.equal(r.server.length, 1);
+    const mine = r.devices.find(d => d.id === 'shoppc00153');
+    assert.deepEqual(pick(mine, ['name', 'platform', 'online', 'appVersion']), { name: 'Shop Desktop', platform: 'windows', online: false, appVersion: '1.41.0' });
+    assert.deepEqual(pick(mine.problems.find(x => x.kind === 'Catch-up: ApiException'), ['total', 'today', 'sample']), { total: 5, today: 5, sample: 'HTTP 404 Not Found' });
+    assert.equal(mine.problems.length, 5);
+    assert.equal((await s.req('GET', '/api/problems?of=shoppc00153', { headers: phone })).json.devices.length, 1);
+    assert.equal((await s.req('GET', '/api/problems?of=nosuchdev000', { headers: phone })).status, 404);
+    // kept across a restart (its file written first: stopping a test server doesn't wait for that)
+    await sleep(500);
+    await s.stop();
+    const s2 = await startServer('problems153', 8797, { keep: true });
+    try {
+      r = (await s2.req('GET', '/api/problems', { headers: shop })).json;
+      assert.equal(r.devices.find(d => d.id === 'shoppc00153').problems.length, 5);
+      assert.equal(r.server.length, 1);
+      // cleared: one kind, then all of a device's, then the server's; a cleared kind alerts again
+      assert.equal((await s2.req('DELETE', '/api/problems', { headers: phone })).status, 400);
+      assert.equal((await s2.req('DELETE', `/api/problems?of=shoppc00153&kind=${encodeURIComponent('Remote view: COMException')}`, { headers: phone })).status, 204);
+      assert.equal((await s2.req('GET', '/api/problems?of=shoppc00153', { headers: phone })).json.devices[0].problems.length, 4);
+      assert.equal((await s2.req('DELETE', '/api/problems?of=shoppc00153', { headers: phone })).status, 204);
+      assert.equal((await s2.req('DELETE', '/api/problems?of=server', { headers: phone })).status, 204);
+      r = (await s2.req('GET', '/api/problems', { headers: phone })).json;
+      assert.deepEqual([r.server, r.devices.find(d => d.id === 'shoppc00153').problems], [[], []]);
+      assert.match(s2.out, /Robin Phone cleared a problem of Shop Desktop/);
+      // alerts can be turned off (logged only)
+      assert.equal((await s2.req('PATCH', '/api/settings', { headers: json(phone), body: JSON.stringify({ alerts: { problems: false } }) })).json.alerts.problems, false);
+      const before = (await s2.req('GET', '/api/alerts', { headers: shop })).json.alerts.length;
+      assert.equal((await report2(s2, phone, [{ kind: 'Upload: IOException', count: 1 }])).status, 204);
+      await sleep(300);
+      assert.equal((await s2.req('GET', '/api/alerts', { headers: shop })).json.alerts.length, before);
+      assert.match(s2.out, /Beam’s own problems: Beam on Robin Phone ran into something new: Upload: IOException/);
+
+      // Android 1.29 sends its log (1.28 can't)
+      const devs = (await s2.req('GET', '/api/devices', { headers: shop })).json.devices;
+      assert.equal(devs.find(d => d.id === 'phone000153').can.log, true);
+      assert.equal(devs.find(d => d.id === 'oldphone153').can.log, false);
+      assert.match((await post(s2, '/api/devices/oldphone153/log', {}, shop)).json.error, /Beam for Android 1\.29\.0 or later/);
+      const st = await openEvents(s2.port, phone);
+      await st.wait('hello');
+      const asked = post(s2, '/api/devices/phone000153/log', {}, shop);
+      const ev = await st.wait('log-request');
+      assert.equal((await post(s2, '/api/devices/me/log', { id: ev.data.id, name: 'beam.log', text: 'x\n' }, phone)).status, 204);
+      assert.equal((await asked).json.text, 'x\n');
+      st.close();
+    } finally { await s2.stop(); }
+  } finally { await s.stop(); }
+});
+
+function report2(srv, h, problems) {
+  return post(srv, '/api/devices/me/problems', { problems }, h);
+}
 
 test('1.26 shared folders: a PC\'s folders, browsed and copied from another device through the server (the PC decides and answers; trusted sign-ins only; names cleaned; nothing kept)', async () => {
   const s = await startServer('files126', 8795);

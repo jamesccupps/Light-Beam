@@ -12,6 +12,28 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.53.0 (2026-12-08): Beam tells you about its own problems
+
+**Versions:** server 1.53.0; the Windows app 1.41.0; the Android app 1.29.0; the `beam` command 1.10.0 (Beam for
+Linux); the work agent 1.5.0 unchanged.
+
+- **Beam's own problems:** each Beam app counts the errors it runs into by kind (where, and the error's type) and
+  sends them to the server once a minute when there are any (`POST /api/devices/me/problems`); the server's own errors
+  count too. Network trouble (the server restarting, Tailscale, a timeout) is left out. The server keeps 14 days of
+  them, a day at a time, and alerts (Settings → Alerts → "Beam itself runs into a problem", on by default) when a
+  device runs into a kind it hasn't had in 14 days, or into a known one far more often than usual: at most 3 alerts a
+  device a day. A device's Device info lists its own and Settings → Alerts everyone's (approved sign-ins), with Clear
+  once fixed (`GET`/`DELETE /api/problems`); `beam problems [<device>|server] [--json] [--clear]` prints them.
+- **The Android app keeps a log** (`beam.log` in its files, 512 KB and one old copy; never message text, keys or
+  tokens): its crashes, connections, failed transfers, texts and updates. Another device reads it as it does a PC's
+  (Device info → Beam log, `beam collect "<phone>" beam-log`; Android 1.29 and later). A crash's count goes to the
+  server after the next start.
+- **No "Couldn't update Beam" for a blip (Windows 1.41):** an update's download that fails once because of the network
+  (the server restarting meanwhile) tries again quietly; the pop-up comes if it fails again, or at once for anything
+  else.
+- **Restarts and remote control:** the server writes how many remote control sessions go on into `data/alive.json`
+  (`controlling`), so a restart can wait for them (the server forgets its sessions when it restarts).
+
 ## 1.52.0 (2026-12-08): files on every PC, a better browser and previews
 
 **Versions:** server 1.52.0; the Windows app 1.40.0; the work agent 1.5.0; the Android app 1.28.0 and Beam for Linux

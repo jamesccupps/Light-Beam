@@ -92,6 +92,7 @@ namespace Beam
         public static void Error(string context, Exception ex)
         {
             Write(context + ": " + (ex == null ? "?" : ex.GetType().Name + ": " + ex.Message + (ex.InnerException != null ? " / " + ex.InnerException.Message : "")));
+            Problems.FromError(context, ex); // (1.41) counted for the server: Beam's own problems
         }
     }
 

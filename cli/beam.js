@@ -6,7 +6,7 @@
 'use strict';
 
 // Beam for Linux's version (linux/build.mjs signs the build with it; Beam sees it when this is the Linux app).
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 // The public half of the key Beam for Linux's updates are signed with: linux/build.mjs fills it in (empty here).
 const UPDATE_KEY = '';
 
@@ -84,6 +84,11 @@ collect logs"; <PC> is a name, the start of one, or an id):
       --json                                       the answer as JSON
       --utc                                        times in UTC (else this computer's own); every answer's first
                                                    line says the PC's own offset from UTC
+
+Beam's own problems (what each device's Beam app, and the server, ran into in the last 14 days; network trouble
+left out; an approved sign-in):
+  beam problems [<device>|server] [--json]         by kind, how often, the last time and words
+  beam problems <device>|server --clear            forget them once fixed (a new one alerts again)
 
 Everything else:
   beam devices [--json]                            list your devices (● online)
@@ -1443,6 +1448,42 @@ async function status(cfg, opt = {}) {
   console.log(lines.join('\n'));
 }
 
+// (1.10, server 1.53) Beam's own problems: what each device's Beam app, and the server, ran into in the last 14 days, by
+// kind, the most recent first (network trouble left out). With a device (or "server"): only its; --clear forgets them
+// once fixed (a new one alerts again). Trusted sign-ins only.
+async function showProblems(cfg, args, opt) {
+  const word = args.join(' ').trim();
+  let of = null;
+  let name = null;
+  if (word.toLowerCase() === 'server') [of, name] = ['server', "Beam's server"];
+  else if (word) {
+    const d = await deviceNamed(cfg, word);
+    [of, name] = [d.id, d.name];
+  }
+  const query = of ? `?of=${encodeURIComponent(of)}` : '';
+  if (opt.clear) {
+    if (!of) throw new Error('Clear whose?  beam problems <device>|server --clear');
+    await api(cfg, `/api/problems${query}`, { method: 'DELETE' });
+    return `Cleared ${name}'s problems`;
+  }
+  const got = await (await api(cfg, `/api/problems${query}`)).json();
+  if (opt.json) return void console.log(JSON.stringify(got, null, 2));
+  const groups = [];
+  if (got.server?.length) groups.push({ name: "Beam's server", list: got.server });
+  for (const d of got.devices || []) {
+    if (d.problems?.length) groups.push({ name: `${d.name} (${d.platform}${d.appVersion ? ` ${d.appVersion}` : ''}${d.online ? '' : ', offline'})`, list: d.problems });
+  }
+  if (!groups.length) return void console.log(`No problems in the last ${got.days || 14} days${name ? ` on ${name}` : ''}.`);
+  for (const g of groups) {
+    console.log(`${g.name}:`);
+    for (const p of g.list) {
+      const when = [`last ${localTime(p.last)}`, p.today && p.today !== p.total && `${p.today} today`, p.days?.length > 1 && `on ${p.days.length} days`].filter(Boolean).join(', ');
+      console.log(`  ${String(p.total).padStart(5)} x  ${p.kind}  (${when})`);
+      if (p.sample) console.log(`           ${p.sample}`);
+    }
+  }
+}
+
 async function showDevices(cfg, opt = {}) {
   const { devices, you } = await listDevices(cfg);
   if (you && you !== cfg.deviceId) { cfg.deviceId = you; saveConfig({ deviceId: you }); }
@@ -2473,7 +2514,7 @@ async function agent(cfg, opt) {
 
 // ---------------------------------------------------------------- main
 
-const COMMANDS = new Set(['login', 'setup', 'status', 'devices', 'send', 'text', 'clip', 'get', 'pull', 'ls', 'list', 'rm', 'approve', 'listen', 'open', 'pair', 'help', 'agent', 'version', 'window', 'control', 'logout', 'collect']);
+const COMMANDS = new Set(['login', 'setup', 'status', 'devices', 'send', 'text', 'clip', 'get', 'pull', 'ls', 'list', 'rm', 'approve', 'listen', 'open', 'pair', 'help', 'agent', 'version', 'window', 'control', 'logout', 'collect', 'problems']);
 
 // (1.4.1, audit 2026-10-11) The command a typo was probably meant to be: at most two letters off.
 function nearestCommand(word) {
@@ -2539,6 +2580,7 @@ async function main() {
         after: { type: 'string' },
         gunzip: { type: 'boolean' },
         utc: { type: 'boolean' },
+        clear: { type: 'boolean' }, // (1.10) beam problems
       },
     });
   } catch (err) {
@@ -2604,6 +2646,7 @@ async function main() {
         case 'pair': await pair(cfg); break;
         case 'logout': result = await logout(cfg); break;
         case 'collect': await collect(cfg, args, opt); break; // (1.8)
+        case 'problems': result = await showProblems(cfg, args, opt); break; // (1.10)
       }
     }
   } catch (err) {

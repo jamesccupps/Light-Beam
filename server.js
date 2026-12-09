@@ -34,6 +34,7 @@ const sharesLib = require('./lib/shares');
 const sitesLib = require('./lib/sites'); // (1.31)
 const weatherLib = require('./lib/weather'); // (1.36)
 const buildingLib = require('./lib/building'); // (1.51)
+const problemsLib = require('./lib/problems'); // (1.53) Beam's own problems
 const { thumbDims } = require('./lib/imagesize'); // (1.34.1: shared with Beam Family)
 const inboxLib = require('./lib/inbox'); // (1.33) what apps post to the alerts inbox
 const ws = require('./lib/websocket');
@@ -93,6 +94,7 @@ const FILE = {
   sites: path.join(DATA_DIR, 'sites.json'), // (1.31) the sites the user added, and found ones' names and hiding
   inbox: path.join(DATA_DIR, 'inbox.json'), // (1.33) the alerts inbox: the apps that send alerts, their alerts, what each device read
   alive: path.join(DATA_DIR, 'alive.json'), // (1.27.2) when Beam last ran, and whether it stopped on purpose
+  problems: path.join(DATA_DIR, 'problems.json'), // (1.53) Beam's own problems: each device's and the server's, 14 days
   importing: path.join(DATA_DIR, 'importing'), // (1.27.2) an import writing the data folder: Beam doesn't start meanwhile
 };
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -179,6 +181,17 @@ const MIME = {
 };
 
 const log = createLogger({ maxBytes: 5 * 1024 * 1024, keep: 5 });
+// (1.53) The server's own errors count among Beam's own problems (noteServerError); never one inside another.
+{
+  const logError = log.error;
+  let noting = false;
+  log.error = (...parts) => {
+    logError(...parts);
+    if (noting) return;
+    noting = true;
+    try { noteServerError(parts); } catch {} finally { noting = false; }
+  };
+}
 
 // ---------------------------------------------------------------- small helpers
 
@@ -420,6 +433,8 @@ let history = {};
 let apps = []; // (1.21) the user's apps (data/apps.json; see "apps on every PC")
 let sites = { added: [], found: {} }; // (1.31) data/sites.json (see "sites")
 let inbox = { senders: [], alerts: [], read: {} }; // (1.33) data/inbox.json (see "the alerts inbox")
+let problems = { devices: {}, server: problemsLib.emptyEntry() }; // (1.53) data/problems.json (see "Beam's own problems")
+let problemsLoaded = false; // (an error logged before the data is read isn't kept: it would write over the file)
 const uploads = new Map(); // id -> upload session (see createUpload)
 let dataHealth = { itemsSource: 'new' };
 
@@ -437,7 +452,8 @@ const persistHistory = jsonWriter(FILE.history, () => history, { log, delay: FAS
 const persistApps = jsonWriter(FILE.apps, () => apps, { log });
 const persistSites = jsonWriter(FILE.sites, () => sites, { log });
 const persistInbox = jsonWriter(FILE.inbox, () => inbox, { log, delay: FAST_TIMEOUTS ? 100 : 1000 }); // (1.33)
-const WRITERS = [persist, persistDevices, persistAliases, persistTokens, persistRead, persistSettings, persistPassword, persistAlerts, persistHistory, persistApps, persistSites, persistInbox];
+const persistProblems = jsonWriter(FILE.problems, () => problems, { log, delay: FAST_TIMEOUTS ? 100 : 5000 }); // (1.53)
+const WRITERS = [persist, persistDevices, persistAliases, persistTokens, persistRead, persistSettings, persistPassword, persistAlerts, persistHistory, persistApps, persistSites, persistInbox, persistProblems];
 
 function flushAll(timeoutMs = 5000) {
   return Promise.race([Promise.all(WRITERS.map(w => w.flush())), sleep(timeoutMs)]);
@@ -677,6 +693,8 @@ function openData() {
   apps = loadState(FILE.apps, { fallback: [], validate: validateApps, log }).value; // (1.21)
   sites = loadState(FILE.sites, { fallback: { added: [], found: {} }, validate: validateSites, log }).value; // (1.31)
   inbox = loadState(FILE.inbox, { fallback: { senders: [], alerts: [], read: {} }, validate: validateInbox, log }).value; // (1.33)
+  problems = loadState(FILE.problems, { fallback: { devices: {}, server: problemsLib.emptyEntry() }, validate: v => problemsLib.validate(v, id => DEVICE_ID.test(id)), log }).value; // (1.53)
+  problemsLoaded = true;
   indexInbox();
   grandfatherTrust(); // (1.25)
   indexTokens();
@@ -1661,6 +1679,11 @@ function mergeDevice(fromId, toId, reason) {
     delete history[fromId];
     persistHistory();
   }
+  if (problems.devices[fromId]) { // (1.53) its Beam problems go with it (the newer record's own win)
+    problems.devices[toId] ??= problems.devices[fromId];
+    delete problems.devices[fromId];
+    persistProblems();
+  }
   let appsMoved = false; // (1.21) what a reinstalled PC had installed
   for (const app of apps) {
     if (!app.on[fromId]) continue;
@@ -1802,6 +1825,7 @@ function forgetDeviceRecords(id) {
   for (const [a, b] of Object.entries(aliases)) if (b === id) delete aliases[a];
   if (readMarks[id]) { delete readMarks[id]; persistRead(); }
   if (history[id]) { delete history[id]; persistHistory(); } // (1.18)
+  if (problems.devices[id]) { delete problems.devices[id]; persistProblems(); } // (1.53)
   if (apps.some(a => a.on[id])) { for (const a of apps) delete a.on[id]; persistApps(); } // (1.21)
   forgetSitesOf(id); // (1.31)
   if (inbox.read[id]) { delete inbox.read[id]; persistInbox(); } // (1.33)
@@ -3661,6 +3685,7 @@ function alertSettings() {
     hardware: a.hardware !== false, // (1.22) a Raspberry Pi or another Linux computer too hot, or short of power
     down: a.down !== false, // (1.27.2) Beam itself was down (said once it's back)
     health: a.health !== false, // (1.39) HW Blackbox found a new problem on a PC (hwbFindings)
+    problems: a.problems !== false, // (1.53) Beam itself ran into something new on a device, or something it knows a lot more often
     offline: Array.isArray(a.offline) ? a.offline.filter(id => typeof id === 'string') : [],
   };
 }
@@ -3686,8 +3711,12 @@ function raiseAlert(kind, deviceId, level, text, { logText = '', title = '' } = 
 const ALIVE_MS = FAST_TIMEOUTS ? 200 : 60_000;
 const DOWN_MIN_MS = 2 * 60_000;
 
+// (1.53) `controlling`: remote control sessions going on (written as one starts or ends too), for a deploy to wait for
+// (the 2026-12-08 look through the logs: deploys had ended two of the user's sessions, the server forgets them).
 function writeAlive(stopped = false) {
-  try { fs.writeFileSync(FILE.alive, JSON.stringify({ at: now(), version: VERSION, node: process.version, ...(stopped && { stopped: true }) })); } catch {}
+  let controlling = 0;
+  for (const s of rcSessions.values()) if (s.state === 'live') controlling++;
+  try { fs.writeFileSync(FILE.alive, JSON.stringify({ at: now(), version: VERSION, node: process.version, controlling, ...(stopped && { stopped: true }) })); } catch {}
 }
 
 function lastRunDown() {
@@ -4497,8 +4526,10 @@ const LOG_MAX_BYTES = 1024 * 1024;
 const LOG_ANSWER_MS = FAST_TIMEOUTS ? 4000 : 30_000;
 const logAsks = new Map(); // request id -> { target, done(log) }
 
+const LOG_ANDROID_MIN = '1.29.0'; // (1.53) the Android app keeps a log of its own from 1.29
 const canSendLog = d => (d?.platform === 'windows' && versionAtLeast(d.appVersion, LOG_APP_MIN)) || d?.platform === 'work' // (1.46)
-  || (d?.platform === 'linux' && Boolean(d.appVersion)); // (1.22) Beam for Linux, from its first version
+  || (d?.platform === 'linux' && Boolean(d.appVersion)) // (1.22) Beam for Linux, from its first version
+  || (d?.platform === 'android' && versionAtLeast(d.appVersion, LOG_ANDROID_MIN));
 
 // POST /api/devices/{id}/log: { name, text, size, at }, or 409 when it can't (too old, offline, didn't answer in time).
 async function askDeviceLog(req, res, [id], url) {
@@ -4506,7 +4537,7 @@ async function askDeviceLog(req, res, [id], url) {
   await readJson(req, { optional: true });
   if (authOf(req).session) throw httpError(403, 'A sign-in for this browser session only can’t read a PC’s log');
   if (!isTrusted(authOf(req))) throw notTrusted('read a PC’s log'); // (1.25.4, the user's audit M1)
-  if (!canSendLog(target)) throw httpError(409, `${target.name} can’t send its log (that needs Beam for Windows ${LOG_APP_MIN} or later, or Beam for Linux)`);
+  if (!canSendLog(target)) throw httpError(409, `${target.name} can’t send its log (that needs Beam for Windows ${LOG_APP_MIN} or later, Beam for Android ${LOG_ANDROID_MIN} or later, or Beam for Linux)`);
   if (!isOnline(target.id)) throw httpError(409, `${target.name} is offline`);
   const askId = crypto.randomBytes(8).toString('hex');
   const got = await new Promise(resolve => {
@@ -4530,6 +4561,103 @@ async function postDeviceLog(req, res, _m, url) {
   if (typeof body.text !== 'string') throw httpError(400, 'Expected {"id", "name", "text"}');
   const text = body.text.length > LOG_MAX_BYTES ? body.text.slice(-LOG_MAX_BYTES) : body.text;
   ask.done({ name: statusText(body.name).slice(0, 80) || 'beam.log', text, size: Buffer.byteLength(text), at: now() });
+  send(res, 204);
+}
+
+// ---------------------------------------------------------------- Beam's own problems (1.53)
+// lib/problems.js says why and how. POST /api/devices/me/problems from each Beam app (Windows 1.41, Android 1.29);
+// GET /api/problems for Device info, Settings → Alerts and `beam problems`; DELETE /api/problems?of= once something is
+// fixed. Only trusted sign-ins read them: an error's words can name a file or a folder there. The server's own errors
+// (log.error) count too, as "server".
+
+const PROBLEM_PLATFORMS = new Set(['windows', 'android', 'linux', 'work']);
+const problemsLimit = new Limiter(20, 60_000); // reports per device a minute (each app sends one a minute at most)
+
+// POST /api/devices/me/problems { problems: [{ kind, count, sample?, at? }] }: what this device's Beam app counted since
+// its last report.
+async function postProblems(req, res, _m, url) {
+  const d = devices[deviceIdOf(req, url)];
+  if (!d) throw httpError(400, 'X-Beam-Device-Id is required');
+  if (!PROBLEM_PLATFORMS.has(d.platform)) throw httpError(403, 'Only Beam’s apps report their own problems');
+  if (problemsLimit.blocked(d.id)) throw Object.assign(httpError(429, 'Too many reports; try again in a minute'), { headers: { 'Retry-After': String(problemsLimit.retryAfter(d.id)) } });
+  problemsLimit.hit(d.id);
+  const body = await readJson(req, { limit: 64 * 1024 });
+  let list;
+  try { list = problemsLib.parseReport(body, now()); } catch (err) { throw httpError(400, err.message); }
+  noteProblems(d.id, list);
+  send(res, 204);
+}
+
+// Adds a report (`id`: a device, or 'server'), and raises the alerts it calls for: a kind new to that device, a kind
+// that suddenly happens far more often (lib/problems.js). At most 3 a device a day, then one saying so, then quiet.
+function noteProblems(id, list) {
+  const server = id === 'server';
+  const { entry, added, bursts } = problemsLib.addReport(server ? problems.server : problems.devices[id], list, now());
+  if (server) problems.server = entry;
+  else problems.devices[id] = entry;
+  persistProblems();
+  const who = server ? 'Beam’s server' : `Beam on ${nameOf(id)}`;
+  const today = problemsLib.dayOf(now());
+  const texts = [
+    ...added.map(kind => `${who} ran into something new: ${problemsLib.describe(kind, entry.kinds[kind]?.sample)}`),
+    ...bursts.map(kind => `${who} keeps running into ${kind}: ${entry.kinds[kind].days[today]} times today, far more than usual`),
+  ];
+  for (const text of texts) {
+    const may = alertSettings().problems ? problemsLib.takeAlert(entry, now()) : 'no';
+    if (may === 'no') { log.warn(`Beam’s own problems: ${text}`); continue; }
+    raiseAlert('problems', server ? null : id, 'info', may === 'last' ? `${text}. More are in ${server ? 'Settings → Alerts' : 'its Device info'} (no more of these alerts today)` : text, { title: 'Beam’s own problems' });
+  }
+  if (texts.length) persistProblems(); // (its alert count)
+}
+
+// The server's own errors among them (log.error, hooked where the log is made): the words before the error and its
+// type as the kind, its message as the sample. A client that went away mid-request isn't one.
+const CLIENT_GONE = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE']);
+function noteServerError(parts) {
+  if (!problemsLoaded) return;
+  const err = parts.find(p => p instanceof Error);
+  if (err && (CLIENT_GONE.has(err.code) || err.message === 'aborted')) return;
+  const words = parts.filter(p => typeof p === 'string').join(' ').replace(/:\s*$/, '');
+  const kind = problemsLib.normalizeKind(`${words}${err ? `${words ? ': ' : ''}${err.name || 'Error'}` : ''}`);
+  if (!kind) return;
+  noteProblems('server', [{ kind, count: 1, sample: err ? String(err.message || '').slice(0, 300) : '', at: now() }]);
+}
+
+// GET /api/problems[?of=<device id>|server]: { days, devices: [{ id, name, platform, online, problems }], server? }
+// (each list most recent first, lib/problems.js summarize).
+async function getProblems(req, res, _m, url) {
+  if (!isTrusted(authOf(req))) throw notTrusted('see Beam’s own problems');
+  const of = url.searchParams.get('of');
+  const t = now();
+  const out = { days: problemsLib.KEEP_DAYS, devices: [] };
+  if (!of || of === 'server') out.server = problemsLib.summarize(problems.server, t);
+  if (of !== 'server') {
+    const ids = of ? [resolveAlias(of)] : Object.keys(problems.devices);
+    if (of && !devices[ids[0]]) throw httpError(404, 'No such device');
+    for (const id of ids) {
+      const d = devices[id];
+      if (!d) continue;
+      out.devices.push({ id, name: d.name, platform: d.platform, online: isOnline(id), ...(d.appVersion && { appVersion: d.appVersion }), problems: problemsLib.summarize(problems.devices[id], t) });
+    }
+    out.devices.sort((a, b) => (b.problems[0]?.last || 0) - (a.problems[0]?.last || 0));
+  }
+  send(res, 200, out, { 'Cache-Control': 'no-store' });
+}
+
+// DELETE /api/problems?of=<device id>|server[&kind=<kind>]: forget them (fixed); a new one alerts again.
+async function clearProblems(req, res, _m, url) {
+  if (!isTrusted(authOf(req))) throw notTrusted('clear Beam’s own problems');
+  const of = url.searchParams.get('of');
+  const kind = url.searchParams.get('kind');
+  const id = of === 'server' ? 'server' : of && resolveAlias(of);
+  const entry = id === 'server' ? problems.server : problems.devices[id];
+  if (!of || (id !== 'server' && !devices[id])) throw httpError(400, 'Which device? ?of=<device id> or ?of=server');
+  if (entry) {
+    if (kind) delete entry.kinds[kind];
+    else entry.kinds = {};
+    persistProblems();
+  }
+  log.info(`${whoName(deviceIdOf(req, url) || '', 'A browser')} cleared ${kind ? 'a problem' : 'the problems'} of ${id === 'server' ? 'Beam’s server' : nameOf(id)}`);
   send(res, 204);
 }
 
@@ -7033,6 +7161,7 @@ function endRcSession(session, reason, by = null, detail = '') {
       : `${whoName(session.viewer)}'s request to control ${nameOf(session.host)} ended (${how})`);
   }
   broadcastRcSessions();
+  if (session.state === 'live') writeAlive(); // (1.53) for a deploy waiting on it
 }
 
 // Ends every session these devices are part of (removed, signed out, merged away), or every session.
@@ -7066,6 +7195,7 @@ function rcLive(session) {
   session.liveSince = now();
   log.info(session.kind === 'kvm' ? `${whoName(session.viewer)}'s keyboard and mouse can reach ${nameOf(session.host)}` : `${whoName(session.viewer)} is controlling ${nameOf(session.host)}`);
   broadcastRcSessions();
+  writeAlive(); // (1.53) for a deploy waiting on it
 }
 
 // The PC's own switch, as its own app reports it. Off: its sessions end, and a pending disable is done with. On
@@ -9801,6 +9931,7 @@ const FEATURES = [
   'pc-files', // (1.52.0: a Windows PC's drives and writes for the devices that may control it (Beam for Windows 1.40; `viewer` in its files requests, `write` and shares' `drive` in its answers), items and uploads with `put`)
   'files-stream', // (1.52.0: GET /api/devices/{id}/files/stream (Range), `files-range`, POST /api/devices/me/files/range, can.stream)
   'files-send', // (1.52.0: POST /api/devices/{id}/files/send (PC to PC: a ticket, `files-sent`), items' `ticket`/`folder`)
+  'problems', // (1.53.0: Beam's own problems: POST /api/devices/me/problems, GET/DELETE /api/problems, alert kind `problems` (setting alerts.problems); Android 1.29's log (`log-request`))
   'work-agent', // (1.46.0: platform `work` (BeamWork.exe, /download/work, 1.46.1: /install/work/BeamWork.exe without a sign-in, updates `work`), POST /api/devices/{id}/power, can.power, commands `as`)
   'work-pcs', // (1.46.0: work PCs: devices' `work`, PUT /api/devices/{id}/work, /api/work (+ enroll), 403 reason "work")
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
@@ -9921,7 +10052,7 @@ const SETTING_RULES = {
     if (!isPlainObject(v)) throw httpError(400, 'alerts must be an object like {"battery": true, "offline": ["<device id>"]}');
     const next = alertSettings();
     for (const [key, value] of Object.entries(v)) {
-      if (['battery', 'storage', 'serverDisk', 'tailscaleKey', 'powerLoss', 'setup', 'hardware', 'down', 'health'].includes(key)) {
+      if (['battery', 'storage', 'serverDisk', 'tailscaleKey', 'powerLoss', 'setup', 'hardware', 'down', 'health', 'problems'].includes(key)) {
         if (typeof value !== 'boolean') throw httpError(400, `alerts.${key} must be true or false`);
         next[key] = value;
       } else if (key === 'offline') {
@@ -11234,6 +11365,9 @@ const routes = [
   ['POST', `/api/devices/${DEV}/log`, askDeviceLog],
   ['POST', '/api/devices/me/collect', postCollect], // (1.41) collecting from a PC, read only
   ['POST', `/api/devices/${DEV}/collect`, askCollect],
+  ['POST', '/api/devices/me/problems', postProblems], // (1.53) Beam's own problems
+  ['GET', '/api/problems', getProblems],
+  ['DELETE', '/api/problems', clearProblems],
   ['GET', '/api/inbox', getInbox], // (1.33) the alerts inbox
   ['PUT', '/api/inbox/read', putInboxRead],
   ['POST', '/api/inbox/senders', addInboxSender],
@@ -11794,6 +11928,7 @@ async function serve() {
     process.exit(0);
   }
   openData();
+  if (FAST_TIMEOUTS && env.BEAM_TEST_LOG_ERROR) log.error('Test error:', new TypeError(env.BEAM_TEST_LOG_ERROR)); // (1.53) test/server.test.js
   const down = lastRunDown(); // (1.27.2) before the first heartbeat of this run
   writeAlive();
   setInterval(() => writeAlive(), ALIVE_MS).unref();

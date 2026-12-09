@@ -2,6 +2,7 @@ package app.beam.android.data
 
 import app.beam.android.BeamApp
 import app.beam.android.core.BeamException
+import app.beam.android.core.BeamLog
 import app.beam.android.core.EventStream
 import app.beam.android.core.Look
 import app.beam.android.core.Pairing
@@ -203,8 +204,10 @@ class Connection(private val app: BeamApp) {
                 throw e
             } catch (e: BeamException) {
                 authFailed = e.status == 401
-            } catch (_: Exception) {
+                BeamLog.write("Events: the server answered ${e.status} (${e.message})") // (1.29)
+            } catch (e: Exception) {
                 // Network errors and heartbeat timeouts: reconnect below.
+                BeamLog.write("Events: ${if (openedAt > 0) "the stream ended" else "connect failed"}: ${BeamLog.describe(e)}") // (1.29)
             }
             stream = null
             currentCoroutineContext().ensureActive() // stopped on purpose: don't report "offline"
@@ -257,6 +260,7 @@ class Connection(private val app: BeamApp) {
                 s.run(object : EventStream.Listener {
                     override fun onOpen() {
                         streamsOpened.incrementAndGet()
+                        BeamLog.write("Events: connected (${desiredMode()})") // (1.29)
                         onOpened()
                         app.repo.setConn(Repository.Conn.CONNECTED)
                         app.onConnected()
@@ -276,6 +280,11 @@ class Connection(private val app: BeamApp) {
                         }
                         if (event.startsWith("login-request")) {
                             app.signIns.onEvent(event, data)
+                            return
+                        }
+                        // (1.29, server 1.53) another device asked for this phone's log (Device info → Beam log)
+                        if (event == "log-request") {
+                            app.sendLog(data)
                             return
                         }
                         // Server 1.5: a PC asks this phone to reply to, press a button on, or dismiss a notification.

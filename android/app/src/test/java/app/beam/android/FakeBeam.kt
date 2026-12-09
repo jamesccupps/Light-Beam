@@ -33,6 +33,10 @@ class FakeBeam(private val features: List<String>) : AutoCloseable {
     /** (1.24) The status reports' bodies (`PUT /api/devices/me/status`). */
     val statuses = CopyOnWriteArrayList<JSONObject>()
 
+    /** (1.29) Beam's own problems the app reported (`POST /api/devices/me/problems`, with "problems") and its log's answers. */
+    val problemReports = CopyOnWriteArrayList<JSONObject>()
+    val logAnswers = CopyOnWriteArrayList<JSONObject>()
+
     /** JSON replies sent gzipped (like server 1.4 `gzip`: over 1 KB, when the request accepts it). */
     val gzipped = AtomicInteger()
 
@@ -436,6 +440,14 @@ class FakeBeam(private val features: List<String>) : AutoCloseable {
             path == "/api/login-requests" -> json(ex, 200, JSONObject().put("requests", JSONArray()))
             path == "/api/alerts" -> json(ex, 200, JSONObject().put("alerts", JSONArray()))
             path == "/api/read" -> json(ex, 200, JSONObject().put("read", JSONObject()))
+            path == "/api/devices/me/problems" && method == "POST" && "problems" in features -> {
+                problemReports += JSONObject(ex.requestBody.readBytes().decodeToString())
+                json(ex, 204, "")
+            }
+            path == "/api/devices/me/log" && method == "POST" -> {
+                logAnswers += JSONObject(ex.requestBody.readBytes().decodeToString())
+                json(ex, 204, "")
+            }
             path == "/api/devices/me/status" -> {
                 statuses += JSONObject(ex.requestBody.readBytes().decodeToString().ifEmpty { "{}" })
                 json(ex, 204, "")

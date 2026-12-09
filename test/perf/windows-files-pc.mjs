@@ -7,9 +7,11 @@
 // Word document's preview as a PDF made by Word (only when Word isn't open). With --memory, only Windows 1.40's two
 // fixes for a busy PC: the viewer window tries again while Windows' web view runtime is changing ("Class not
 // registered", made up here), and the capture host kept warm is given back when the PC is short on memory (a made-up
-// share free) and warmed again once there's room. Exits 1 if a check fails.
+// share free) and warmed again once there's room. With --problems, only Windows 1.41's: Beam's own problems counted and
+// sent to the server (not the network's; a fatal error's after the next start), and no pop-up for an update's download
+// that failed once for the network. Exits 1 if a check fails.
 //
-//   node test/perf/windows-files-pc.mjs [--exe <Beam.exe>] [--keep] [--office | --memory]
+//   node test/perf/windows-files-pc.mjs [--exe <Beam.exe>] [--keep] [--office | --memory | --problems]
 //
 // Isolated like windows-commands: a scratch server on 127.0.0.1:8805 with a fake Tailscale, a copy of Beam.exe with
 // --config in a temp folder (quiet, off-screen). Only the test's own scratch folder is changed. Nothing is clicked.
@@ -31,6 +33,7 @@ const EXE = exeArg >= 0 ? args[exeArg + 1] : [path.join(ROOT, 'windows', 'bin', 
 const KEEP = args.includes('--keep');
 const OFFICE = args.includes('--office');
 const MEMORY = args.includes('--memory');
+const PROBLEMS = args.includes('--problems'); // (1.41) Beam's own problems, and the update's pop-up
 const TMP = path.join(os.tmpdir(), `beam-files-pc-win-${Date.now()}`);
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what); return ok; };
@@ -199,6 +202,38 @@ async function memoryChecks(from) {
   await sleep(1000);
 }
 
+// (--problems) Windows 1.41 (server 1.53): Beam's own problems. An error is counted by kind and sent to the server (which
+// alerts on a new kind), the network's isn't; a fatal error's count from the last run goes too; an update's download
+// that fails once for the network shows no pop-up, the second time does, anything else at once.
+async function problemsChecks() {
+  check(!!(await waitLog(/Problems: 1 kept from the last run \(it ended with a fatal error\) go to the server/, 0, 8000)), 'a fatal error\'s count from the last run is read back');
+  check(!!(await waitLog(/Problems: sent 1 kind to the server \(Fatal: NullReferenceException ×1\)/, 0, 15000)), '...and sent once connected');
+  let at = logLines().length;
+  forward(['--test-rc', 'error:Catch-up']);
+  forward(['--test-rc', 'error:Catch-up']);
+  forward(['--test-rc', 'neterror:Catch-up']);
+  forward(['--test-rc', 'updatefail:io@9.9.1']);
+  await waitLog(/Problems: sent .*Update: IOException/, at, 15000);
+  await sleep(3000); // (a report every 2 s here: the four may have gone in two)
+  const sent = logLines().slice(at).filter(l => /Problems: sent/.test(l)).join(' | ');
+  const times = k => [...sent.matchAll(new RegExp(`${k} ×(\\d+)`, 'g'))].reduce((n, m) => n + Number(m[1]), 0);
+  check(times('Catch-up: InvalidOperationException') === 2 && times('Update: IOException') === 1 && !/ApiException/.test(sent), `sent: two errors of one kind and the update's; not the network's (${sent})`);
+  const got = await waitFor(async () => { const r = await call(VIEWER(), 'GET', `/api/problems?of=${pcId}`); return r.data?.devices?.[0]?.problems?.length >= 3 ? r.data.devices[0].problems : null; });
+  const catchUp = got?.find(p => p.kind === 'Catch-up: InvalidOperationException');
+  check(!!catchUp && catchUp.total === 2 && catchUp.sample === 'a test error 12345' && !got.some(p => /ApiException/.test(p.kind)), `the server has them (${JSON.stringify(got?.map(p => [p.kind, p.total]))})`);
+  const alerts = (await call(VIEWER(), 'GET', '/api/alerts')).data.alerts || [];
+  check(alerts.some(a => a.kind === 'problems' && a.device === pcId && a.text === 'Beam on Files Test PC ran into something new: Catch-up: InvalidOperationException (“a test error 12345”)'), 'and alerted on the new kind');
+  check(!!(await waitLog(/Notification: update failed/, at, 5000)), 'an update failing for something else (a file held): the pop-up at once');
+  at = logLines().length;
+  forward(['--test-rc', 'updatefail:502@9.9.2']);
+  check(!!(await waitLog(/Update 9\.9\.2: no pop-up for a first failure of the network's/, at, 5000)), 'its download failing once for the network (502): no pop-up');
+  await sleep(2500);
+  check(!logLines().slice(at).some(l => /Notification: update failed/.test(l)), '...none at all');
+  at = logLines().length;
+  forward(['--test-rc', 'updatefail:502@9.9.2']);
+  check(!!(await waitLog(/Notification: update failed/, at, 5000)), '...the second time in a row: the pop-up');
+}
+
 try {
   if (!EXE) throw new Error('No Beam.exe: build with windows\\build.cmd or pass --exe');
   if (!selfIps.length) throw new Error('This PC has no Tailscale address (the fake tailnet uses them)');
@@ -217,8 +252,11 @@ try {
   fs.writeFileSync(cfgPath, JSON.stringify({ server: base, key: made.key, deviceId: pcId, deviceName: 'Files Test PC', quiet: true, testOffscreen: true, autoUpdate: false,
     autostartInitialized: true, sendToMenu: false, outbox: false, autoCopy: false, autoSave: true, saveFolder: dir('saved'), testNoWarmHost: !MEMORY,
     ...(MEMORY && { testViewFailures: 2 }),
+    ...(PROBLEMS && { testProblemsSec: 2 }),
     sharedFolders: [{ id: 'abcd1234', name: 'Shared', path: dir('cfg'), devices: [otherId, viewerId] }],
     testTailscaleExe: process.execPath, testTailscaleArgs: `"${dir('ts/fake-tailscale.mjs')}"` }, null, 2));
+  // (--problems) as if the last run had ended with a fatal error
+  if (PROBLEMS) fs.writeFileSync(dir('cfg/problems.pending'), `Fatal: NullReferenceException\t1\t${Date.now() - 60000}\tObject reference not set to an instance of an object.\n`);
   app = spawn(appExe, ['--config', cfgPath, '--background'], { env: appEnv(), windowsHide: true, stdio: 'ignore' });
   app.on('exit', code => { appExit = code; });
   if (!(await waitLog(/Perf: connected/, 0, 30000))) throw new Error('the app never connected');
@@ -230,6 +268,7 @@ try {
   const pc = await waitFor(async () => { const d = (await call(VIEWER(), 'GET', '/api/devices')).data.devices.find(x => x.id === pcId); return d?.can?.write ? d : null; });
   check(!!pc && pc.can.write === true && pc.can.stream === true, `the PC: can.write and can.stream (${JSON.stringify(pc?.can)})`);
   if (MEMORY) { await memoryChecks(from); throw null; }
+  if (PROBLEMS) { await problemsChecks(); throw null; }
 
   // 1. Its drives, for a device that may control it
   let r = await files(VIEWER(), '', {});

@@ -7,6 +7,7 @@ import app.beam.android.BeamApp
 import app.beam.android.BuildConfig
 import app.beam.android.R
 import app.beam.android.core.AppUpdate
+import app.beam.android.core.BeamLog
 import app.beam.android.core.Format
 import app.beam.android.core.Updates
 import app.beam.android.notify.Notifier
@@ -112,6 +113,7 @@ class AppUpdater(private val app: BeamApp) {
                                 SelfInstaller.install(app, s.file, ::handingOver)
                             } catch (e: Exception) {
                                 answered()
+                                BeamLog.error("Update: installing", e) // (1.29)
                                 installFailed(PackageInstaller.STATUS_FAILURE, e.message ?: e.javaClass.simpleName)
                             }
                         }
@@ -161,6 +163,7 @@ class AppUpdater(private val app: BeamApp) {
         val update = try {
             Updates.available(api)
         } catch (e: Exception) {
+            BeamLog.error("Update check", e) // (1.29)
             _state.value = State.Failed(Format.error(e))
             return@withLock _state.value
         }
@@ -186,6 +189,7 @@ class AppUpdater(private val app: BeamApp) {
                 Updates.download(api, update, file) { done, total -> _state.value = State.Downloading(update, done, total) }
             }
         } catch (e: Exception) {
+            BeamLog.error("Update ${update.version}", e) // (1.29)
             _state.value = State.Failed(Format.error(e))
             return
         }

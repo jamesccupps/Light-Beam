@@ -9,6 +9,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.net.toUri
 import app.beam.android.BeamApp
 import app.beam.android.core.BeamException
+import app.beam.android.core.BeamLog
 import app.beam.android.core.Conversations
 import app.beam.android.core.Downloader
 import app.beam.android.core.Format
@@ -382,6 +383,7 @@ class TransferManager(private val app: BeamApp) {
                     val message = Format.error(e)
                     val offline = e is IOException && e !is FileNotFoundException && e !is SourceChangedException &&
                         e !is SourceUnreadableException && e !is NoRoomException && !Format.noSpace(e)
+                    BeamLog.error("Upload", e) // (1.29; the network's only in the log)
                     // (1.16, the review's M7) It waits for a connection: a copy of its own while Beam may still read the file.
                     if (offline) keepACopy(localId)
                     if (localId in cancelledUploads) {
@@ -649,6 +651,7 @@ class TransferManager(private val app: BeamApp) {
             if (Reason.AUTO in task.reasons) app.inbox.onDownloadFailed(item, e, permanent = true)
         } catch (e: Exception) {
             val gone = e is BeamException && e.status == 404
+            if (!gone) BeamLog.error("Download", e) // (1.29; the network's only in the log)
             dlTasks.remove(item.id)
             if (gone) {
                 sink.discard()

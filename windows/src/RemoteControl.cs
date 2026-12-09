@@ -2065,6 +2065,9 @@ namespace Beam
                     CheckMemory();
                     break;
                 }
+                case "error": Log.Error(string.IsNullOrEmpty(arg) ? "Test" : arg, new InvalidOperationException("a test error 12345")); break; // (1.41) one of Beam's own problems
+                case "neterror": Log.Error(string.IsNullOrEmpty(arg) ? "Test" : arg, new ApiException(502, "HTTP 502 Bad Gateway (a test)", null)); break; // (1.41) the network's: not counted
+                case "updatefail": app.UpdateFailedForTest(arg); break; // (1.41) updatefail:<status>|io
                 case "pointerreveal": if (pointer != null) pointer.Reveal(); break; // (1.12.6) as this PC's own mouse moving
                 case "kvmback": KvmBack("test"); break;                        // (1.12) as the tray's "Back to …"
                 case "kvmbanner": KvmBanner(arg != "hide", "test"); break;      // kvmbanner:show|hide

@@ -2,6 +2,7 @@ package app.beam.android.data
 
 import app.beam.android.BeamApp
 import app.beam.android.core.BeamException
+import app.beam.android.core.BeamLog
 import app.beam.android.core.Format
 import app.beam.android.core.Item
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +124,7 @@ class Outbox(private val app: BeamApp) {
                 change(localId) { copy(status = Status.QUEUED) }
                 Result.Queued
             } else {
+                BeamLog.error("Sending a text", err) // (1.29)
                 val message = Format.error(err)
                 change(localId) { copy(status = Status.FAILED, error = message) }
                 Result.Failed(message)
@@ -131,6 +133,7 @@ class Outbox(private val app: BeamApp) {
             change(localId) { copy(status = Status.QUEUED) }
             Result.Queued
         } catch (err: Exception) {
+            BeamLog.error("Sending a text", err) // (1.29)
             val message = Format.error(err)
             change(localId) { copy(status = Status.FAILED, error = message) }
             Result.Failed(message)

@@ -95,6 +95,7 @@ namespace Beam
         // (1.23.1, the user's review, speed item 4) What changes often (the zoom at each step, the last targets at each
         // send) is saved a second later, together: each was a whole config written and flushed to disk on the UI thread.
         readonly Timer saveSoonTimer;
+        readonly Timer problemsTimer; // (1.41) Beam's own problems go to the server once a minute (Problems.cs)
         public void SaveSoon() { saveSoonTimer.Stop(); saveSoonTimer.Start(); }
         readonly Dictionary<string, ApproveForm> approvals = new Dictionary<string, ApproveForm>();
         readonly HashSet<string> dismissedLogins = new HashSet<string>();
@@ -104,6 +105,7 @@ namespace Beam
         DateTime lastRediscovery = DateTime.MinValue;
         UpdateInfo pendingUpdate;
         string updateOfferedVersion, updateFailNotified;
+        string updateFailVersion; int updateFailures; // (1.41) failures in a row of that version: the network's first stays quiet
         string refusedOffer; // (1.7.3) an offer that failed its checks (signature, checksum): not downloaded again by itself
         bool cleanedUp;
         EventStream events;
@@ -212,6 +214,10 @@ namespace Beam
             healthTimer.Interval = 20000; // running this long without crashing counts as healthy, even offline
             healthTimer.Tick += (s, e) => { healthTimer.Stop(); BecameHealthy(); };
             healthTimer.Start();
+            problemsTimer = new Timer();
+            problemsTimer.Interval = Cfg.CustomPath && Cfg.TestProblemsSec > 0 ? Cfg.TestProblemsSec * 1000 : 60000;
+            problemsTimer.Tick += (s, e) => Problems.Send(this);
+            problemsTimer.Start();
             Api.Moved += to => Post(() => OnMoved(to));
             Api.TokenIssued += token => Post(() => AdoptToken(token));
             Api.YouChanged += you => Post(() => AdoptId(you));
@@ -1662,24 +1668,53 @@ namespace Beam
             catch (Exception ex)
             {
                 updating = false;
-                // A bad download is dropped; anything else (antivirus holding a file, network) is tried again later.
-                bool retry = !(ex is InvalidDataException);
-                if (!retry) { pendingUpdate = null; refusedOffer = u.Version + "|" + u.Sha256; }
-                string why = ex is InvalidDataException || ex is IOException ? ex.Message : Api.Describe(ex);
-                Log.Write("Update " + u.Version + " failed: " + why + (retry ? "; trying again in 10 minutes" : ""));
-                SetUpdateState("failed", u.Version, why);
-                if (updateFailNotified != u.Version)
-                {
-                    updateFailNotified = u.Version;
-                    notifier.Show("Couldn't update Beam", "Update to " + u.Version + ": " + why + (retry ? "\nBeam tries again by itself." : ""), null, "update failed");
-                }
-                if (retry)
-                {
-                    updateRetryTimer.Stop();
-                    updateRetryTimer.Interval = 10 * 60 * 1000;
-                    updateRetryTimer.Start();
-                }
+                UpdateFailed(u, ex);
             }
+        }
+
+        void UpdateFailed(UpdateInfo u, Exception ex)
+        {
+            // A bad download is dropped; anything else (antivirus holding a file, network) is tried again later.
+            bool retry = !(ex is InvalidDataException);
+            if (!retry) { pendingUpdate = null; refusedOffer = u.Version + "|" + u.Sha256; }
+            string why = ex is InvalidDataException || ex is IOException ? ex.Message : Api.Describe(ex);
+            Log.Write("Update " + u.Version + " failed: " + why + (retry ? "; trying again in 10 minutes" : ""));
+            SetUpdateState("failed", u.Version, why);
+            if (updateFailVersion != u.Version) { updateFailVersion = u.Version; updateFailures = 0; }
+            updateFailures++;
+            bool network = Problems.Network(ex is AggregateException && ex.InnerException != null ? ex.InnerException : ex);
+            if (!network) Problems.FromError("Update", ex); // (1.41) Beam's own problems
+            // (1.41) The server restarting (Tailscale answers 502 meanwhile) or the network failing once isn't worth a
+            // pop-up: it's tried again by itself and usually works (a PC on 2026-11-25: "Couldn't update Beam" for a
+            // download that began as the server restarted; it updated 3 minutes later). The second failure in a row
+            // says so; anything else at once, as before.
+            if (updateFailNotified != u.Version && (!network || updateFailures >= 2))
+            {
+                updateFailNotified = u.Version;
+                notifier.Show("Couldn't update Beam", "Update to " + u.Version + ": " + why + (retry ? "\nBeam tries again by itself." : ""), null, "update failed");
+            }
+            else if (updateFailNotified != u.Version) Log.Write("Update " + u.Version + ": no pop-up for a first failure of the network's");
+            if (retry)
+            {
+                updateRetryTimer.Stop();
+                updateRetryTimer.Interval = 10 * 60 * 1000;
+                updateRetryTimer.Start();
+            }
+        }
+
+        // (1.41) Tests (--test-rc updatefail:<status>|io[@<version>]): as if downloading that version (9.9.9) had just
+        // failed that way.
+        public void UpdateFailedForTest(string how)
+        {
+            var u = new UpdateInfo();
+            how = how ?? "";
+            int at = how.IndexOf('@');
+            u.Version = at >= 0 ? how.Substring(at + 1) : "9.9.9";
+            if (at >= 0) how = how.Substring(0, at);
+            int status;
+            Exception ex = int.TryParse(how ?? "", out status) ? (Exception)new ApiException(status, "HTTP " + status + " (a test)", null) : new IOException("a file is held (a test)");
+            UpdateFailed(u, ex);
+            updateRetryTimer.Stop();
         }
 
         void SyncIntegrations()

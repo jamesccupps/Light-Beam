@@ -330,6 +330,17 @@ class BeamApi(
         execute(request(url("/api/devices/me/status")).put(body.toString().toRequestBody(JSON)).build()).close()
     }
 
+    /** (1.29, server 1.53) Beam's own problems: what this app counted since its last report ([BeamLog.takeProblems]). */
+    fun postProblems(body: JSONObject) {
+        execute(request(url("/api/devices/me/problems")).post(body.toString().toRequestBody(JSON)).build()).close()
+    }
+
+    /** (1.29, server 1.53) The answer to a `log-request` (another device's Device info → Beam log): beam.log's end. */
+    fun postLog(id: String, name: String, text: String) {
+        val body = JSONObject().put("id", id).put("name", name).put("text", text)
+        execute(request(url("/api/devices/me/log")).post(body.toString().toRequestBody(JSON)).build()).close()
+    }
+
     /** (1.6.2) An update that didn't install, for the server's log: status `update { version, problem }`. */
     fun reportUpdateProblem(version: String, problem: String) {
         val body = JSONObject().put("update", JSONObject().put("version", version).put("problem", problem))

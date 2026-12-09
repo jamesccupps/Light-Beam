@@ -724,7 +724,8 @@ Each alert is the event `alert { "id", "kind", "device", "level": "warn" | "info
   "Problem", level `bad`, among HW Blackbox's findings in the PC's status `hwBlackbox`: once per finding id, again after
   it has been gone 6 hours; findings already reported before 1.39 are taken as known; the log says only how many),
   `phone` (1.45: a new problem in a phone's health (see `phone` in Status): the new ones in one alert, each again after
-  it has been gone 6 hours; under the `health` setting);
+  it has been gone 6 hours; under the `health` setting), `problems` (1.53: Beam itself ran into something new on a
+  device, or something known far more often than usual; `device` null for the server's own; see Beam's own problems);
 - `device` is the device it is about (`null` for `serverDisk` and the server's own `tailscaleKey`);
 - `text` is ready to show.
 
@@ -733,7 +734,7 @@ log and pushed through ntfy when that is configured. **Clients ignore alerts abo
 except `serverDisk`, `tailscaleKey` (the apps don't watch their own Tailscale key) and `powerLoss` (1.18: why this PC
 restarted).
 
-The settings are `alerts: { "battery": true, "storage": true, "serverDisk": true, "tailscaleKey": true (1.17), "powerLoss": true (1.18), "setup": true (1.20), "hardware": true (1.22), "down": true (1.27.2), "health": true (1.39), "offline": ["<device id>", …] }`,
+The settings are `alerts: { "battery": true, "storage": true, "serverDisk": true, "tailscaleKey": true (1.17), "powerLoss": true (1.18), "setup": true (1.20), "hardware": true (1.22), "down": true (1.27.2), "health": true (1.39), "problems": true (1.53), "offline": ["<device id>", …] }`,
 changed with `PATCH /api/settings`; see Settings. Crossings are logged even when that kind of alert is turned off.
 
 ### Each PC's history (1.18)
@@ -800,14 +801,35 @@ A check that turns `false` raises a `setup` alert once; it alerts again only aft
 then "isn't so", then the detail).
 
 ### A PC's log (1.20)
-Feature `device-logs`. A device asks a PC's Beam app (Windows 1.14 or later, or (1.22) Beam for Linux; online: its
-`can.log`) for the end of its beam.log; the server passes the request on (the event `log-request { id }`, to that PC's
-streams only) and the answer back, and keeps nothing.
+Feature `device-logs`. A device asks a PC's Beam app (Windows 1.14 or later, or (1.22) Beam for Linux, or **(1.53)**
+the Android app 1.29 or later; online: its `can.log`) for the end of its beam.log; the server passes the request on
+(the event `log-request { id }`, to that device's streams only) and the answer back, and keeps nothing.
 
 | Method & path | Result |
 |---|---|
 | `POST /api/devices/{id}/log` | `{ "name", "text", "size", "at" }` (`Cache-Control: no-store`), within 30 s. `409` when it can't (too old, offline, no answer in time); `403` for a session-only sign-in, and **(1.25.4)** `403 reason "trusted"` for one that isn't trusted |
 | `POST /api/devices/me/log` | the PC's answer: `{ "id", "name", "text" }` (1 MB at most is passed on, the end of it) → `204`; `404` for a request that isn't for this device or timed out |
+
+### Beam's own problems (1.53)
+Feature `problems`. Each Beam app (Windows 1.41, Android 1.29) counts the errors it runs into by kind and reports what
+it counted since its last report, at most once a minute and only when there is something; the server's own errors
+(what it logs as `ERROR`) count too, as `server`. A kind is where it happened and the error's type
+(`"Catch-up: InvalidOperationException"`), numbers as `N` and hex ids of 8 or more characters as `H`, one line, 120
+characters at most. Apps leave out the network's errors (the server out of reach or restarting, its proxy's 502/503/504,
+408, 429, timeouts, dropped connections): they come with every restart and nothing on the device can fix them. The
+server keeps 14 days of them per device and kind, counted a day at a time (`data/problems.json`; the 60 kinds seen last
+per device), and raises the alert `problems` (level `info`, setting `alerts.problems`) when a device reports a kind it
+has had none of in 14 days, or when a known kind reaches 30 in a day and 5 times its usual day (once a day): at most 3
+such alerts a device a day, the third saying so; the rest only go to the server's log.
+
+| Method & path | Result |
+|---|---|
+| `POST /api/devices/me/problems` | `{ "problems": [{ "kind", "count": 1-1000000, "sample"?: "the last one's message (300 characters at most)", "at"?: <ms> }] }` (50 at most) → `204`. Only from a Beam app (`403` for a browser); `400` for anything else; `429` past 20 a minute. An `at` ahead of the server's clock or before the days kept counts as now |
+| `GET /api/problems[?of=<device id>\|server]` | `{ "days": 14, "devices": [{ "id", "name", "platform", "online", "appVersion"?, "problems": [...] }], "server": [...] }`, each list the most recent first: `{ "kind", "total", "today", "days": [["2026-12-08", 3], …] (the server's calendar days, oldest first), "first", "last", "sample"? }`. `?of=` one device's (`404` when there's no such device) or the server's. **Trusted sign-ins only** (`403 reason "trusted"`): an error's words can name a file or a folder there |
+| `DELETE /api/problems?of=<device id>\|server[&kind=<kind>]` | forgets them (fixed): a kind seen again then alerts as new → `204`; `400` without `of`. Trusted sign-ins only |
+
+**(1.53)** `data/alive.json` (see the `down` alert) also says `controlling`: the remote control sessions going on,
+written as one starts or ends too, for a restart to wait for (the server forgets its sessions when it restarts).
 
 ### Collecting from a PC, read only (1.41)
 Feature `collect`. Fixed read-only requests a PC's Beam app answers (Windows 1.32 or later), never code: Windows' event
@@ -1333,7 +1355,7 @@ the id of an upload that is still arriving (from the `upload` event), with the s
 | `inbox` | **(1.33)** `{ "alert", "notify", "sender" }`: an alert in the alerts inbox (trusted streams; see The alerts inbox) |
 | `inbox-changed` | **(1.33)** `{ "at" }`: its apps or alerts changed: read it again |
 | `inbox-read` | **(1.33)** `{ "at" }`: this device looked at the alerts up to `at` (its own streams) |
-| `log-request` | **(1.20)** `{ "id" }`, to the asked PC's own streams only (at once): send the end of its log with this `id` (see A PC's log) |
+| `log-request` | **(1.20)** `{ "id" }`, to the asked PC's (or (1.53) phone's) own streams only (at once): send the end of its log with this `id` (see A PC's log) |
 | `files-request`, `files-copy` | **(1.26)** `{ "id", "by", "byName", "share", "path" }` (+ `"names"` for a copy), to the asked PC's own streams only (at once): answer with this `id` if `by` is one of the folder's devices (see Shared folders) |
 | `files-icons`, `files-thumbs`, `files-preview`, `files-search` | **(1.28)** the same, with `"exts"`, `"names"` + `"px"`, `"name"` or `"q"`: to a PC with Beam for Windows 1.20 or later only |
 | `wake-relay` | **(1.24)** `{ "device", "name", "macs", "by" }`, to one stream of each connected Beam for Linux 1.3+ (not the device itself): send Wake-on-LAN for those MAC addresses on this computer's networks |

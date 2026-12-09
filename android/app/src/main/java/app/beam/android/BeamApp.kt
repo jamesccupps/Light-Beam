@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.StrictMode
 import app.beam.android.core.BeamApi
+import app.beam.android.core.BeamLog
 import app.beam.android.core.Conversations
 import app.beam.android.core.BeamException
 import app.beam.android.core.Pairing
@@ -40,8 +41,10 @@ import app.beam.android.ui.Thumbs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -118,6 +121,16 @@ class BeamApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // (1.29) Its own log and Beam's own problems (core/BeamLog): a crash is written there and counted first, then
+        // Android's own handling goes on as before.
+        BeamLog.init(this)
+        val androidHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            BeamLog.crash(t, e)
+            androidHandler?.uncaughtException(t, e)
+        }
+        BeamLog.write("Beam ${BuildConfig.VERSION_NAME} starting (Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL})")
+        BeamLog.onProblem = { problemsSoon() }
         if (BuildConfig.DEBUG) {
             // Debug builds log main-thread disk and network work and leaked resources (logcat "StrictMode").
             StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build())
@@ -236,7 +249,8 @@ class BeamApp : Application() {
     fun onConnected() {
         try {
             repo.refreshBlocking()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            BeamLog.error("Catch-up", e) // (1.29)
         }
         inbox.catchUp()
         scope.launch(Dispatchers.IO) {
@@ -262,12 +276,65 @@ class BeamApp : Application() {
             step { phone.onConnected() }
             step { remote.onConnected() }
             step { backups.onConnected() }
+            if (BeamLog.hasProblems) problemsSoon(5_000) // (1.29) what was counted while it was away
         }
         updates.checkSoon()
     }
 
-    /** One step of the catch-up, beside the others: a failure stays its own. */
-    private fun CoroutineScope.step(block: () -> Unit) = launch { runCatching(block) }
+    /** One step of the catch-up, beside the others: a failure stays its own (and is in the log, 1.29). */
+    private fun CoroutineScope.step(block: () -> Unit) = launch { runCatching(block).onFailure { BeamLog.error("Catch-up step", it) } }
+
+    // (1.29, server 1.53) Beam's own problems (core/BeamLog) go to the server a minute after the first one counted since
+    // the last report: no timer while there's nothing to send (no wake-ups for nothing). Not connected, or a server
+    // without them: kept for the next connect.
+    private var problemsJob: Job? = null
+    private var problemsAt = 0L
+
+    /** Sends them [delayMs] from now, unless a send is already due sooner. */
+    private fun problemsSoon(delayMs: Long = 60_000) {
+        synchronized(this) {
+            val at = System.currentTimeMillis() + delayMs
+            if (problemsJob?.isActive == true && problemsAt <= at) return
+            problemsJob?.cancel()
+            problemsAt = at
+            problemsJob = scope.launch(Dispatchers.IO) {
+                delay(delayMs)
+                sendProblems()
+            }
+        }
+    }
+
+    private fun sendProblems() {
+        val api = api ?: return
+        val s = repo.state.value
+        if (s.conn != Repository.Conn.CONNECTED || s.info?.lists("problems") != true) return
+        val body = BeamLog.takeProblems() ?: return
+        try {
+            api.postProblems(body)
+            BeamLog.write("Problems: sent to the server (${BeamLog.summary(body)})")
+        } catch (e: BeamException) {
+            if (e.status == 400 || e.status == 403 || e.status == 404) BeamLog.write("Problems: the server didn't take them (${e.message})")
+            else { BeamLog.putBack(body); BeamLog.write("Problems: not sent (${e.message}); again at the next connect") }
+        } catch (e: Exception) {
+            BeamLog.putBack(body)
+            BeamLog.write("Problems: not sent (${BeamLog.describe(e)}); again at the next connect")
+        }
+    }
+
+    /** (1.29, server 1.53) Another device asked for this phone's log (Device info → Beam log, `beam collect`). */
+    fun sendLog(data: String) {
+        val id = runCatching { JSONObject(data).optString("id") }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
+        scope.launch(Dispatchers.IO) {
+            val api = api ?: return@launch
+            try {
+                val text = BeamLog.tail()
+                api.postLog(id, "beam.log", text)
+                BeamLog.write("Log: sent its last ${text.length / 1024} KB to another device")
+            } catch (e: Exception) {
+                BeamLog.error("Log", e)
+            }
+        }
+    }
 
     /** `/api/info`: what the server can do (API v3 features), its storage and addresses. Blocking. */
     fun refreshServerInfo() {
@@ -280,7 +347,8 @@ class BeamApp : Application() {
             // (1.7.6, audit S-33) also the addresses only the signed-in /api/info names (a later server leaves them
             // out of /api/hello)
             moves.learn(info.publicUrl, *info.urls.toTypedArray())
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            BeamLog.error("Server info", e) // (1.29)
         }
     }
 

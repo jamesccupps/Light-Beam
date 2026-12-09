@@ -324,6 +324,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   if (!refresh || !historyCache.has(d.id)) loadHistory(d.id); // (1.18) on every open; a refresh keeps what's there
   // (1.45) a phone's health: on every open, and again when it reports something newer than what's shown
   if (s.phone && (!refresh || !phoneCache.has(d.id) || (phoneCache.get(d.id).data?.at || 0) < (s.phone.at || 0))) loadPhone(d.id);
+  if (!refresh || !problemsCache.has(d.id)) loadProblems(d.id); // (1.53)
   const power = piPowerLine(s.throttled); // (1.22)
   const speed = piSpeedLine(s.throttled);
   const rows = [
@@ -371,6 +372,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
     hwbSection(d),
     healthSection(d), // (1.49)
     phoneSection(d),
+    problemsSection(d), // (1.53)
     historySection(d),
     other && el('div', { class: 'dev-end' }, el('button', { class: 'btn small-btn ghost danger', type: 'button', onclick: () => removeDevice(d) }, serverHas('tokens') ? 'Sign out…' : 'Forget…'))].filter(Boolean);
   if (refresh) {
@@ -633,6 +635,89 @@ function phoneSection(d) {
     note('Which app uses the battery only Android knows: the phone’s Settings → Battery → Battery usage.'));
 }
 
+// ---------------------------------------------------------------- Beam's own problems (1.53)
+// What Beam itself ran into on a device in the last 14 days (GET /api/problems?of=, trusted sign-ins): each kind, how
+// often, its last words; Clear once it's fixed (a new one alerts again). Settings → Alerts lists every device's and the
+// server's own (problemsOverview). The user, 2026-12-08: "Why do I have to always be the one to tell you about bugs".
+
+const problemsCache = new Map(); // device id, or '*' (all of them) -> { data, error, loading }
+const problemsShown = () => serverHas('problems') && me.trusted === true;
+
+async function loadProblems(id) {
+  if (!problemsShown()) return;
+  const c = problemsCache.get(id) || {};
+  if (c.loading) return;
+  problemsCache.set(id, { ...c, loading: true });
+  try {
+    problemsCache.set(id, { data: await apiJson(id === '*' ? 'api/problems' : `api/problems?of=${encodeURIComponent(id)}`) });
+  } catch (err) {
+    problemsCache.set(id, { ...c, loading: false, error: friendlyError(err) });
+  }
+  if (id !== '*') refreshDeviceInfo();
+  else if ($('#settingsDlg').open) renderSettings();
+}
+
+// A problem's alert came in: what's shown is read again.
+function problemsChanged(deviceId) {
+  problemsCache.delete('*');
+  if (deviceId) problemsCache.delete(deviceId);
+  refreshDeviceInfo();
+}
+
+function problemRow(p) {
+  const days = p.days?.length || 0;
+  const often = `${p.total} time${p.total === 1 ? '' : 's'}${days > 1 ? ` on ${days} days` : ''}${p.today && p.today !== p.total ? `, ${p.today} today` : ''}`;
+  return el('li', { class: 'warn-row' }, icon('alert'),
+    el('span', { class: 'alert-text history-text' }, el('span', {}, p.kind), p.sample && el('span', { class: 'muted small' }, p.sample), el('span', { class: 'muted small' }, often)),
+    el('span', { class: 'muted small' }, historyWhen(p.last)));
+}
+
+async function clearProblemsOf(of, name) {
+  try {
+    await api(`api/problems?of=${encodeURIComponent(of)}`, { method: 'DELETE' });
+    toast(`Cleared ${name}’s problems`);
+  } catch (err) {
+    toast(friendlyError(err), { error: true });
+  }
+  problemsChanged(of === 'server' ? null : of);
+  if ($('#settingsDlg').open) renderSettings();
+}
+
+function problemsSection(d) {
+  if (!problemsShown()) return null;
+  const c = problemsCache.get(d.id);
+  const list = c?.data?.devices?.[0]?.problems || [];
+  if (!list.length) return null; // none (or not read yet): nothing to say
+  return el('div', { class: 'history problems' },
+    el('h4', {}, 'Beam’s own problems'),
+    note(`What Beam itself ran into here in the last ${c.data.days || 14} days (network trouble left out). Clear them once they’re fixed: a new one alerts again.`),
+    el('ul', { class: 'alert-list history-list' }, ...list.slice(0, 12).map(problemRow)),
+    list.length > 12 && note(`And ${list.length - 12} more (Settings → Alerts, or beam problems, lists them all).`),
+    el('div', { class: 'dev-end' }, el('button', { class: 'btn small-btn', type: 'button', onclick: () => clearProblemsOf(d.id, d.name) }, 'Clear')));
+}
+
+// Settings → Alerts: every device's, and the server's own, the most recent first.
+function problemsOverview() {
+  if (!problemsShown()) return null;
+  const title = 'Beam’s own problems (14 days)';
+  const c = problemsCache.get('*');
+  if (!c) loadProblems('*');
+  if (!c?.data) return card(title, cardInfo(c?.error ? `Beam couldn’t get them: ${c.error}` : 'Loading…'));
+  const groups = [];
+  if (c.data.server?.length) groups.push({ name: 'Beam’s server', of: 'server', list: c.data.server });
+  for (const x of c.data.devices || []) if (x.problems?.length) groups.push({ name: x.name, of: x.id, list: x.problems });
+  if (!groups.length) return card(title, cardInfo(`None in the last ${c.data.days || 14} days.`));
+  return card(title, ...groups.map(g => {
+    const times = g.list.reduce((n, p) => n + p.total, 0);
+    const d = g.of !== 'server' && deviceById(g.of);
+    return el('div', { class: 'set-row set-stack' },
+      el('span', { class: 'set-label' }, `${g.name}: ${g.list.length} kind${g.list.length === 1 ? '' : 's'}, ${times} time${times === 1 ? '' : 's'}`),
+      el('ul', { class: 'alert-list history-list' }, ...g.list.slice(0, 5).map(problemRow)),
+      g.list.length > 5 && note(`And ${g.list.length - 5} more${d ? ' in its Device info' : ''}.`),
+      buttonRow(d && smallBtn('Device info', () => openDeviceInfo(d)), smallBtn('Clear', () => clearProblemsOf(g.of, g.name))));
+  }));
+}
+
 // ---------------------------------------------------------------- history (1.18)
 // What happened to a device, newest first (GET /api/devices/{id}/history): a PC's restarts and shutdowns and who asked,
 // power losses, blue screens, when someone signed in after, Beam's own crashes; and the spells Beam saw it offline.
@@ -705,6 +790,7 @@ const alertsSupported = () => Boolean(serverSettings?.alerts) || serverHas('aler
 function onAlertEvent(a) {
   if (!a || !a.text) return;
   if (recentAlerts) recentAlerts = [a, ...recentAlerts.filter(x => x.id !== a.id)].slice(0, 100); // the history has them all
+  if (a.kind === 'problems') problemsChanged(a.device); // (1.53)
   if ($('#settingsDlg').open) renderSettings();
   if (a.device && a.device === me.id && !['serverDisk', 'tailscaleKey', 'powerLoss'].includes(a.kind)) return; // the device itself tells its user (not about its Tailscale key or a power loss)
   if (!document.hidden) {
@@ -788,7 +874,9 @@ function sectionAlerts() {
       typeof a.health === 'boolean' && switchRow(serverHas('phone-health') ? 'A device’s health: HW Blackbox finds a problem on a PC, or a phone’s battery is hot or won’t charge' : 'HW Blackbox finds a problem on a PC', a.health, v => setAlerts({ health: v }),
         { hint: `A new “Problem” in its findings (Device info shows them all), where a PC runs HW Blackbox${serverHas('phone-health') ? ', or in a phone’s health (Beam for Android 1.24)' : ''}. The same one alerts again once it has been gone 6 hours.` }), // (1.39; 1.45 phones)
       typeof a.hardware === 'boolean' && switchRow('A Raspberry Pi is too hot or short of power', a.hardware, v => setAlerts({ hardware: v }), { hint: 'Its processor at 80 °C or more, or a power supply too weak for it (Beam for Linux says).' }), // (1.22)
-      typeof a.down === 'boolean' && switchRow('The Beam server was down', a.down, v => setAlerts({ down: v }), { hint: 'Once it’s back: for how long, and why when it can tell (an update of Node.js, the computer restarting).' })), // (1.27.2)
+      typeof a.down === 'boolean' && switchRow('The Beam server was down', a.down, v => setAlerts({ down: v }), { hint: 'Once it’s back: for how long, and why when it can tell (an update of Node.js, the computer restarting).' }), // (1.27.2)
+      typeof a.problems === 'boolean' && switchRow('Beam itself runs into a problem', a.problems, v => setAlerts({ problems: v }), { hint: 'Something new going wrong in Beam on a device or on the server, or something known happening far more often than usual: at most 3 a device a day. Network trouble and the server restarting are left out.' })), // (1.53)
+    problemsOverview(), // (1.53)
     others.length > 0 && card('A device goes offline',
       cardInfo('After 10 minutes offline, and again when it’s back.'),
       ...others.map(d => offlineAlertToggle(d, d.name))),
