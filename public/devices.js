@@ -430,6 +430,17 @@ function healthSection(d) {
   if (h.battery) facts.push(['Battery', `holds ${h.battery.health}% of what it was made to${h.battery.cycles ? ` · ${h.battery.cycles} cycles` : ''}`, h.battery.health < 70]);
   if (h.antivirus?.length) facts.push(['Antivirus', h.antivirus.map(a => `${a.name}${a.on ? (a.current ? '' : ' (out of date)') : ' (off)'}`).join(', '), !h.antivirus.some(a => a.on)]);
   if (h.restartPending) facts.push(['Restart', 'One is waiting (Windows Update or a servicing step)']);
+  // (1.54, the work agent 1.6) the building hub's checks: remote-access tools, Windows Update, BitLocker, what's new
+  const day = ts => dateFormat({ month: 'short', day: 'numeric' }).format(ts);
+  if (h.remoteTools) facts.push(['Remote access', h.remoteTools.map(t => `${t.name}${t.version ? ` ${t.version}` : ''}${t.running ? ' (running)' : ''}`).join(', ') || 'No remote-access tools']);
+  const u = h.updates;
+  if (u) facts.push(['Windows Update', [u.pending ? `${u.pending} waiting${u.pendingSince ? ` since ${day(u.pendingSince)}` : ''}` : 'Nothing waiting',
+    u.lastInstalled && `last installed ${day(u.lastInstalled)}`, u.rebootRequired && 'a restart finishes them'].filter(Boolean).join(' · '), u.pendingSince < Date.now() - 3 * 864e5]);
+  if (h.bitlocker?.length) facts.push(['BitLocker', h.bitlocker.map(b => `${b.drive} ${b.protection}${b.protection !== 'on' && b.encrypted ? ` (${b.encrypted}% encrypted)` : ''}`).join(', ')]);
+  for (const [k, label] of [['services', 'New service'], ['tasks', 'New task']]) {
+    for (const a of h[k]?.added || []) facts.push([`${label}, ${day(a.at)}`, [a.display || a.name, a.run, a.account && `as ${a.account}`, a.flags?.join(', ')].filter(Boolean).join(' · '), a.flags]);
+    if (h[k]?.more) facts.push([`${label}s`, `${h[k].more} more in 30 days`]);
+  }
   const e = h.events;
   if (e) {
     const parts = [e.hardware && `${e.hardware} hardware`, e.disk && `${e.disk} disk`, e.unexpected && `${e.unexpected} unexpected start${e.unexpected === 1 ? '' : 's'}`,

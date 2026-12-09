@@ -730,9 +730,13 @@ namespace Beam
                 case "ping":
                     if (Json.Bool(d, "poke", false))
                     {
-                        // A poke's ping answers every check waiting (two checks close together share it).
-                        foreach (var w in pokeWaiters) w.TrySetResult(true);
+                        // A poke's ping answers every check waiting (two checks close together share it). (1.41.1) From a
+                        // copy: a check's await goes on inside TrySetResult (the same UI thread) and its finally removes it
+                        // from the list, so walking the list itself threw "Collection was modified" (Robin Laptop, 27 times
+                        // on 2026-12-09, the first day Beam's own problems were counted) and left a second check unanswered.
+                        var waiting = pokeWaiters.ToArray();
                         pokeWaiters.Clear();
+                        foreach (var w in waiting) w.TrySetResult(true);
                     }
                     break;
                 case "login-request":

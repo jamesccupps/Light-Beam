@@ -9694,6 +9694,93 @@ test('1.49 a work PC’s health (the work agent 1.3): status `health` checked an
   } finally { await s.stop(); }
 });
 
+test('1.54 the building hub’s checks on a work PC (the work agent 1.6): remote-access tools, new services and scheduled tasks (a program’s path and flags, never its arguments), Windows Update, BitLocker; checked and cut, no alert of Beam’s own, whole in the monitor feed; the agent’s own look keeps a baseline and flags what’s new', async () => {
+  const s = await startServer('hub154', 8793);
+  try {
+    const K = s.key;
+    const pc = app(K, 'workdesk0154', 'Work Desk', 'work', { 'X-Beam-App-Version': '1.6.0', ...from('100.64.54.2') });
+    const own = app(K, 'ownpc000154', 'Owner Laptop', 'windows', from('100.64.54.4'));
+    for (const h of [pc, own]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    const put = health => s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify({ health }) });
+    const t = Date.now();
+    const svc = { name: 'Updater', display: 'Updater service', start: 'auto', run: 'C:\\Users\\Public\\u.exe', flags: ['encoded', 'download', 'nonsense', 'encoded'], account: 'LocalSystem', at: t - 5000, args: '-enc SECRET' };
+    const health = {
+      at: t, checks: [],
+      remoteTools: [{ name: 'AnyDesk', version: '9.0.1', running: true }, { name: 'Chrome Remote Desktop', running: 'yes' }, { version: '1' }, 'TeamViewer'],
+      services: { total: 312, added: [svc, { name: '', run: 'x', at: t }, { name: 'Old', run: 'C:\\x.exe', at: 5 }], more: 3 },
+      tasks: { total: 180, added: [{ name: '\\Updater ' + 'x'.repeat(300), start: 'logon', run: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', flags: ['hidden', 'script'], account: 'NT AUTHORITY\\SYSTEM', at: t - 1000 }] },
+      updates: { pending: 2, pendingSince: t - 4 * 864e5, lastInstalled: t - 20 * 864e5, rebootRequired: true, checkedAt: t, searchedAt: t - 3600e3 },
+      bitlocker: [{ drive: 'C:', protection: 'on', encrypted: 100 }, { drive: 'D:', protection: 'weird', encrypted: 250 }, { drive: 'nope', protection: 'on' }],
+    };
+    // 1. Kept as checked: unknown fields and flags dropped, text cut, a bad entry left out; no alert of Beam's own.
+    assert.equal((await put(health)).status, 204);
+    const d = (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    const h = d.status.health;
+    assert.deepEqual(h.remoteTools, [{ name: 'AnyDesk', version: '9.0.1', running: true }, { name: 'Chrome Remote Desktop', running: false }]);
+    assert.deepEqual(h.services, { total: 312, added: [{ name: 'Updater', display: 'Updater service', start: 'auto', run: 'C:\\Users\\Public\\u.exe', flags: ['encoded', 'download'], account: 'LocalSystem', at: t - 5000 }], more: 3 });
+    assert.deepEqual([h.tasks.total, h.tasks.added[0].name.length, h.tasks.added[0].flags, h.tasks.added[0].start], [180, 256, ['hidden', 'script'], 'logon']);
+    assert.deepEqual(h.updates, { pending: 2, pendingSince: t - 4 * 864e5, lastInstalled: t - 20 * 864e5, rebootRequired: true, checkedAt: t, searchedAt: t - 3600e3 });
+    assert.deepEqual(h.bitlocker, [{ drive: 'C:', protection: 'on', encrypted: 100 }, { drive: 'D:', protection: 'unknown', encrypted: 0 }]);
+    assert.doesNotMatch(JSON.stringify(d), /SECRET/, 'never an argument');
+    assert.equal((await s.req('GET', '/api/alerts', { headers: own })).json.alerts.filter(a => a.kind === 'health').length, 0, 'the hub judges them');
+    // 2. Nothing waiting: no pendingSince; a part that isn't right is left out, the rest kept.
+    assert.equal((await put({ ...health, updates: { pending: 0, pendingSince: t, rebootRequired: false, checkedAt: t }, services: { added: [] }, tasks: 'x' })).status, 204);
+    const h2 = (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
+    assert.deepEqual([h2.updates, h2.services, h2.tasks, h2.remoteTools.length], [{ pending: 0, rebootRequired: false, checkedAt: t }, undefined, undefined, 2]);
+    // 3. In the monitor feed, whole.
+    assert.equal((await put(health)).status, 204);
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
+    const feed = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
+    const f = feed.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
+    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.54.0']);
+  } finally { await s.stop(); }
+
+  // 4. The agent's own look (BeamWork.exe security, test mode): the first is the baseline; a service and a task added
+  // after it are listed with their program's path (svchost: its DLL), flags from their arguments and the account,
+  // never the arguments themselves; the one that looks wrong first.
+  const exe = path.join(ROOT, 'work-agent', 'bin', 'BeamWork.exe');
+  if (!IS_WIN || !fs.existsSync(exe)) return console.log('    (the agent part skipped: BeamWork.exe isn’t built: work-agent\\build.cmd)');
+  const data = path.join(TMP, 'work-security-data'), tasksDir = path.join(TMP, 'work-security-tasks'), extra = path.join(TMP, 'work-security-services.json');
+  fs.mkdirSync(path.join(tasksDir, 'Vendor'), { recursive: true });
+  const task = (cmd, args, user) => `\uFEFF<?xml version="1.0" encoding="UTF-16"?>\r\n<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>${user}</UserId></Principal></Principals><Settings><Enabled>true</Enabled></Settings><Actions Context="Author"><Exec><Command>${cmd}</Command>${args ? `<Arguments>${args}</Arguments>` : ''}</Exec></Actions></Task>`;
+  const writeTask = (name, xml) => fs.writeFileSync(path.join(tasksDir, name), Buffer.from(xml, 'utf16le'));
+  writeTask('Vendor\\Old Task', task('"C:\\Program Files\\Vendor\\old.exe"', '', 'S-1-5-18'));
+  fs.writeFileSync(extra, JSON.stringify([{ name: 'BeamTestOld', image: '"C:\\Program Files\\Vendor\\svc.exe" --run', account: 'LocalSystem', start: 2 }]));
+  const env = { ...process.env, BEAMWORK_DATA: data, BEAMWORK_TEST: '1', BEAMWORK_TEST_TASKS: tasksDir, BEAMWORK_TEST_SERVICES: extra };
+  const look = () => {
+    const r = spawnSync(exe, ['security'], { env, encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+  };
+  let x = look();
+  assert.deepEqual([x.services.added, x.tasks.added, x.tasks.total], [[], [], 1], 'the first look is the baseline');
+  assert.ok(x.services.total > 1 && Array.isArray(x.remoteTools) && x.updates && Number.isInteger(x.updates.pending), JSON.stringify(x).slice(0, 400));
+  writeTask('Vendor\\Fine Task', task('%ProgramFiles%\\Vendor\\fine.exe', '/quiet', 'S-1-5-18'));
+  writeTask('Sneaky', task('powershell.exe', '-NoP -w hidden -enc QQBCAEMA', 'S-1-5-18'));
+  fs.writeFileSync(extra, JSON.stringify([
+    { name: 'BeamTestOld', image: '"C:\\Program Files\\Vendor\\svc.exe" --run', account: 'LocalSystem', start: 2 },
+    { name: 'BeamTestNew', display: 'Beam test new', image: 'C:\\Users\\Public\\agent.exe --url https://example.invalid/x --password hunter2', account: '.\\svcuser', start: 3 },
+    { name: 'BeamTestShared', image: '%SystemRoot%\\System32\\svchost.exe -k netsvcs', dll: '%SystemRoot%\\System32\\beamtest.dll', account: 'LocalSystem', start: 2 },
+  ]));
+  x = look();
+  const out = JSON.stringify(x);
+  assert.doesNotMatch(out, /hunter2|QQBCAEMA|--url|\/quiet|-NoP/, 'never an argument');
+  assert.deepEqual(x.services.added.map(a => [a.name, a.run, a.flags, a.account, a.start]), [
+    ['BeamTestNew', 'C:\\Users\\Public\\agent.exe', ['download'], '.\\svcuser', 'manual'],
+    ['BeamTestShared', path.join(process.env.SystemRoot, 'System32', 'beamtest.dll'), undefined, 'LocalSystem', 'auto'],
+  ]);
+  const tasks = Object.fromEntries(x.tasks.added.map(a => [a.name, a]));
+  assert.deepEqual(Object.keys(tasks), ['\\Sneaky', '\\Vendor\\Fine Task'], 'the one that looks wrong first');
+  assert.deepEqual([tasks['\\Sneaky'].run.toLowerCase(), tasks['\\Sneaky'].flags, tasks['\\Sneaky'].start, tasks['\\Sneaky'].account],
+    [path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe').toLowerCase(), ['encoded', 'hidden'], 'logon', 'NT AUTHORITY\\SYSTEM'], 'a bare name found as Windows finds it');
+  assert.equal(tasks['\\Vendor\\Fine Task'].run, path.join(process.env.ProgramFiles, 'Vendor', 'fine.exe'));
+  assert.equal(tasks['\\Vendor\\Fine Task'].flags, undefined);
+  assert.ok(x.services.added.every(a => a.at > Date.now() - 600e3) && x.tasks.total === 3);
+  // 5. A third look: the same ones, the same times (kept on disk).
+  const y = look();
+  assert.deepEqual(y.services.added.map(a => a.at), x.services.added.map(a => a.at));
+});
+
 test('1.40 a SHA-256 for every upload (the 2026-11-21 audit’s F1): kept while it arrives (a chunk that breaks off, a restart), the sender’s checked before it becomes an item (422 checksum, upload-cancelled damaged), the one-shot upload too, a forward keeps it, Repr-Digest on GET /api/file (a 206 too), lists and events leave it out; the partial file cut under the server is caught', async () => {
   let s = await startServer('sha140', 8797);
   try {

@@ -47,6 +47,7 @@ namespace BeamWork
                 Part("restart", () => { if (RestartPending()) h["restartPending"] = true; });
                 Part("events", () => { var e = Events(); if (e != null) h["events"] = e; });
                 Part("by disk", () => ByDisk(disks)); // (1.3.2) the disk behind resets and bad blocks
+                Part("security", () => Security.AddTo(h, true, false)); // (1.6.0, Beam 1.54: for the building's hub; no findings of its own)
                 h["checks"] = Checks(h, drives, disks, av).ToArray();
                 return h;
             }

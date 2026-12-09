@@ -12,6 +12,23 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.54.0 (2026-12-09): a building monitor's checks on every work PC
+
+**Versions:** server 1.54.0; the work agent 1.6.0; the Windows app 1.41.1; the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **The work agent reads what a building's monitor checks on its own server**, for every work PC, and sends it with
+  its health (Device info, and the monitor feed, `GET /api/monitor`): remote-access tools installed or running
+  (TeamViewer, AnyDesk, ScreenConnect, the VNCs, RMM agents and about 45 more; a viewer alone isn't one), services and
+  scheduled tasks that are new since the agent's first look (for 30 days: each one's program, the account it runs as,
+  and whether its arguments are encoded, download something, decode a script or hide a window; the arguments
+  themselves never leave the PC), Windows Update (updates waiting and since when, the last install, a restart waiting
+  for them; from Windows Update's own last search, every 6 hours) and BitLocker on each fixed drive. Data only: the
+  monitor judges it, so Beam raises no alert of its own for it. `BeamWork.exe security` prints what it would send.
+- **Windows:** answering two stream checks close together (after waking up, a network change) no longer throws
+  "Collection was modified" (a laptop logged it 27 times on the first day Beam counted its own problems), and the
+  second check gets its answer instead of reconnecting.
+
 ## 1.53.0 (2026-12-08): Beam tells you about its own problems
 
 **Versions:** server 1.53.0; the Windows app 1.41.0; the Android app 1.29.0; the `beam` command 1.10.0 (Beam for

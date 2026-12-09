@@ -31,6 +31,13 @@ namespace BeamWork
                     case "console": return Agent.RunConsole();
                     case "helper": return args.Length > 1 ? Rfb.RunHelper(args[1]) : 2; // (the screen, started by the service)
                     case "version": Console.WriteLine(Version.Text); return 0;
+                    case "security": // (1.6.0) what it reports for the hub, now (Windows Update's too): the baseline is kept only in test mode
+                    {
+                        var d = new System.Collections.Generic.Dictionary<string, object>();
+                        Security.AddTo(d, Agent.TestMode, true);
+                        Console.WriteLine(Json.Stringify(d));
+                        return 0;
+                    }
                     default:
                         Console.WriteLine("Beam's work agent " + Version.Text + "\n\n" +
                             "  BeamWork.exe install --server <Beam's address> --key <enrollment key> [--name <name>]\n" +

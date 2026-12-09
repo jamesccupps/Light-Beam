@@ -369,6 +369,9 @@ async function doublepoke(r) {
   await sleep(12000);
   r.check(r.count(/no answer on the stream/, from) === 0, 'both checks get their answer');
   r.check(r.count(/Events: connected/) === before, 'no reconnect');
+  // (1.41.1) answering them walked the list a finished check takes itself out of: "Collection was modified" each time
+  // (Robin Laptop, 2026-12-09)
+  r.check(r.count(/Collection was modified/, from) === 0, 'no error answering them');
 }
 
 // Finding 7: a 401 from something that isn't this Beam (another app took over the address) must not wipe anything.

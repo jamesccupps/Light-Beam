@@ -2876,6 +2876,8 @@ function normalizeMac(value) {
 // supply's last readings), its dashboard's port (for its own PC's window), when it looked. Keys it doesn't know are
 // left out (newer apps may say more).
 const HWB_LEVELS = new Set(['bad', 'warn', 'info']);
+// (1.54) what a new service's or task's arguments say (worked out on the PC; the arguments never leave it)
+const HEALTH_FLAGS = new Set(['encoded', 'download', 'script', 'hidden']);
 // (1.49, the work agent 1.3) A work PC's health, read as SYSTEM: readings and findings (`checks`, as HW Blackbox's).
 // Lenient for what it doesn't know (a newer agent's fields are dropped until this server knows them), strict for what it
 // keeps: numbers in range, text cut, lists capped.
@@ -2924,6 +2926,39 @@ function parseHealth(v) {
     if (!out.antivirus.length) delete out.antivirus;
   }
   if (v.restartPending === true) out.restartPending = true;
+  // (1.54, the work agent 1.6: the building hub's checks on every work PC; data only, the hub judges them) remote-access
+  // tools, services and scheduled tasks new since the agent's first look (a program's path and flags, never its
+  // arguments), Windows Update, BitLocker
+  const ms = x => int(x, Date.UTC(2000, 0, 1), now() + 86400e3);
+  if (Array.isArray(v.remoteTools)) {
+    out.remoteTools = v.remoteTools.slice(0, 30).filter(isPlainObject).map(t => {
+      const name = text(t.name, 60), version = text(t.version, 40);
+      return name ? { name, ...(version && { version }), running: t.running === true } : null;
+    }).filter(Boolean);
+  }
+  for (const kind of ['services', 'tasks']) {
+    const x = v[kind];
+    if (!isPlainObject(x) || int(x.total, 0, 1e5) === undefined) continue;
+    const added = (Array.isArray(x.added) ? x.added : []).slice(0, 20).filter(isPlainObject).map(a => {
+      const name = text(a.name, 256), at = ms(a.at);
+      if (!name || at === undefined) return null;
+      const display = text(a.display, 100), start = text(a.start, 20), run = text(a.run, 260), account = text(a.account, 100);
+      const flags = Array.isArray(a.flags) ? [...new Set(a.flags.filter(f => HEALTH_FLAGS.has(f)))] : [];
+      return { name, ...(display && { display }), ...(start && { start }), run, ...(flags.length && { flags }), ...(account && { account }), at };
+    }).filter(Boolean);
+    const more = int(x.more, 1, 1e5);
+    out[kind] = { total: x.total, added, ...(more && { more }) };
+  }
+  if (isPlainObject(v.updates) && int(v.updates.pending, 0, 1e4) !== undefined && ms(v.updates.checkedAt) !== undefined) {
+    const u = v.updates;
+    out.updates = { pending: u.pending, ...(u.pending > 0 && ms(u.pendingSince) !== undefined && { pendingSince: u.pendingSince }),
+      ...(ms(u.lastInstalled) !== undefined && { lastInstalled: u.lastInstalled }), rebootRequired: u.rebootRequired === true, checkedAt: u.checkedAt,
+      ...(ms(u.searchedAt) !== undefined && { searchedAt: u.searchedAt }) };
+  }
+  if (Array.isArray(v.bitlocker)) {
+    out.bitlocker = v.bitlocker.slice(0, 26).filter(b => isPlainObject(b) && typeof b.drive === 'string' && /^[A-Z]:$/.test(b.drive)).map(b => ({
+      drive: b.drive, protection: ['on', 'off', 'suspended'].includes(b.protection) ? b.protection : 'unknown', encrypted: int(b.encrypted, 0, 100) ?? 0 }));
+  }
   if (isPlainObject(v.events)) {
     const e = {};
     for (const k of ['days', 'hardware', 'hardwareFatal', 'disk', 'badBlocks', 'diskResets', 'corruption', 'unexpected', 'serviceCrashes']) {

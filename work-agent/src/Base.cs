@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 
 namespace BeamWork
 {
-    static class Version { public const string Text = "1.5.0"; }
+    static class Version { public const string Text = "1.6.0"; }
 
     static class Machine
     {

@@ -1790,7 +1790,18 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   letters? ["G:"], resets? / badBlocks? (7 days of its System log records) }] (16), battery?: { health (% of design),
   cycles? }, antivirus?: [{ name, on, current }] (Security Center; not on Windows Server), restartPending?: true,
   events?: { days, hardware, hardwareFatal, disk, badBlocks, diskResets, corruption, unexpected, serviceCrashes },
-  checks: [{ id?, level: bad|warn|info, title, summary? }] (12) }`: unknown fields dropped, the rest checked and cut
+  checks: [{ id?, level: bad|warn|info, title, summary? }] (12), (1.54, the agent 1.6: the building hub's checks, data
+  only: no findings or alerts of Beam's) remoteTools?: [{ name, version?, running }] (30; installed programs, services
+  and running programs matched against a list of remote-access tools; a viewer only isn't one), services? / tasks?:
+  { total, added: [{ name (a task: its path), display?, start? (auto|delayed|manual|disabled|boot|system; a task: its
+  first trigger's kind or disabled), run (its program's path, never its arguments; a shared svchost service: its DLL; a
+  COM handler task: its DLL), flags?: encoded|download|script|hidden (worked out from the arguments on the PC), account?,
+  at }] (20: new since the agent's first look, for 30 days, the ones outside Windows and Program Files or flagged first),
+  more? }, updates?: { pending (not the antivirus's definitions or Store apps), pendingSince? (when the agent first saw
+  the oldest still waiting), lastInstalled?, rebootRequired, checkedAt, searchedAt? (Windows Update's own last search:
+  the agent reads its results every 6 hours and never searches itself) }, bitlocker?: [{ drive, protection:
+  on|off|suspended|unknown, encrypted (%) }] (fixed drives; off on every drive where Windows has no BitLocker) }`:
+  unknown fields dropped, the rest checked and cut
   (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
   the inbox; (1.49.1) in the log with its words, and the whole list whenever it changes; only the system drive's space
   is `bad`/`warn`, another drive nearly full is `info`); tied to its machine (`rcMachine`) at its
