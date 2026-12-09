@@ -11,6 +11,9 @@
 //   health.bitlocker    [{ drive, protection: on|off|suspended|unknown, encrypted }]
 // The first look is the baseline (%ProgramData%\BeamWork\security.json): what is new after it is listed for 30 days,
 // 20 at most (the ones that look wrong first, then the newest).
+// (1.6.1, Windows app 1.42) Compiled into the Windows app too (windows\src\WorkHealth.cs gives it Log, Json, Config.Dir,
+// Agent.TestMode), where it runs as the signed-in user: scheduled tasks then come from Task Scheduler's own list and
+// BitLocker from the drive property Explorer shows. Keep it free of anything only the agent has.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -65,14 +68,15 @@ namespace BeamWork
         {
             lock (gate)
             {
-                if (DateTime.UtcNow - scannedAt >= ScanEvery || services == null)
+                TimeSpan every = Agent.TestMode ? TimeSpan.FromSeconds(3) : ScanEvery; // (tests: a change shows at once)
+                if (DateTime.UtcNow - scannedAt >= every || services == null)
                 {
                     scannedAt = DateTime.UtcNow;
                     Part("services", () => services = ReadServices());
                     Part("scheduled tasks", () => tasks = ReadTasks());
                     Part("installed programs", () => installed = ReadInstalled());
                 }
-                if (DateTime.UtcNow - bitlockerAt >= BitLockerEvery)
+                if (DateTime.UtcNow - bitlockerAt >= (Agent.TestMode ? every : BitLockerEvery))
                 {
                     bitlockerAt = DateTime.UtcNow;
                     Part("BitLocker", () => bitlocker = ReadBitLocker());
@@ -349,7 +353,54 @@ namespace BeamWork
 
         static List<TaskInfo> ReadTasks()
         {
-            string root = Agent.TestMode && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BEAMWORK_TEST_TASKS")) ? Environment.GetEnvironmentVariable("BEAMWORK_TEST_TASKS") : Path.Combine(System32, "Tasks");
+            string test = Agent.TestMode ? Environment.GetEnvironmentVariable("BEAMWORK_TEST_TASKS") : null;
+            if (!string.IsNullOrEmpty(test)) return ReadTaskFiles(test);
+            // (Windows app 1.42: not SYSTEM) the folder is administrators' only: Task Scheduler's own list instead, what
+            // this account may see (234 of the tasks on Desktop)
+            try { return ReadTaskFiles(Path.Combine(System32, "Tasks")); }
+            catch (UnauthorizedAccessException) { return ReadTasksCom(); }
+        }
+
+        static List<TaskInfo> ReadTasksCom()
+        {
+            var list = new List<TaskInfo>();
+            object svc = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service", true));
+            Call(svc, "Connect");
+            var folders = new Queue<object>();
+            folders.Enqueue(Call(svc, "GetFolder", "\\"));
+            while (folders.Count > 0 && list.Count < 5000)
+            {
+                object f = folders.Dequeue();
+                try
+                {
+                    object ts = Call(f, "GetTasks", 1); // hidden ones too
+                    int n = Convert.ToInt32(Get(ts, "Count"), CultureInfo.InvariantCulture);
+                    for (int i = 1; i <= n; i++)
+                        try
+                        {
+                            object t = Get(ts, "Item", i);
+                            string path = Convert.ToString(Get(t, "Path"), CultureInfo.InvariantCulture) ?? "";
+                            using (var r = XmlReader.Create(new StringReader(Convert.ToString(Get(t, "Xml"), CultureInfo.InvariantCulture) ?? ""), XmlSafe))
+                            {
+                                var doc = new XmlDocument { XmlResolver = null };
+                                doc.Load(r);
+                                list.Add(ParseTask(doc, path));
+                            }
+                        }
+                        catch { }
+                    object subs = Call(f, "GetFolders", 0);
+                    int m = Convert.ToInt32(Get(subs, "Count"), CultureInfo.InvariantCulture);
+                    for (int i = 1; i <= m; i++) try { folders.Enqueue(Get(subs, "Item", i)); } catch { }
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        static readonly XmlReaderSettings XmlSafe = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+
+        static List<TaskInfo> ReadTaskFiles(string root)
+        {
             var list = new List<TaskInfo>();
             var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
@@ -379,8 +430,13 @@ namespace BeamWork
         static TaskInfo ReadTask(string file, string name)
         {
             var doc = new XmlDocument { XmlResolver = null };
-            using (var r = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+            using (var r = XmlReader.Create(file, XmlSafe))
                 doc.Load(r);
+            return ParseTask(doc, name);
+        }
+
+        static TaskInfo ParseTask(XmlDocument doc, string name)
+        {
             Func<string, XmlNode> one = x => doc.SelectSingleNode(x);
             XmlNode enabled = one("/*[local-name()='Task']/*[local-name()='Settings']/*[local-name()='Enabled']");
             XmlNode trigger = one("/*[local-name()='Task']/*[local-name()='Triggers']/*");
@@ -613,10 +669,48 @@ namespace BeamWork
             }
             catch (ManagementException ex)
             {
+                if (ex.ErrorCode == ManagementStatus.AccessDenied) return BitLockerShell(fixedDrives); // (Windows app 1.42: not an administrator)
                 if (ex.ErrorCode != ManagementStatus.InvalidNamespace) throw;
                 // BitLocker isn't part of this Windows (a server without the feature): off on every drive
                 foreach (var drive in fixedDrives) { var d = new Dictionary<string, object>(); d["drive"] = drive; d["protection"] = "off"; d["encrypted"] = 0; list.Add(d); }
             }
+            catch (UnauthorizedAccessException) { return BitLockerShell(fixedDrives); }
+            return list.OrderBy(d => (string)d["drive"]).Take(26).ToList();
+        }
+
+        // (Windows app 1.42) Without administrator rights: the drive property Explorer shows (System.Volume.BitLockerProtection;
+        // the Shell wants a single-threaded apartment, so its own thread, 15 s at most). 1 on, 2 off, 3 encrypting, 4
+        // decrypting, 5 suspended, 6 on and locked, 8 waiting for activation (encrypted, its key in the clear: unprotected);
+        // nothing (a Windows without BitLocker): off. How far a conversion has got isn't there: 100 or 0.
+        static List<Dictionary<string, object>> BitLockerShell(List<string> fixedDrives)
+        {
+            var list = new List<Dictionary<string, object>>();
+            Exception failed = null;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
+                    object drives = Call(shell, "NameSpace", 17); // ssfDRIVES: This PC
+                    foreach (var drive in fixedDrives)
+                    {
+                        object item = Call(drives, "ParseName", drive + "\\");
+                        if (item == null) continue;
+                        object v = Call(item, "ExtendedProperty", "System.Volume.BitLockerProtection");
+                        int n = v == null || v is DBNull ? 0 : Convert.ToInt32(v, CultureInfo.InvariantCulture);
+                        var d = new Dictionary<string, object>();
+                        d["drive"] = drive;
+                        d["protection"] = n == 1 || n == 6 ? "on" : n == 5 || n == 8 ? "suspended" : n == 3 || n == 4 ? "unknown" : "off";
+                        d["encrypted"] = n == 1 || n == 5 || n == 6 || n == 8 ? 100 : 0;
+                        list.Add(d);
+                    }
+                }
+                catch (Exception ex) { failed = ex; }
+            }) { IsBackground = true, Name = "BitLocker" };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            if (!t.Join(TimeSpan.FromSeconds(15))) throw new System.TimeoutException("the Shell didn't answer in 15 s");
+            if (failed != null) throw failed;
             return list.OrderBy(d => (string)d["drive"]).Take(26).ToList();
         }
 
@@ -627,7 +721,7 @@ namespace BeamWork
             if (updatesThread != null) return;
             updatesThread = new Thread(() =>
             {
-                Thread.Sleep(TimeSpan.FromMinutes(1));
+                Thread.Sleep(Agent.TestMode ? TimeSpan.FromSeconds(2) : TimeSpan.FromMinutes(1));
                 for (;;)
                 {
                     try

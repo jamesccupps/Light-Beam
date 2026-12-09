@@ -450,7 +450,7 @@ function healthSection(d) {
   }
   return el('div', { class: 'history hwb health' },
     el('h4', {}, 'Health'),
-    note([`Read by its work agent`, Number.isFinite(h.at) && `${timeAgo(h.at)}`].filter(Boolean).join(' ')),
+    note([d.platform === 'work' ? 'Read by its work agent' : 'Read by its Beam app (without administrator rights: no disk temperature, wear or SMART)', Number.isFinite(h.at) && `${timeAgo(h.at)}`].filter(Boolean).join(' ')),
     !checks.length && note('Nothing to look at.'),
     rows.length > 0 && el('ul', { class: 'alert-list history-list' }, ...rows),
     facts.length > 0 && el('dl', { class: 'facts health-facts' }, ...facts.flatMap(([k, v, low]) => [el('dt', {}, k), el('dd', { class: low ? 'low' : null }, v)])));

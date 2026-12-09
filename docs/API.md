@@ -1801,7 +1801,10 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   the oldest still waiting), lastInstalled?, rebootRequired, checkedAt, searchedAt? (Windows Update's own last search:
   the agent reads its results every 6 hours and never searches itself) }, bitlocker?: [{ drive, protection:
   on|off|suspended|unknown, encrypted (%) }] (fixed drives; off on every drive where Windows has no BitLocker) }`:
-  unknown fields dropped, the rest checked and cut
+  unknown fields dropped, the rest checked and cut. (1.54.1, Windows app 1.42) The Windows app sends the same `health`
+  for its own PC (as the signed-in user: no disk temperature, wear or SMART; tasks from Task Scheduler's list; BitLocker
+  from the drive property, `encrypted` 100 or 0), only when it changed; where its status has `hwBlackbox`, a new `bad`
+  health finding is logged, not alerted (HW Blackbox's own alert covers the PC)
   (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
   the inbox; (1.49.1) in the log with its words, and the whole list whenever it changes; only the system drive's space
   is `bad`/`warn`, another drive nearly full is `info`); tied to its machine (`rcMachine`) at its

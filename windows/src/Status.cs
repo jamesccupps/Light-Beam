@@ -20,7 +20,8 @@ namespace Beam
 {
     class StatusReporter
     {
-        static readonly TimeSpan Check = TimeSpan.FromMinutes(15);   // look at storage & co. this often
+        static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(15); // look at storage & co. (and, 1.42, health) this often
+        TimeSpan Check { get { return app.Cfg.CustomPath && app.Cfg.TestStatusSec > 0 ? TimeSpan.FromSeconds(app.Cfg.TestStatusSec) : CheckEvery; } }
         static readonly TimeSpan Refresh = TimeSpan.FromHours(6);    // report unchanged status this often
         readonly App app;
         readonly Timer timer;          // every minute on battery-powered PCs (battery changes), else every 15 minutes
@@ -47,7 +48,7 @@ namespace Beam
             // Another server or device record (signed in again, switched, moved): it has no status from us yet.
             string to = app.Cfg.Server + "|" + app.Cfg.ServerId + "|" + app.Me;
             if (to != reportedTo) { reportedTo = to; Forget(); }
-            timer.Interval = Battery() != null ? 60 * 1000 : (int)Check.TotalMilliseconds;
+            timer.Interval = (int)Math.Min(Battery() != null ? 60 * 1000 : Check.TotalMilliseconds, Check.TotalMilliseconds);
             timer.Start();
             // A reconnect after a short blip needs no report unless something changed; after an hour it gets one.
             Report("connect", DateTime.UtcNow - lastSent > TimeSpan.FromHours(1));
@@ -155,6 +156,7 @@ namespace Beam
             if (SiteFinder.Signature(Val(last, "sites")) != SiteFinder.Signature(Val(body, "sites"))) return true; // (1.24)
             if (HwBlackbox.Signature(Part(last, "hwBlackbox")) != HwBlackbox.Signature(Part(body, "hwBlackbox"))) return true; // (1.27)
             if (RdpSignature(Part(last, "rdpGraphics")) != RdpSignature(Part(body, "rdpGraphics"))) return true; // (1.30)
+            if (WorkHealth.Signature(Part(last, "health")) != WorkHealth.Signature(Part(body, "health"))) return true; // (1.42)
             return string.Join(",", (string[])last["macs"]) != string.Join(",", (string[])body["macs"]);
         }
 
@@ -207,8 +209,18 @@ namespace Beam
                     var g = RdpGraphics();
                     if (g != null) body["rdpGraphics"] = g;
                 }
+                // (1.42, Beam 1.54.1) this PC's health and the building hub's checks, as a work PC's agent reports them
+                // (WorkHealth.cs; read off the UI thread, below normal; sent when something in it changed)
+                if (app.ServerHas("work-health"))
+                {
+                    var cfg = app.Cfg;
+                    var health = await Task.Run(() => WorkHealth.Read(cfg));
+                    if (api != app.Api) return;
+                    if (health != null) body["health"] = health;
+                    else if (Part(last, "health") != null) body["health"] = Part(last, "health"); // (a read that failed: the last one stands)
+                }
                 if (!force && !Changed(body)) return;
-                bool gone = !body.ContainsKey("battery") && Part(last, "battery") != null;
+                bool gone =!body.ContainsKey("battery") && Part(last, "battery") != null;
                 bool rdpGone = rdp && !body.ContainsKey("rdpGraphics") && Part(last, "rdpGraphics") != null;
                 if (rdpGone) body["rdpGraphics"] = null; // (Remote Desktop turned off here)
                 if (gone) body["battery"] = null; // it went away (a UPS unplugged)

@@ -93,7 +93,8 @@ if errorlevel 1 (
   /r:"%WINMD%\Windows.Data.winmd" /r:"%WINMD%\Windows.UI.winmd" /r:"%WINMD%\Windows.Foundation.winmd" ^
   /r:"%NETFX%\System.Runtime.dll" /r:"%NETFX%\System.Runtime.WindowsRuntime.dll" /r:"%NETFX%\System.Runtime.InteropServices.WindowsRuntime.dll" ^
   /r:"%WV%\Microsoft.Web.WebView2.Core.dll" /r:"%WV%\Microsoft.Web.WebView2.WinForms.dll" ^
-  "%HERE%src\*.cs" "%HERE%obj\UpdateKey.cs"
+  /r:System.Management.dll /r:System.Xml.dll ^
+  "%HERE%src\*.cs" "%HERE%obj\UpdateKey.cs" "%HERE%..\work-agent\src\Health.cs" "%HERE%..\work-agent\src\Security.cs"
 if errorlevel 1 (
   echo Build failed.
   exit /b 1

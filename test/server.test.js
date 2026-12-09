@@ -9732,7 +9732,17 @@ test('1.54 the building hub’s checks on a work PC (the work agent 1.6): remote
     const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
     const feed = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
     const f = feed.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
-    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.54.0']);
+    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.54.1']);
+    // 4. (1.54.1, Windows 1.42: a PC's own app reports health too) where HW Blackbox runs, its findings alert already:
+    // a new bad health finding there goes to its page and the log, not a second alert.
+    const desk = app(K, 'homedesk0154', 'Home Desk', 'windows', { 'X-Beam-App-Version': '1.42.0', ...from('100.64.54.6') });
+    assert.equal((await s.req('GET', '/api/me', { headers: desk })).status, 200);
+    const putDesk = body => s.req('PUT', '/api/devices/me/status', { headers: json(desk), body: JSON.stringify(body) });
+    const hwb = { version: '1.5.0', counts: { bad: 0, warn: 0, info: 0, ok: 5 }, checks: [], at: t };
+    assert.equal((await putDesk({ hwBlackbox: hwb, health: { at: t, checks: [] } })).status, 204);
+    assert.equal((await putDesk({ hwBlackbox: hwb, health: { at: t, checks: [{ id: 'drive-low:C:', level: 'bad', title: 'The system drive is nearly full' }] } })).status, 204);
+    await waitFor(() => /Health \(HW Blackbox there alerts\): Home Desk: The system drive is nearly full/.test(s.out), 5000);
+    assert.equal((await s.req('GET', '/api/alerts', { headers: own })).json.alerts.filter(a => a.kind === 'health').length, 0, 'no second alert');
   } finally { await s.stop(); }
 
   // 4. The agent's own look (BeamWork.exe security, test mode): the first is the baseline; a service and a task added

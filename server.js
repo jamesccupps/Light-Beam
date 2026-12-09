@@ -3015,6 +3015,12 @@ function healthFindings(device, before) {
   }
   const one = c => `${c.title}${c.summary ? ` (${c.summary})` : ''}`;
   const text = `${device.name}: ${n === 1 ? one(fresh[0]) : `${n} problems: ${fresh.map(one).join('; ')}`}`;
+  // (1.54.1, Windows 1.42: a PC's own app reports health too) where HW Blackbox runs, its findings already alert
+  // (hwbFindings): this PC's health is on its page and in the log, without a second alert
+  if (device.platform !== 'work' && device.status?.hwBlackbox?.version) {
+    log.info(`Health (HW Blackbox there alerts): ${text}`);
+    return;
+  }
   // (1.49.1, the user: "it should be logged") with its words: hardware facts, not messages
   if (alertSettings().health) raiseAlert('health', device.id, 'warn', text, { title: 'Health' });
   else log.warn(`Health (its alert is off): ${text}`);

@@ -12,6 +12,22 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.54.1 (2026-12-09): the same health and checks from every Windows PC's own app
+
+**Versions:** server 1.54.1; the Windows app 1.42.0; the work agent 1.6.1; the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **The Windows app reports its PC's health and the building monitor's checks** as a work PC's agent does (the
+  agent's own readers, built into the app): processor, memory, drives, disks, the antivirus, a restart waiting, 7 days
+  of the System log, remote-access tools, new services and scheduled tasks, Windows Update, BitLocker. It runs as the
+  signed-in user, so a disk's temperature, wear and SMART prediction are left out, scheduled tasks come from Task
+  Scheduler's list (those the account may see) and BitLocker from the drive property Explorer shows. Read every 15
+  minutes at below-normal priority and sent only when something in it changed. Device info shows it; the monitor feed
+  carries it.
+- **No second alert where HW Blackbox runs:** a PC whose status has HW Blackbox's report gets its health findings on
+  its page and in the server's log; HW Blackbox's own findings still alert.
+- **The work agent 1.6.1:** the same readings (its readers now also work without administrator rights, for the app).
+
 ## 1.54.0 (2026-12-09): a building monitor's checks on every work PC
 
 **Versions:** server 1.54.0; the work agent 1.6.0; the Windows app 1.41.1; the Android app 1.29.0 and the `beam`

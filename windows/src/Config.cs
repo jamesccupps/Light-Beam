@@ -84,6 +84,7 @@ namespace Beam
         public bool TestFakeCapture;           // tests (custom --config only, 1.37): the capture host shares Chromium's made-up screen
         public int TestViewFailures;           // tests (custom --config only, 1.40): the viewer window's first starts fail with "Class not registered"
         public int TestProblemsSec;            // tests (custom --config only, 1.41): Beam's own problems go to the server this often, not every minute
+        public int TestStatusSec;              // tests (custom --config only, 1.42): the status (and health) is checked this often, not every 15 minutes
         public int WebViewReleaseSec = 180;    // the hidden messenger window's web view is released after this
         public string BadUpdateVersion;        // an update that failed its health check; skipped until a newer one
         public bool AutostartInitialized;      // "start with Windows" was set up once; the user owns it from then on
@@ -328,6 +329,7 @@ namespace Beam
                     c.TestFakeCapture = Json.Bool(d, "testFakeCapture", false);
                     c.TestViewFailures = (int)Math.Max(0, Math.Min(10, Json.Long(d, "testViewFailures", 0)));
                     c.TestProblemsSec = (int)Math.Max(0, Math.Min(600, Json.Long(d, "testProblemsSec", 0)));
+                    c.TestStatusSec = (int)Math.Max(0, Math.Min(600, Json.Long(d, "testStatusSec", 0)));
                 }
                 c.WebViewReleaseSec = (int)Math.Max(5, Json.Long(d, "webViewReleaseSec", 180));
                 c.BadUpdateVersion = Json.Str(d, "badUpdateVersion");
