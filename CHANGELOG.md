@@ -12,6 +12,30 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.55.0 (2026-12-11): sign-ins, network, autostart, accounts, programs and hardening in a PC's health
+
+**Versions:** server 1.55.0; the work agent 1.7.0; the Windows app 1.43.0; the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **Windows sign-ins** (the work agent, from the Security log, which needs an administrator): successful and failed
+  sign-ins grouped by account, logon type, address, workstation, logon process and program, plus lockouts, new
+  accounts, accounts added to groups and a cleared log. Read from where the last read stopped; reported as a rolling
+  24-hour window (14 days for the first day), so a monitor that misses a report misses nothing. Services, machine
+  accounts and Windows' own accounts are left out.
+- **Network settings:** each connected adapter's addresses, gateway, DNS servers, DHCP or typed in, Wi-Fi network,
+  and the WinHTTP and each user's proxy.
+- **What starts by itself** beyond services and tasks: Run and RunOnce keys (the machine's and each signed-in user's),
+  Winlogon's shell and Userinit when they aren't Windows' own, the Startup folders, WMI event consumers. Like services:
+  new and removed ones for 30 days, each one's program and flags, never its arguments.
+- **Accounts:** local users (on or off, last sign-in, password set), the Administrators and Remote Desktop Users
+  groups, Remote Desktop and Network Level Authentication, LAPS.
+- **Installed programs** (name, publisher, version, install date), the whole list only when it changes or once a day;
+  the server keeps the last list in between. New and removed ones for 30 days.
+- **Hardening:** Windows Firewall per profile, SMBv1 (server and client), the hosts file's SHA-256 and line count, and
+  trusted root certificates (new and removed ones for 30 days, the total and a hash).
+- The Windows app sends the parts it can read as the signed-in user (not sign-ins; not WMI's consumers). Device info
+  shows them all; the monitor feed carries them. Data only: no Beam alerts.
+
 ## 1.54.1 (2026-12-09): the same health and checks from every Windows PC's own app
 
 **Versions:** server 1.54.1; the Windows app 1.42.0; the work agent 1.6.1; the Android app 1.29.0 and the `beam`

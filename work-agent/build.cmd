@@ -43,6 +43,17 @@ if errorlevel 1 (
 )
 if not exist "%HERE%..\dist" mkdir "%HERE%..\dist"
 copy /y "%HERE%bin\BeamWork.exe" "%HERE%..\dist\BeamWork.exe" >nul
+rem (1.7.0) a copy that failed (an antivirus holding the new build: ESET did on 2026-12-11) must not sign the old file
+rem as the new version: the agents would be offered it again and again
+if errorlevel 1 (
+  echo Could not copy the build into dist: nothing signed.
+  exit /b 1
+)
+fc /b "%HERE%bin\BeamWork.exe" "%HERE%..\dist\BeamWork.exe" >nul
+if errorlevel 1 (
+  echo dist\BeamWork.exe is not the new build: nothing signed.
+  exit /b 1
+)
 "%NODE%" "%WIN%\update-key.mjs" sign "%HERE%..\dist\BeamWork.exe" %VER% "%HERE%..\dist\BeamWork.exe.json" work
 if errorlevel 1 (
   echo Could not sign the build.

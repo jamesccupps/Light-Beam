@@ -25,6 +25,7 @@ namespace Beam
             {
                 BeamWork.Config.Dir = cfg.Dir;
                 BeamWork.Agent.TestMode = cfg.CustomPath;
+                BeamWork.Security.FullListsEveryTime = true; // (1.43) its reports go only on a change: the programs list whole with each
                 var t = Thread.CurrentThread;
                 var was = t.Priority;
                 try
@@ -59,14 +60,54 @@ namespace Beam
                 return a == null ? "-" : string.Join(",", a.OfType<Dictionary<string, object>>().Select(x => s(x, "name"))) + "+" + s(p, "more");
             };
             var u = part("updates");
+            // (1.43) the second list: removed ones too; network and security whole (nothing in them moves by itself);
+            // accounts without their times (a password's age read again moves by a second; a sign-in's time goes with
+            // the 6-hour report); programs by their hash
+            Func<string, string> removed = k =>
+            {
+                var p = part(k);
+                object v;
+                var a = p != null && p.TryGetValue("removed", out v) ? v as object[] : null;
+                return a == null ? "-" : string.Join(",", a.OfType<Dictionary<string, object>>().Select(x => s(x, "where") + s(x, "name") + s(x, "thumbprint") + s(x, "version")));
+            };
+            var acc = part("accounts");
+            Func<string, string> names = k =>
+            {
+                object v;
+                var a = acc != null && acc.TryGetValue(k, out v) ? v as object[] : null;
+                return a == null ? "-" : string.Join(",", a.OfType<Dictionary<string, object>>().Select(x => s(x, "name") + ":" + s(x, "enabled")));
+            };
+            var sec = part("security");
+            var roots = sec != null && sec.ContainsKey("roots") ? sec["roots"] as Dictionary<string, object> : null;
+            var progs = part("programs");
             return string.Join("|", new[] {
                 string.Join(",", list("checks").Select(c => s(c, "level") + ":" + (s(c, "id").Length > 0 ? s(c, "id") : s(c, "title"))).OrderBy(x => x, StringComparer.Ordinal)),
                 string.Join(",", list("remoteTools").Select(x => s(x, "name") + ":" + s(x, "running"))),
-                added("services"), added("tasks"),
+                added("services"), added("tasks"), removed("services"), removed("tasks"),
                 u == null ? "-" : s(u, "pending") + ":" + s(u, "pendingSince") + ":" + s(u, "lastInstalled") + ":" + s(u, "rebootRequired"),
                 string.Join(",", list("bitlocker").Select(x => s(x, "drive") + ":" + s(x, "protection"))),
+                Whole(part("network")), added("autostart"), removed("autostart"),
+                names("users") + ";" + names("admins") + ";" + names("rdpUsers") + ";" + Whole(acc != null && acc.ContainsKey("rdp") ? acc["rdp"] : null) + ";" + s(acc, "laps"),
+                s(progs, "hash"),
+                sec == null ? "-" : Whole(sec.ContainsKey("firewall") ? sec["firewall"] : null) + Whole(sec.ContainsKey("smb1") ? sec["smb1"] : null) + Whole(sec.ContainsKey("hosts") ? sec["hosts"] : null) + s(roots, "hash"),
+                Logons(part("logons")), // (never here but in a test: the Security log needs an administrator)
             });
         }
+
+        static string Logons(Dictionary<string, object> l)
+        {
+            if (l == null) return "-";
+            Func<string, string> groups = k =>
+            {
+                object v;
+                var a = l.TryGetValue(k, out v) ? v as object[] : null;
+                return a == null ? "0" : a.Length + ":" + a.OfType<Dictionary<string, object>>().Sum(g => { object n; return g.TryGetValue("n", out n) ? Convert.ToInt64(n) : 0; });
+            };
+            return groups("ok") + ";" + groups("failed") + ";" + groups("other");
+        }
+
+        static readonly JavaScriptSerializer Ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+        static string Whole(object v) { return v == null ? "-" : Ser.Serialize(v); }
     }
 }
 

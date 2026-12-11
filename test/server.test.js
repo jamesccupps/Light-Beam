@@ -9732,7 +9732,7 @@ test('1.54 the building hub’s checks on a work PC (the work agent 1.6): remote
     const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
     const feed = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
     const f = feed.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
-    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.54.1']);
+    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.55.0']);
     // 4. (1.54.1, Windows 1.42: a PC's own app reports health too) where HW Blackbox runs, its findings alert already:
     // a new bad health finding there goes to its page and the log, not a second alert.
     const desk = app(K, 'homedesk0154', 'Home Desk', 'windows', { 'X-Beam-App-Version': '1.42.0', ...from('100.64.54.6') });
@@ -9789,6 +9789,64 @@ test('1.54 the building hub’s checks on a work PC (the work agent 1.6): remote
   // 5. A third look: the same ones, the same times (kept on disk).
   const y = look();
   assert.deepEqual(y.services.added.map(a => a.at), x.services.added.map(a => a.at));
+});
+
+test('1.55 the building hub’s second list (the work agent 1.7, Windows 1.43): sign-ins, network, autostart, accounts, programs and firewall/SMBv1/hosts/root certificates checked and cut; the programs list kept while only its hash comes; all of it in the monitor feed', async () => {
+  const s = await startServer('hub155', 8793);
+  try {
+    const K = s.key;
+    const pc = app(K, 'workdesk0155', 'Work Desk', 'work', { 'X-Beam-App-Version': '1.7.0', ...from('100.64.55.2') });
+    const own = app(K, 'ownpc000155', 'Owner Laptop', 'windows', from('100.64.55.4'));
+    for (const h of [pc, own]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    const put = health => s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify({ health }) });
+    const healthNow = async () => (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
+    const t = Date.now(), iso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const hash = 'a'.repeat(64), hash2 = 'b'.repeat(64);
+    const health = {
+      at: t, checks: [],
+      logons: { since: iso(t - 864e5), until: iso(t), first: false,
+        ok: [{ user: 'WORK\\robin', type: '10', ip: '100.64.1.9', workstation: 'LAPTOP', via: 'User32', process: 'svchost.exe', n: 3, first: iso(t - 3600e3), last: iso(t - 60e3) }, { user: '', n: 1, first: iso(t), last: iso(t) }],
+        failed: [{ user: 'WORK\\admin', type: '3', ip: '10.0.0.7', workstation: '', via: 'NtLmSsp', process: '', status: '0xc000006d', subStatus: 'bad', n: 12, first: iso(t - 600e3), last: iso(t - 5e3) }],
+        other: [{ id: 4732, at: iso(t - 100e3), user: 'Builtin\\Administrators', member: 'CN=x', member_sid: 'S-1-5-21-1-2-3-1001', by: 'WORK\\robin' }, { id: 9999, at: iso(t) }],
+        more: { ok: 4, failed: 0 } },
+      network: { adapters: [{ name: 'Ethernet', description: 'Intel', mac: 'AA-BB-CC-00-11-22', dhcp: false, ipv4: ['192.168.1.20/24', 'nope'], gateway: ['192.168.1.1'], dns: ['1.1.1.1', '<x>'], extra: 1 }],
+        proxy: { winhttp: 'proxy:8080', users: [{ user: 'WORK\\robin', enabled: true, server: 'proxy:3128' }] } },
+      autostart: { total: 9, added: [{ where: 'HKLM Run', name: 'Updater', run: 'C:\\Users\\Public\\u.exe', flags: ['hidden', 'bogus'], at: t - 1000, args: '--token SECRET' }],
+        removed: [{ where: 'Startup', name: 'old.lnk', account: 'WORK\\robin', at: t - 2000 }] },
+      accounts: { users: [{ name: 'Administrator', enabled: false, passwordSet: t - 9e9 }, { name: 'robin', enabled: true, lastLogon: t - 1000 }],
+        admins: [{ name: 'WORK\\Domain Admins', sid: 'S-1-5-21-1-2-3-512' }, { name: 'x', sid: 'not a sid' }], rdpUsers: [], rdp: { enabled: true, nla: false }, laps: 'maybe' },
+      programs: { total: 2, hash, items: [{ name: 'AnyDesk', publisher: 'AnyDesk', version: '9.0', installed: '2026-12-01' }, { name: 'Tool', installed: 'yesterday' }],
+        added: [{ name: 'AnyDesk', version: '9.0', at: t - 500 }], removed: [] },
+      security: { firewall: { domain: true, private: true, public: 'off' }, smb1: { server: false, client: true }, hosts: { sha256: 'c'.repeat(64), lines: 2 },
+        roots: { total: 300, hash, added: [{ thumbprint: 'ab'.repeat(20), subject: 'CN=Odd Root', store: 'Root', at: t - 100 }, { thumbprint: 'zz', store: 'Root', at: t }], removed: [] } },
+    };
+    assert.equal((await put(health)).status, 204);
+    let h = await healthNow();
+    assert.deepEqual([h.logons.ok.length, h.logons.ok[0].n, h.logons.failed[0].status, h.logons.failed[0].subStatus, h.logons.other.length, h.logons.other[0].member_sid, h.logons.more],
+      [1, 3, '0xc000006d', '', 1, 'S-1-5-21-1-2-3-1001', { ok: 4 }]);
+    assert.deepEqual(h.network.adapters[0], { name: 'Ethernet', description: 'Intel', mac: 'aa:bb:cc:00:11:22', dhcp: false, ipv4: ['192.168.1.20/24'], gateway: ['192.168.1.1'], dns: ['1.1.1.1'] });
+    assert.deepEqual(h.network.proxy, { winhttp: 'proxy:8080', users: [{ user: 'WORK\\robin', enabled: true, server: 'proxy:3128' }] });
+    assert.deepEqual(h.autostart, { total: 9, added: [{ where: 'HKLM Run', name: 'Updater', run: 'C:\\Users\\Public\\u.exe', flags: ['hidden'], at: t - 1000 }],
+      removed: [{ name: 'old.lnk', where: 'Startup', account: 'WORK\\robin', at: t - 2000 }] });
+    assert.doesNotMatch(JSON.stringify(h), /SECRET/, 'never an argument');
+    assert.deepEqual([h.accounts.users.length, h.accounts.admins, h.accounts.rdp, h.accounts.laps], [2, [{ name: 'WORK\\Domain Admins', sid: 'S-1-5-21-1-2-3-512' }, { name: 'x' }], { enabled: true, nla: false }, 'none']);
+    assert.deepEqual(h.programs.items, [{ name: 'AnyDesk', publisher: 'AnyDesk', version: '9.0', installed: '2026-12-01' }, { name: 'Tool' }]);
+    assert.deepEqual([h.security.firewall, h.security.smb1, h.security.hosts.lines, h.security.roots.added.length, h.security.roots.added[0].thumbprint], [{ domain: true, private: true }, { server: false, client: true }, 2, 1, 'AB'.repeat(20)]);
+    // The programs list: kept while the same hash comes without it; a new hash without it has none until it comes.
+    assert.equal((await put({ ...health, programs: { total: 2, hash, added: [], removed: [] } })).status, 204);
+    assert.equal((await healthNow()).programs.items.length, 2, 'kept: the same list');
+    assert.equal((await put({ ...health, programs: { total: 3, hash: hash2, added: [], removed: [] } })).status, 204);
+    assert.equal((await healthNow()).programs.items, undefined, 'another list: not the old one');
+    // A part that isn't right is left out, never a 400 (a newer agent keeps reporting).
+    assert.equal((await put({ ...health, logons: { since: 'yesterday' }, network: 'x', programs: { total: 1, hash: 'short' } })).status, 204);
+    h = await healthNow();
+    assert.deepEqual([h.logons, h.network, h.programs, h.accounts.laps], [undefined, undefined, undefined, 'none']);
+    // In the monitor feed, whole.
+    assert.equal((await put(health)).status, 204);
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
+    const f = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
+    assert.deepEqual([f.logons.failed[0].n, f.network.adapters[0].ipv4, f.autostart.added[0].name, f.accounts.rdp.nla, f.programs.items.length, f.security.roots.total], [12, ['192.168.1.20/24'], 'Updater', false, 2, 300]);
+  } finally { await s.stop(); }
 });
 
 test('1.40 a SHA-256 for every upload (the 2026-11-21 audit’s F1): kept while it arrives (a chunk that breaks off, a restart), the sender’s checked before it becomes an item (422 checksum, upload-cancelled damaged), the one-shot upload too, a forward keeps it, Repr-Digest on GET /api/file (a 206 too), lists and events leave it out; the partial file cut under the server is caught', async () => {

@@ -2936,19 +2936,42 @@ function parseHealth(v) {
       return name ? { name, ...(version && { version }), running: t.running === true } : null;
     }).filter(Boolean);
   }
-  for (const kind of ['services', 'tasks']) {
+  // (1.55, the agent 1.7) `removed` too, and autostart's entries (where they're set: a Run key, a Startup folder, WMI…)
+  const gone = list => (Array.isArray(list) ? list : []).slice(0, 20).filter(isPlainObject).map(r => {
+    const at = ms(r.at), name = text(r.name, 256), where = text(r.where, 40), account = text(r.account, 100);
+    return at !== undefined && name ? { name, ...(where && { where }), ...(account && { account }), at } : null;
+  }).filter(Boolean);
+  for (const kind of ['services', 'tasks', 'autostart']) {
     const x = v[kind];
     if (!isPlainObject(x) || int(x.total, 0, 1e5) === undefined) continue;
     const added = (Array.isArray(x.added) ? x.added : []).slice(0, 20).filter(isPlainObject).map(a => {
       const name = text(a.name, 256), at = ms(a.at);
       if (!name || at === undefined) return null;
-      const display = text(a.display, 100), start = text(a.start, 20), run = text(a.run, 260), account = text(a.account, 100);
+      const display = text(a.display, 100), start = text(a.start, 20), run = text(a.run, 260), account = text(a.account, 100), where = text(a.where, 40);
       const flags = Array.isArray(a.flags) ? [...new Set(a.flags.filter(f => HEALTH_FLAGS.has(f)))] : [];
-      return { name, ...(display && { display }), ...(start && { start }), run, ...(flags.length && { flags }), ...(account && { account }), at };
+      return { ...(where && { where }), name, ...(display && { display }), ...(start && { start }), run, ...(flags.length && { flags }), ...(account && { account }), at };
     }).filter(Boolean);
-    const more = int(x.more, 1, 1e5);
-    out[kind] = { total: x.total, added, ...(more && { more }) };
+    const more = int(x.more, 1, 1e5), removed = gone(x.removed);
+    out[kind] = { total: x.total, added, ...(removed.length && { removed }), ...(more && { more }) };
   }
+  if (isPlainObject(v.network)) out.network = parseNetwork(v.network, text);
+  if (isPlainObject(v.accounts)) out.accounts = parseAccounts(v.accounts, text, ms);
+  if (isPlainObject(v.programs) && int(v.programs.total, 0, 1e5) !== undefined && /^[0-9a-f]{64}$/.test(v.programs.hash)) {
+    const p = v.programs;
+    const prog = (x, withAt) => {
+      if (!isPlainObject(x)) return null;
+      const name = text(x.name, 200), publisher = text(x.publisher, 120), version = text(x.version, 60), at = withAt ? ms(x.at) : 0;
+      const installed = typeof x.installed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.installed) ? x.installed : '';
+      return name && at !== undefined ? { name, ...(publisher && { publisher }), ...(version && { version }), ...(installed && { installed }), ...(withAt && { at }) } : null;
+    };
+    const more = int(p.more, 1, 1e5);
+    out.programs = { total: p.total, hash: p.hash,
+      ...(Array.isArray(p.items) && { items: p.items.slice(0, 1000).map(x => prog(x, false)).filter(Boolean) }),
+      added: (Array.isArray(p.added) ? p.added : []).slice(0, 20).map(x => prog(x, true)).filter(Boolean),
+      removed: (Array.isArray(p.removed) ? p.removed : []).slice(0, 20).map(x => prog(x, true)).filter(Boolean), ...(more && { more }) };
+  }
+  if (isPlainObject(v.security)) out.security = parseHardening(v.security, text, ms);
+  if (isPlainObject(v.logons)) out.logons = parseLogons(v.logons, text);
   if (isPlainObject(v.updates) && int(v.updates.pending, 0, 1e4) !== undefined && ms(v.updates.checkedAt) !== undefined) {
     const u = v.updates;
     out.updates = { pending: u.pending, ...(u.pending > 0 && ms(u.pendingSince) !== undefined && { pendingSince: u.pendingSince }),
@@ -2982,6 +3005,84 @@ function parseHealth(v) {
     });
   } else out.checks = [];
   return out;
+}
+
+// (1.55, the agent 1.7 / Windows 1.43: the building hub's second list) Each part checked and cut like the rest of health;
+// what doesn't fit is left out, never a 400 (an agent newer than this server keeps reporting).
+const IP_TEXT = /^[0-9a-fA-F:.%]{2,45}$/;
+const SID_TEXT = /^S-1(-\d+){1,15}$/;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const strs = (list, max, ok) => (Array.isArray(list) ? list : []).filter(x => typeof x === 'string' && ok(x)).slice(0, max);
+
+function parseNetwork(v, text) {
+  const adapters = (Array.isArray(v.adapters) ? v.adapters : []).slice(0, 16).filter(isPlainObject).map(a => {
+    const name = text(a.name, 80);
+    if (!name) return null;
+    const description = text(a.description, 120), mac = normalizeMac(a.mac), ssid = text(a.ssid, 64);
+    return { name, ...(description && { description }), ...(mac && { mac }), dhcp: a.dhcp === true,
+      ipv4: strs(a.ipv4, 8, x => /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(x)), gateway: strs(a.gateway, 4, x => IP_TEXT.test(x)), dns: strs(a.dns, 8, x => IP_TEXT.test(x)),
+      ...(ssid && { ssid }) };
+  }).filter(Boolean);
+  const p = isPlainObject(v.proxy) ? v.proxy : {};
+  const winhttp = text(p.winhttp, 200);
+  const users = (Array.isArray(p.users) ? p.users : []).slice(0, 10).filter(isPlainObject).map(u => {
+    const user = text(u.user, 100), server = text(u.server, 200), autoConfig = text(u.autoConfig, 200);
+    return user ? { user, enabled: u.enabled === true, ...(server && { server }), ...(autoConfig && { autoConfig }) } : null;
+  }).filter(Boolean);
+  return { adapters, proxy: { ...(winhttp && { winhttp }), users } };
+}
+
+function parseAccounts(v, text, ms) {
+  const members = list => (Array.isArray(list) ? list : []).slice(0, 100).filter(isPlainObject).map(m => {
+    const name = text(m.name, 120);
+    return name ? { name, ...(typeof m.sid === 'string' && SID_TEXT.test(m.sid) && { sid: m.sid }) } : null;
+  }).filter(Boolean);
+  const users = (Array.isArray(v.users) ? v.users : []).slice(0, 200).filter(isPlainObject).map(u => {
+    const name = text(u.name, 100), lastLogon = ms(u.lastLogon), passwordSet = ms(u.passwordSet);
+    return name ? { name, enabled: u.enabled === true, ...(lastLogon !== undefined && { lastLogon }), ...(passwordSet !== undefined && { passwordSet }) } : null;
+  }).filter(Boolean);
+  const rdp = isPlainObject(v.rdp) ? { enabled: v.rdp.enabled === true, nla: v.rdp.nla === true } : undefined;
+  return { users, admins: members(v.admins), rdpUsers: members(v.rdpUsers), ...(rdp && { rdp }), laps: ['windows', 'legacy', 'none'].includes(v.laps) ? v.laps : 'none' };
+}
+
+function parseHardening(v, text, ms) {
+  const bools = (x, keys) => (isPlainObject(x) ? Object.fromEntries(keys.filter(k => typeof x[k] === 'boolean').map(k => [k, x[k]])) : {});
+  const out = { firewall: bools(v.firewall, ['domain', 'private', 'public']), smb1: bools(v.smb1, ['server', 'client']) };
+  if (isPlainObject(v.hosts) && /^[0-9a-f]{64}$/.test(v.hosts.sha256) && Number.isSafeInteger(v.hosts.lines) && v.hosts.lines >= 0) out.hosts = { sha256: v.hosts.sha256, lines: v.hosts.lines };
+  const r = v.roots;
+  if (isPlainObject(r) && Number.isSafeInteger(r.total) && r.total >= 0 && /^[0-9a-f]{64}$/.test(r.hash)) {
+    const cert = (c, full) => {
+      if (!isPlainObject(c) || typeof c.thumbprint !== 'string' || !/^[0-9A-Fa-f]{40}$/.test(c.thumbprint) || !['Root', 'AuthRoot'].includes(c.store)) return null;
+      const at = ms(c.at), subject = text(c.subject, 200);
+      return at !== undefined ? { thumbprint: c.thumbprint.toUpperCase(), store: c.store, ...(full && subject && { subject }), at } : null;
+    };
+    const more = Number.isSafeInteger(r.more) && r.more > 0 ? r.more : 0;
+    out.roots = { total: r.total, hash: r.hash, added: (Array.isArray(r.added) ? r.added : []).slice(0, 20).map(c => cert(c, true)).filter(Boolean),
+      removed: (Array.isArray(r.removed) ? r.removed : []).slice(0, 20).map(c => cert(c, false)).filter(Boolean), ...(more && { more }) };
+  }
+  return out;
+}
+
+// Windows' sign-ins (agents only): a rolling window of groups; times as ISO UTC as the hub's probe gives them.
+function parseLogons(v, text) {
+  if (typeof v.since !== 'string' || !ISO_UTC.test(v.since) || typeof v.until !== 'string' || !ISO_UTC.test(v.until)) return undefined;
+  const group = (g, failed) => {
+    if (!isPlainObject(g) || !Number.isSafeInteger(g.n) || g.n < 1 || !ISO_UTC.test(g.first ?? '') || !ISO_UTC.test(g.last ?? '')) return null;
+    const user = text(g.user, 120);
+    if (!user) return null;
+    const out = { user, type: /^\d{1,2}$/.test(g.type ?? '') ? g.type : '', ip: text(g.ip, 45), workstation: text(g.workstation, 64), via: text(g.via, 40), process: text(g.process, 80) };
+    if (failed) { out.status = /^0x[0-9a-f]{8}$/.test(g.status ?? '') ? g.status : ''; out.subStatus = /^0x[0-9a-f]{8}$/.test(g.subStatus ?? '') ? g.subStatus : ''; }
+    return { ...out, n: g.n, first: g.first, last: g.last };
+  };
+  const other = (Array.isArray(v.other) ? v.other : []).slice(0, 200).filter(o => isPlainObject(o) && [4740, 4720, 4728, 4732, 4756, 1102].includes(o.id) && ISO_UTC.test(o.at ?? '')).map(o => {
+    const user = text(o.user, 120), member = text(o.member, 200), by = text(o.by, 120);
+    return { id: o.id, at: o.at, user, ...(member && { member }), ...(typeof o.member_sid === 'string' && SID_TEXT.test(o.member_sid) && { member_sid: o.member_sid }), ...(by && { by }) };
+  });
+  const more = isPlainObject(v.more) ? Object.fromEntries(['ok', 'failed', 'other'].filter(k => Number.isSafeInteger(v.more[k]) && v.more[k] > 0).map(k => [k, v.more[k]])) : {};
+  return { since: v.since, until: v.until, first: v.first === true,
+    ok: (Array.isArray(v.ok) ? v.ok : []).slice(0, 200).map(g => group(g, false)).filter(Boolean),
+    failed: (Array.isArray(v.failed) ? v.failed : []).slice(0, 200).map(g => group(g, true)).filter(Boolean),
+    other, ...(Object.keys(more).length && { more }) };
 }
 
 // (1.49) A work PC's findings: a new `bad` one raises the `health` alert (as HW Blackbox's: once until gone for 6 hours,
@@ -3456,6 +3557,11 @@ async function putStatus(req, res, _m, url) {
     pilotProblem(device, update); // (1.19) on the PC trying it first: it goes no further
   }
   const sitesChanged = changes.sites !== undefined && JSON.stringify(changes.sites) !== JSON.stringify(device.status?.sites ?? null); // (1.31)
+  // (1.55, the agent 1.7) the installed programs' whole list comes only when it changed (or daily): an unchanged one keeps
+  // the last list, so Device info and the monitor feed always have it
+  const progs = changes.health?.programs;
+  const progsBefore = device.status?.health?.programs;
+  if (progs && !progs.items && progsBefore?.items && progsBefore.hash === progs.hash) progs.items = progsBefore.items;
   const status = { ...(device.status || {}) };
   for (const [key, value] of Object.entries(changes)) {
     if (value === null) delete status[key];

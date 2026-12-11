@@ -33,7 +33,7 @@ using Microsoft.Win32;
 
 namespace BeamWork
 {
-    static class Security
+    static partial class Security
     {
         static readonly object gate = new object();
         static readonly TimeSpan ScanEvery = TimeSpan.FromMinutes(15), BitLockerEvery = TimeSpan.FromMinutes(30), UpdatesEvery = TimeSpan.FromHours(6);
@@ -50,7 +50,7 @@ namespace BeamWork
 
         sealed class Svc { public string Name, Display, Start, Run, Account, Image, Exe; public string[] Flags; }
         sealed class TaskInfo { public string Name, Start, Run, Account; public string[] Flags; }
-        sealed class Installed { public string Name, Version; }
+        sealed class Installed { public string Name, Version, Publisher, Date; public bool Hidden; }
 
         static long NowMs() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         static long Ms(DateTime t) { return (long)(DateTime.SpecifyKind(t, DateTimeKind.Utc) - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
@@ -75,11 +75,14 @@ namespace BeamWork
                     Part("services", () => services = ReadServices());
                     Part("scheduled tasks", () => tasks = ReadTasks());
                     Part("installed programs", () => installed = ReadInstalled());
+                    Part("autostart", () => autostart = ReadAutostart()); // (1.7.0)
+                    Part("accounts", () => accounts = ReadAccounts());
                 }
                 if (DateTime.UtcNow - bitlockerAt >= (Agent.TestMode ? every : BitLockerEvery))
                 {
                     bitlockerAt = DateTime.UtcNow;
                     Part("BitLocker", () => bitlocker = ReadBitLocker());
+                    Part("firewall, SMBv1, hosts, root certificates", () => hardening = ReadHardening()); // (1.7.0)
                 }
                 var state = State.Load();
                 bool changed = false;
@@ -87,6 +90,14 @@ namespace BeamWork
                 if (services != null) h["services"] = Added("services", services.Select(s => new KeyValuePair<string, object>(s.Name, s)), state, ref changed);
                 if (tasks != null) h["tasks"] = Added("tasks", tasks.Select(t => new KeyValuePair<string, object>(t.Name, t)), state, ref changed);
                 if (bitlocker != null) h["bitlocker"] = bitlocker.ToArray();
+                // (1.7.0, Beam 1.55: the hub's second list) network settings, what starts by itself, local accounts, installed
+                // programs, firewall / SMBv1 / hosts / root certificates; Windows' sign-ins (Logons.cs; SYSTEM only)
+                Part("network", () => h["network"] = Network());
+                if (autostart != null) h["autostart"] = Added("autostart", autostart.Select(a => KV(AutostartKey(a), a)), state, ref changed, AutostartGone);
+                if (accounts != null) h["accounts"] = accounts;
+                if (installed != null) h["programs"] = Programs(state, ref changed);
+                if (hardening != null) h["security"] = Hardening(state, ref changed);
+                Part("sign-ins", () => { var l = Logons.Read(save); if (l != null) h["logons"] = l; });
                 if (waitForUpdates) Part("Windows Update", () => updates = ReadUpdates(state, ref changed));
                 else StartUpdates();
                 if (updates != null) h["updates"] = updates;
@@ -148,10 +159,12 @@ namespace BeamWork
             }
         }
 
-        // { total, added, more? }: each one present now; first seen after the first look and in the last 30 days.
-        static Dictionary<string, object> Added(string kind, IEnumerable<KeyValuePair<string, object>> now, State state, ref bool changed)
+        // { total, added, removed, more? }: added = each one present now, first seen after the first look and in the last 30
+        // days; (1.7.0) removed = each one gone in the last 30 days (removedOf describes it by its key: it isn't there to read).
+        static Dictionary<string, object> Added(string kind, IEnumerable<KeyValuePair<string, object>> now, State state, ref bool changed, Func<string, Dictionary<string, object>> removedOf = null)
         {
             var seen = state.Of(kind);
+            var gone = state.Of(kind + "-gone");
             long t = NowMs();
             bool first = !state.Since.ContainsKey(kind);
             if (first) { state.Since[kind] = t; changed = true; Log.Write("Security: the first look at its " + kind + " is the baseline"); }
@@ -163,15 +176,29 @@ namespace BeamWork
             if (fresh.Count > 0) Log.Write("Security: new " + kind + ": " + string.Join(", ", fresh.Take(10)) + (fresh.Count > 10 ? " and " + (fresh.Count - 10) + " more" : ""));
             // what came and went again more than 30 days ago is forgotten (back again: new again); the baseline's are kept
             foreach (var name in seen.Where(kv => kv.Value > 0 && t - kv.Value > KeepNewMs && !present.ContainsKey(kv.Key)).Select(kv => kv.Key).ToList()) { seen.Remove(name); changed = true; }
+            // (1.7.0) what went: when it went, for 30 days (back again: no longer gone)
+            foreach (var name in seen.Keys.Where(k => !present.ContainsKey(k) && !gone.ContainsKey(k)).ToList()) { gone[name] = t; changed = true; }
+            foreach (var name in gone.Keys.Where(k => present.ContainsKey(k) || t - gone[k] > KeepNewMs || !seen.ContainsKey(k)).ToList()) { gone.Remove(name); changed = true; }
             var list = present.Where(kv => seen[kv.Key] > 0 && t - seen[kv.Key] <= KeepNewMs)
                 .Select(kv => Describe(kv.Value, seen[kv.Key]))
                 .OrderByDescending(x => LooksWrong(x)).ThenByDescending(x => (long)x["at"]).ToList();
             var d = new Dictionary<string, object>();
             d["total"] = present.Count;
             d["added"] = list.Take(ListMax).ToArray();
+            d["removed"] = gone.OrderByDescending(kv => kv.Value).Take(ListMax).Select(kv =>
+            {
+                var r = removedOf != null ? removedOf(kv.Key) : new Dictionary<string, object> { { "name", Cut(kv.Key, 256) } };
+                r["at"] = kv.Value;
+                return (object)r;
+            }).ToArray();
             if (list.Count > ListMax) d["more"] = list.Count - ListMax;
             return d;
         }
+
+        // (1.7.0) An entry of the newer kinds (autostart, root certificates, programs): its fields as reported.
+        sealed class Item { public Dictionary<string, object> Fields = new Dictionary<string, object>(); }
+
+        static KeyValuePair<string, object> KV(string key, object o) { return new KeyValuePair<string, object>(key, o); }
 
         static Dictionary<string, object> Describe(object o, long at)
         {
@@ -196,13 +223,17 @@ namespace BeamWork
                 if (k.Flags.Length > 0) d["flags"] = k.Flags;
                 if (!string.IsNullOrEmpty(k.Account)) d["account"] = Cut(k.Account, 100);
             }
+            var it = o as Item;
+            if (it != null) foreach (var kv in it.Fields) d[kv.Key] = kv.Value;
             d["at"] = at;
             return d;
         }
 
-        // The hub's own rule for what it pushes: a program outside Windows and Program Files, or flagged.
+        // The hub's own rule for what it pushes: a program outside Windows and Program Files, or flagged. (Entries without
+        // a program, a certificate or an installed program: by time only.)
         static bool LooksWrong(Dictionary<string, object> d)
         {
+            if (!d.ContainsKey("run")) return false;
             string run = (string)d["run"];
             return d.ContainsKey("flags") || !InPlace(run);
         }
@@ -574,7 +605,13 @@ namespace BeamWork
                         using (var k = root.OpenSubKey(sub))
                         {
                             string name = k == null ? null : k.GetValue("DisplayName") as string;
-                            if (!string.IsNullOrEmpty(name)) list.Add(new Installed { Name = name.Trim(), Version = (k.GetValue("DisplayVersion") as string ?? "").Trim() });
+                            if (string.IsNullOrEmpty(name)) continue;
+                            // (1.7.0) hidden from Apps and features (a part of another program) or an update to one: not a program of its own
+                            object sc = k.GetValue("SystemComponent");
+                            string release = k.GetValue("ReleaseType") as string ?? "";
+                            bool hidden = (sc is int && (int)sc == 1) || k.GetValue("ParentKeyName") != null || Regex.IsMatch(release, "update|hotfix", RegexOptions.IgnoreCase);
+                            list.Add(new Installed { Name = name.Trim(), Version = (k.GetValue("DisplayVersion") as string ?? "").Trim(), Publisher = (k.GetValue("Publisher") as string ?? "").Trim(),
+                                Date = (k.GetValue("InstallDate") as string ?? "").Trim(), Hidden = hidden });
                         }
                     }
                     catch { }

@@ -437,10 +437,29 @@ function healthSection(d) {
   if (u) facts.push(['Windows Update', [u.pending ? `${u.pending} waiting${u.pendingSince ? ` since ${day(u.pendingSince)}` : ''}` : 'Nothing waiting',
     u.lastInstalled && `last installed ${day(u.lastInstalled)}`, u.rebootRequired && 'a restart finishes them'].filter(Boolean).join(' · '), u.pendingSince < Date.now() - 3 * 864e5]);
   if (h.bitlocker?.length) facts.push(['BitLocker', h.bitlocker.map(b => `${b.drive} ${b.protection}${b.protection !== 'on' && b.encrypted ? ` (${b.encrypted}% encrypted)` : ''}`).join(', ')]);
-  for (const [k, label] of [['services', 'New service'], ['tasks', 'New task']]) {
-    for (const a of h[k]?.added || []) facts.push([`${label}, ${day(a.at)}`, [a.display || a.name, a.run, a.account && `as ${a.account}`, a.flags?.join(', ')].filter(Boolean).join(' · '), a.flags]);
-    if (h[k]?.more) facts.push([`${label}s`, `${h[k].more} more in 30 days`]);
+  for (const [k, label] of [['services', 'New service'], ['tasks', 'New task'], ['autostart', 'Starts by itself']]) {
+    for (const a of h[k]?.added || []) facts.push([`${label}, ${day(a.at)}`, [a.where ? `${a.where}: ${a.name}` : a.display || a.name, a.run, a.account && `as ${a.account}`, a.flags?.join(', ')].filter(Boolean).join(' · '), a.flags]);
+    if (h[k]?.more) facts.push([`${label}`, `${h[k].more} more in 30 days`]);
   }
+  // (1.55, the agent 1.7 / Windows 1.43) sign-ins, network, accounts, firewall, root certificates, programs
+  const sum = list => list.reduce((s, g) => s + g.n, 0);
+  const l = h.logons;
+  if (l) facts.push([`Sign-ins (${l.first ? '14 days' : '24 h'})`, [`${sum(l.ok)} in ${l.ok.length} way${l.ok.length === 1 ? '' : 's'}`, l.failed.length && `${sum(l.failed)} failed`,
+    l.other.length && `${l.other.length} account change${l.other.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '), sum(l.failed) >= 10 || l.other.length > 0]);
+  for (const a of h.network?.adapters || []) facts.push([a.name, [a.ipv4.join(', ') || 'no IPv4', a.gateway.length && `via ${a.gateway[0]}`, a.dns.length && `DNS ${a.dns.join(', ')}`, a.dhcp ? 'DHCP' : 'typed in', a.ssid && `Wi-Fi ${a.ssid}`].filter(Boolean).join(' · ')]);
+  const px = h.network?.proxy;
+  if (px?.winhttp || px?.users?.length) facts.push(['Proxy', [px.winhttp && `WinHTTP ${px.winhttp}`, ...px.users.map(u => `${u.user}: ${u.enabled ? u.server || 'on' : 'off'}${u.autoConfig ? ` (script ${u.autoConfig})` : ''}`)].filter(Boolean).join(' · '), true]);
+  const ac = h.accounts;
+  if (ac) {
+    facts.push(['Administrators', ac.admins.map(m => m.name).join(', ') || 'none']);
+    if (ac.rdpUsers.length) facts.push(['Remote Desktop users', ac.rdpUsers.map(m => m.name).join(', ')]);
+    facts.push(['Local accounts', [`${ac.users.filter(u => u.enabled).length} on, ${ac.users.filter(u => !u.enabled).length} off`, ac.rdp && `Remote Desktop ${ac.rdp.enabled ? (ac.rdp.nla ? 'on (NLA)' : 'on without NLA') : 'off'}`, `LAPS ${ac.laps}`].filter(Boolean).join(' · '), ac.rdp?.enabled && !ac.rdp.nla]);
+  }
+  const sc = h.security;
+  if (sc) facts.push(['Firewall', [...['domain', 'private', 'public'].filter(k => k in sc.firewall).map(k => `${k} ${sc.firewall[k] ? 'on' : 'off'}`), sc.smb1.server && 'SMBv1 server on', sc.smb1.client && 'SMBv1 client on',
+    sc.hosts && `hosts file ${sc.hosts.lines} line${sc.hosts.lines === 1 ? '' : 's'}`].filter(Boolean).join(' · '), sc.smb1.server]);
+  for (const c of sc?.roots?.added || []) facts.push([`New root certificate, ${day(c.at)}`, `${c.subject || c.thumbprint} (${c.store})`, true]);
+  if (h.programs) facts.push(['Programs', `${h.programs.total} installed${h.programs.added.length ? ` · new: ${h.programs.added.map(p => `${p.name} ${p.version || ''}`.trim()).join(', ')}` : ''}`]);
   const e = h.events;
   if (e) {
     const parts = [e.hardware && `${e.hardware} hardware`, e.disk && `${e.disk} disk`, e.unexpected && `${e.unexpected} unexpected start${e.unexpected === 1 ? '' : 's'}`,

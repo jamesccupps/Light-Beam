@@ -1804,7 +1804,19 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   unknown fields dropped, the rest checked and cut. (1.54.1, Windows app 1.42) The Windows app sends the same `health`
   for its own PC (as the signed-in user: no disk temperature, wear or SMART; tasks from Task Scheduler's list; BitLocker
   from the drive property, `encrypted` 100 or 0), only when it changed; where its status has `hwBlackbox`, a new `bad`
-  health finding is logged, not alerted (HW Blackbox's own alert covers the PC)
+  health finding is logged, not alerted (HW Blackbox's own alert covers the PC). (1.55, the agent 1.7 / Windows 1.43)
+  More parts, each left out when it doesn't check (never a 400): `services`/`tasks` gain `removed: [{ name, at }]`;
+  `autostart` (the same shape, entries with `where`: HKLM Run/RunOnce (32-bit), HKCU Run/RunOnce + `account`, Winlogon,
+  Startup (all users)/Startup, WMI); `network: { adapters: [{ name, description?, mac?, dhcp, ipv4: ["a.b.c.d/nn"],
+  gateway, dns, ssid? }] (16), proxy: { winhttp?, users: [{ user, enabled, server?, autoConfig? }] } }`; `accounts: {
+  users: [{ name, enabled, lastLogon?, passwordSet? }] (200), admins, rdpUsers: [{ name, sid? }], rdp?: { enabled, nla },
+  laps: windows|legacy|none }`; `programs: { total, hash (SHA-256 hex), items?: [{ name, publisher?, version?, installed?
+  (yyyy-mm-dd) }] (1000), added, removed, more? }` (a report with the same hash and no `items` keeps the last list);
+  `security: { firewall: { domain?, private?, public? }, smb1: { server?, client? }, hosts?: { sha256, lines }, roots?: {
+  total, hash, added: [{ thumbprint, store: Root|AuthRoot, subject?, at }], removed, more? } }`; `logons` (agents only:
+  `{ since, until (ISO UTC), first, ok: [{ user, type, ip, workstation, via, process, n, first, last }], failed: [... +
+  status, subStatus (0x…)], other: [{ id: 4740|4720|4728|4732|4756|1102, at, user, member?, member_sid?, by? }], more?: {
+  ok?, failed?, other? } }`, 200 a list)
   (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
   the inbox; (1.49.1) in the log with its words, and the whole list whenever it changes; only the system drive's space
   is `bad`/`warn`, another drive nearly full is `info`); tied to its machine (`rcMachine`) at its

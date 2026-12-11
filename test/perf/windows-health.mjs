@@ -32,7 +32,24 @@ for (const d of ['data', 'dist', 'app']) fs.mkdirSync(dir(d), { recursive: true 
 const base = `http://127.0.0.1:${PORT}`;
 const appExe = dir('app/Beam.exe');
 const services = dir('services.json');
-const env = { ...process.env, BEAM_LOCAL_URLS: base, BEAM_TEST_PEERS: base, BEAMWORK_TEST_SERVICES: services };
+// (1.43) sign-ins: the Security log needs an administrator, so a test instance reads them from this file
+const logons = dir('logons.json');
+const env = { ...process.env, BEAM_LOCAL_URLS: base, BEAM_TEST_PEERS: base, BEAMWORK_TEST_SERVICES: services, BEAMWORK_TEST_LOGONS: logons };
+const now0 = Date.now();
+const ev = (id, ago, data) => ({ id, at: now0 - ago, data });
+const signIns = [
+  ev(4624, 7200e3, { TargetUserName: 'robin', TargetDomainName: 'OFFICE', LogonType: 2, IpAddress: '127.0.0.1', WorkstationName: 'OFFICE-PC', LogonProcessName: 'User32 ', ProcessName: 'C:\\Windows\\System32\\svchost.exe' }),
+  ev(4624, 3600e3, { TargetUserName: 'robin', TargetDomainName: 'OFFICE', LogonType: 2, IpAddress: '127.0.0.1', WorkstationName: 'OFFICE-PC', LogonProcessName: 'User32 ', ProcessName: 'C:\\Windows\\System32\\svchost.exe' }),
+  ev(4624, 3500e3, { TargetUserName: 'SYSTEM', TargetDomainName: 'NT AUTHORITY', LogonType: 5 }),
+  ev(4624, 3400e3, { TargetUserName: 'OFFICE-PC$', TargetDomainName: 'OFFICE', LogonType: 3 }),
+  ev(4624, 3300e3, { TargetUserName: 'DWM-1', TargetDomainName: 'Window Manager', LogonType: 2 }),
+  ev(4624, 3200e3, { TargetUserName: 'ANONYMOUS LOGON', TargetDomainName: 'NT AUTHORITY', LogonType: 3 }),
+  ev(4624, 3100e3, { TargetUserName: 'svc', TargetDomainName: 'NT SERVICE', LogonType: 2 }),
+  ...Array.from({ length: 12 }, (_, i) => ev(4625, 1800e3 - i * 1000, { TargetUserName: 'admin', TargetDomainName: '', LogonType: 3, IpAddress: '10.0.0.7', LogonProcessName: 'NtLmSsp', Status: '0xc000006d', SubStatus: '0xc000006a' })),
+  ev(4732, 900e3, { TargetUserName: 'Administrators', TargetDomainName: 'Builtin', MemberName: '-', MemberSid: 'S-1-5-21-1-2-3-1001', SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
+  ev(1102, 600e3, { SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
+];
+fs.writeFileSync(logons, JSON.stringify(signIns));
 let server, key;
 
 async function startServer() {
@@ -109,9 +126,60 @@ try {
     `a new service arrives with its program, flags and account (${JSON.stringify(n)})`);
   check(!JSON.stringify(h).includes('hunter2') && !JSON.stringify(h).includes('example.invalid'), '...never its arguments');
 
+  // 5. (1.43) The second list, read as this user: network, what starts by itself, accounts, programs (the whole list each
+  // time from the app), firewall / SMBv1 / hosts / root certificates
+  const ad = h?.network?.adapters || [];
+  check(ad.length > 0 && ad.every(a => a.name && Array.isArray(a.ipv4) && Array.isArray(a.dns) && typeof a.dhcp === 'boolean'), `network: ${ad.map(a => `${a.name} ${a.ipv4.join(',')}`).join(' | ')}`);
+  check(Array.isArray(h?.network?.proxy?.users), `...and the proxy (${JSON.stringify(h?.network?.proxy)})`);
+  check(Number.isInteger(h?.autostart?.total) && h.autostart.added.length === 0, `what starts by itself: the baseline (${h?.autostart?.total})`);
+  check(h?.accounts?.users?.length > 0 && h.accounts.admins.length > 0 && ['windows', 'legacy', 'none'].includes(h.accounts.laps) && typeof h.accounts.rdp?.nla === 'boolean',
+    `accounts: ${h?.accounts?.users?.length} local, administrators ${(h?.accounts?.admins || []).map(a => a.name).join(', ')}, LAPS ${h?.accounts?.laps}`);
+  check(h?.programs?.total > 10 && h.programs.items?.length === h.programs.total && /^[0-9a-f]{64}$/.test(h.programs.hash), `programs: ${h?.programs?.total}, the whole list with it`);
+  const sc = h?.security;
+  check(sc?.roots?.total > 20 && /^[0-9a-f]{64}$/.test(sc?.hosts?.sha256 ?? '') && typeof sc?.firewall === 'object', `security: firewall ${JSON.stringify(sc?.firewall)}, SMBv1 ${JSON.stringify(sc?.smb1)}, hosts ${sc?.hosts?.lines} lines, ${sc?.roots?.total} root certificates`);
+
+  // 6. (1.43, the agent 1.7's code) Sign-ins: grouped, the hub's skips, a rolling window (14 days the first day); more
+  // read from where the last read stopped
+  const L = h?.logons;
+  check(L?.first === true && Date.parse(L.until) - Date.parse(L.since) === 14 * 864e5, `sign-ins: the first window is 14 days (${L?.since} to ${L?.until})`);
+  const ok = L?.ok || [];
+  check(ok.length === 1 && ok[0].user === 'OFFICE\\robin' && ok[0].n === 2 && ok[0].type === '2' && ok[0].via === 'User32' && ok[0].process === 'svchost.exe' && ok[0].ip === '127.0.0.1',
+    `...one way in, twice: ${JSON.stringify(ok)}`);
+  check(!JSON.stringify(L).match(/SYSTEM|OFFICE-PC\$|DWM-1|ANONYMOUS|NT SERVICE/), '...services, machine accounts, DWM, anonymous and NT SERVICE left out');
+  const bad = L?.failed?.[0];
+  check(L?.failed?.length === 1 && bad.n === 12 && bad.user === 'admin' && bad.status === '0xc000006d' && bad.subStatus === '0xc000006a', `...12 failed, grouped with their status (${JSON.stringify(bad)})`);
+  const other = L?.other || [];
+  check(other.some(o => o.id === 4732 && o.user === 'Builtin\\Administrators' && o.member_sid === 'S-1-5-21-1-2-3-1001' && o.by === 'OFFICE\\robin') && other.some(o => o.id === 1102 && o.by === 'OFFICE\\robin'),
+    `...the group change and the cleared log (${JSON.stringify(other)})`);
+  fs.writeFileSync(logons, JSON.stringify([...signIns, ev(4624, 0, { TargetUserName: 'robin', TargetDomainName: 'OFFICE', LogonType: 10, IpAddress: '100.64.1.9', WorkstationName: 'LAPTOP', LogonProcessName: 'User32', ProcessName: 'C:\\Windows\\System32\\svchost.exe' })]));
+  h = await waitHealth(id, x => x.logons?.ok?.length === 2, 30000);
+  check(h?.logons?.ok?.[0]?.type === '10' && h.logons.ok[0].n === 1 && h.logons.ok[1].n === 2, `...a new way in (Remote Desktop) read from where the last read stopped, newest first (${JSON.stringify(h?.logons?.ok?.map(g => [g.type, g.n]))})`);
+  check(fs.existsSync(path.join(cfgDir, 'logons.json')), '...its place kept beside the config (logons.json)');
+
   spawnSync(appExe, ['--config', cfgPath, '--quit'], { env, windowsHide: true, timeout: 20000 });
   for (let i = 0; i < 80 && !exited; i++) await sleep(250);
   if (!exited) { try { app.kill(); } catch {} }
+
+  // 7. The work agent's real sign-in reader (EvtQuery's QueryList with its Suppress lines, the property selectors), on a
+  // log a user may read: Windows takes the query (the Security log itself needs an administrator: the agent's)
+  const id2 = `healthpc${crypto.randomBytes(5).toString('hex')}`;
+  const made2 = await (await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Beam-Platform': 'windows' },
+    body: JSON.stringify({ secret: key, client: 'app', platform: 'windows', deviceId: id2 }) })).json();
+  const cfgDir2 = dir('pc2');
+  fs.mkdirSync(cfgDir2, { recursive: true });
+  const cfgPath2 = path.join(cfgDir2, 'config.json');
+  fs.writeFileSync(cfgPath2, JSON.stringify({ server: base, key: made2.key, deviceId: id2, deviceName: 'Query Check', quiet: true, testOffscreen: true,
+    autoUpdate: false, autostartInitialized: true, sendToMenu: false, outbox: false, autoCopy: false, autoSave: false, testStatusSec: 5 }, null, 2));
+  const env2 = { ...env, BEAMWORK_TEST_LOGONS: '', BEAMWORK_TEST_LOGONS_LOG: 'System' };
+  let exited2 = false;
+  const app2 = spawn(appExe, ['--config', cfgPath2, '--background'], { env: env2, windowsHide: true, stdio: 'ignore' });
+  app2.on('exit', () => { exited2 = true; });
+  const h2 = await waitHealth(id2, x => x.services, 60000);
+  const log2 = (() => { try { return fs.readFileSync(path.join(cfgDir2, 'beam.log'), 'utf8'); } catch { return ''; } })();
+  check(!!h2?.logons && Array.isArray(h2.logons.ok) && !/couldn't read sign-ins/.test(log2), `the real reader's query runs (System log: ${h2?.logons ? `${h2.logons.ok.length} groups` : 'none'}${/couldn't read sign-ins[^\r\n]*/.exec(log2)?.[0] ? `; ${/couldn't read sign-ins[^\r\n]*/.exec(log2)[0]}` : ''})`);
+  spawnSync(appExe, ['--config', cfgPath2, '--quit'], { env: env2, windowsHide: true, timeout: 20000 });
+  for (let i = 0; i < 80 && !exited2; i++) await sleep(250);
+  if (!exited2) { try { app2.kill(); } catch {} }
 } catch (err) {
   check(false, `the run: ${err.stack || err}`);
 } finally {
