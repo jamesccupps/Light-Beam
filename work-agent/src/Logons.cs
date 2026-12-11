@@ -92,7 +92,8 @@ namespace BeamWork
                         var e = new Ev { Id = r.Id, Record = r.RecordId ?? 0, At = r.TimeCreated.HasValue ? (long)(r.TimeCreated.Value.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds : NowMs() };
                         IList<object> v = null;
                         try { v = ((EventLogRecord)r).GetPropertyValues(selector); } catch { }
-                        e.V = Names.Select((n, i) => Str(v != null && i < v.Count ? v[i] : null, i)).ToArray();
+                        // (1.7.1) one value that won't read is left empty: never the whole read
+                        e.V = Names.Select((n, i) => { try { return Str(v != null && i < v.Count ? v[i] : null, i); } catch { return ""; } }).ToArray();
                         if (e.Id == 1102)
                             try
                             {
@@ -129,7 +130,14 @@ namespace BeamWork
             if (v == null) return "";
             var sid = v as SecurityIdentifier;
             if (sid != null) return sid.Value;
-            if ((index == Status || index == SubStatus) && (v is uint || v is int)) return "0x" + Convert.ToUInt32(v).ToString("x8", CultureInfo.InvariantCulture);
+            // (1.7.1) an NTSTATUS such as 0xC000006D: Windows gives it as Int32 on some PCs (negative: Convert.ToUInt32
+            // threw, and the whole read with it, on three of the four work PCs), UInt32 on others; JSON as a long
+            if (index == Status || index == SubStatus)
+            {
+                if (v is int) return "0x" + unchecked((uint)(int)v).ToString("x8", CultureInfo.InvariantCulture);
+                if (v is uint) return "0x" + ((uint)v).ToString("x8", CultureInfo.InvariantCulture);
+                if (v is long) return "0x" + unchecked((uint)(long)v).ToString("x8", CultureInfo.InvariantCulture);
+            }
             string s = (Convert.ToString(v, CultureInfo.InvariantCulture) ?? "").Trim();
             return s == "-" ? "" : s;
         }

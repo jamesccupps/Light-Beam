@@ -9732,7 +9732,7 @@ test('1.54 the building hub’s checks on a work PC (the work agent 1.6): remote
     const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
     const feed = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
     const f = feed.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
-    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', '1.55.0']);
+    assert.deepEqual([f.remoteTools[0].name, f.services.added[0].flags, f.updates.pendingSince, f.bitlocker[0].protection, feed.version], ['AnyDesk', ['encoded', 'download'], t - 4 * 864e5, 'on', JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version]);
     // 4. (1.54.1, Windows 1.42: a PC's own app reports health too) where HW Blackbox runs, its findings alert already:
     // a new bad health finding there goes to its page and the log, not a second alert.
     const desk = app(K, 'homedesk0154', 'Home Desk', 'windows', { 'X-Beam-App-Version': '1.42.0', ...from('100.64.54.6') });
@@ -9846,6 +9846,23 @@ test('1.55 the building hub’s second list (the work agent 1.7, Windows 1.43): 
     const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
     const f = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']).status.health;
     assert.deepEqual([f.logons.failed[0].n, f.network.adapters[0].ipv4, f.autostart.added[0].name, f.accounts.rdp.nla, f.programs.items.length, f.security.roots.total], [12, ['192.168.1.20/24'], 'Updater', false, 2, 300]);
+  } finally { await s.stop(); }
+});
+
+test('1.55.1 a build in dist that can’t be read (an antivirus holding it) is left out of the update offers; the others are still offered', async () => {
+  const s = await startServer('dist1551', 8793);
+  try {
+    const own = app(s.key, 'ownpc001551', 'Owner Laptop', 'windows', from('100.64.55.8'));
+    assert.equal((await s.req('GET', '/api/me', { headers: own })).status, 200);
+    // the Windows app readable; the work agent's file unreadable (a folder in its place reads as EISDIR, as a held file fails)
+    fs.writeFileSync(path.join(s.dist, 'Beam.exe'), 'MZ windows app');
+    fs.writeFileSync(path.join(s.dist, 'Beam.exe.json'), JSON.stringify({ version: '9.9.9', sha256: '0'.repeat(64), size: 14, sig: 'x' }));
+    fs.mkdirSync(path.join(s.dist, 'BeamWork.exe'));
+    fs.writeFileSync(path.join(s.dist, 'BeamWork.exe.json'), JSON.stringify({ version: '9.9.9', sha256: '0'.repeat(64), size: 1, sig: 'x' }));
+    const r = await s.req('GET', '/api/updates', { headers: own });
+    assert.equal(r.status, 200, `the answer still comes (was a 500): ${r.body}`);
+    assert.equal(r.json.work, undefined, 'the unreadable one left out');
+    await waitFor(() => /Couldn't read dist\\BeamWork\.exe for the update offers/.test(s.out), 5000);
   } finally { await s.stop(); }
 });
 

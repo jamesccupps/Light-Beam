@@ -9666,8 +9666,14 @@ async function appUpdates() {
     const file = path.join(DIST_DIR, name);
     const meta = readJsonQuiet(`${file}.json`);
     if (!fs.existsSync(file) || !meta?.version) continue;
-    const { hash, size } = await fileSha256(file);
-    out[platform] = { ...meta, url: `/download/${platform}`, size, sha256: hash };
+    // (1.55.1) one build that can't be read (an antivirus holding it: ESET did with the work agent on 2026-12-11) is
+    // left out of the offers; it used to fail the whole answer, so no app of any kind heard of its own update
+    let sum;
+    try { sum = await fileSha256(file); } catch (err) {
+      logOnce(`dist-unreadable ${name}`, `Couldn't read dist\\${name} for the update offers (${err.code || err.message}): left out until it reads again`, n => `...and ${n} more times`);
+      continue;
+    }
+    out[platform] = { ...meta, url: `/download/${platform}`, size: sum.size, sha256: sum.hash };
   }
   return out;
 }

@@ -12,6 +12,17 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.55.1 (2026-12-11): sign-ins on every work PC; update offers survive an unreadable build
+
+**Versions:** server 1.55.1; the work agent 1.7.1; the Windows app 1.43.0, the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **The work agent's sign-ins:** a failed sign-in's status code came as a negative number on some PCs and stopped the
+  whole read there (three of four had no sign-ins at all); it reads now, and one value that won't read is left empty
+  instead of losing the rest.
+- **Update offers:** a build in the server's dist folder that can't be read (an antivirus holding it) is left out of
+  `GET /api/updates` with a line in the log; it used to fail the whole answer, so no app heard of its own update.
+
 ## 1.55.0 (2026-12-11): sign-ins, network, autostart, accounts, programs and hardening in a PC's health
 
 **Versions:** server 1.55.0; the work agent 1.7.0; the Windows app 1.43.0; the Android app 1.29.0 and the `beam`

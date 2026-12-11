@@ -46,6 +46,8 @@ const signIns = [
   ev(4624, 3200e3, { TargetUserName: 'ANONYMOUS LOGON', TargetDomainName: 'NT AUTHORITY', LogonType: 3 }),
   ev(4624, 3100e3, { TargetUserName: 'svc', TargetDomainName: 'NT SERVICE', LogonType: 2 }),
   ...Array.from({ length: 12 }, (_, i) => ev(4625, 1800e3 - i * 1000, { TargetUserName: 'admin', TargetDomainName: '', LogonType: 3, IpAddress: '10.0.0.7', LogonProcessName: 'NtLmSsp', Status: '0xc000006d', SubStatus: '0xc000006a' })),
+  // (1.7.1) the same status as Windows gives it on some PCs: a number, negative as Int32 (it broke the whole read)
+  ev(4625, 1700e3, { TargetUserName: 'admin', TargetDomainName: '', LogonType: 3, IpAddress: '10.0.0.7', LogonProcessName: 'NtLmSsp', Status: 3221225581, SubStatus: -1073741718 }),
   ev(4732, 900e3, { TargetUserName: 'Administrators', TargetDomainName: 'Builtin', MemberName: '-', MemberSid: 'S-1-5-21-1-2-3-1001', SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
   ev(1102, 600e3, { SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
 ];
@@ -147,7 +149,7 @@ try {
     `...one way in, twice: ${JSON.stringify(ok)}`);
   check(!JSON.stringify(L).match(/SYSTEM|OFFICE-PC\$|DWM-1|ANONYMOUS|NT SERVICE/), '...services, machine accounts, DWM, anonymous and NT SERVICE left out');
   const bad = L?.failed?.[0];
-  check(L?.failed?.length === 1 && bad.n === 12 && bad.user === 'admin' && bad.status === '0xc000006d' && bad.subStatus === '0xc000006a', `...12 failed, grouped with their status (${JSON.stringify(bad)})`);
+  check(L?.failed?.length === 1 && bad.n === 13 && bad.user === 'admin' && bad.status === '0xc000006d' && bad.subStatus === '0xc000006a', `...13 failed, grouped with their status, one given as numbers (${JSON.stringify(bad)})`);
   const other = L?.other || [];
   check(other.some(o => o.id === 4732 && o.user === 'Builtin\\Administrators' && o.member_sid === 'S-1-5-21-1-2-3-1001' && o.by === 'OFFICE\\robin') && other.some(o => o.id === 1102 && o.by === 'OFFICE\\robin'),
     `...the group change and the cleared log (${JSON.stringify(other)})`);
