@@ -1816,7 +1816,12 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   total, hash, added: [{ thumbprint, store: Root|AuthRoot, subject?, at }], removed, more? } }`; `logons` (agents only:
   `{ since, until (ISO UTC), first, ok: [{ user, type, ip, workstation, via, process, n, first, last }], failed: [... +
   status, subStatus (0x…)], other: [{ id: 4740|4720|4728|4732|4756|1102, at, user, member?, member_sid?, by? }], more?: {
-  ok?, failed?, other? } }`, 200 a list)
+  ok?, failed?, other? } }`, 200 a list). (1.56, the agent 1.8 / Windows 1.44) `remoteSessions: { since, until (ISO UTC, 24
+  h), sessions: [{ tool, at, end?, from?, who?, user?, via?, direction: "in" }] (100), connected: [{ tool, adapter?, ipv4 }]
+  }`: sessions in through AnyDesk, TeamViewer, Chrome Remote Desktop and Remote Utilities from each tool's own record
+  (`from` its address or remote id, `who` the remote person or account, `user` the local account, `via` how), a
+  remote-service VPN connected now. Status `screens` entries with `rdp` may carry `clientName` and `clientAddress` (the
+  Windows app sends `screens` too from 1.44, with `work-screens`)
   (`400` for checks that aren't that); a new `bad` check raises the `health` alert (once until gone 6 hours; "Health" in
   the inbox; (1.49.1) in the log with its words, and the whole list whenever it changes; only the system drive's space
   is `bad`/`warn`, another drive nearly full is `info`); tied to its machine (`rcMachine`) at its

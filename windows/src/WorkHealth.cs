@@ -91,7 +91,19 @@ namespace Beam
                 s(progs, "hash"),
                 sec == null ? "-" : Whole(sec.ContainsKey("firewall") ? sec["firewall"] : null) + Whole(sec.ContainsKey("smb1") ? sec["smb1"] : null) + Whole(sec.ContainsKey("hosts") ? sec["hosts"] : null) + s(roots, "hash"),
                 Logons(part("logons")), // (never here but in a test: the Security log needs an administrator)
+                Remote(part("remoteSessions")), // (1.44) sessions in through remote tools, a VPN connected
             });
+        }
+
+        static string Remote(Dictionary<string, object> r)
+        {
+            if (r == null) return "-";
+            object v;
+            var sessions = r.TryGetValue("sessions", out v) ? v as object[] : null;
+            var connected = r.TryGetValue("connected", out v) ? v as object[] : null;
+            Func<Dictionary<string, object>, string, string> s = (d, k) => { object x; return d.TryGetValue(k, out x) ? Convert.ToString(x) : ""; };
+            return string.Join(",", (sessions ?? new object[0]).OfType<Dictionary<string, object>>().Select(x => s(x, "tool") + s(x, "at") + s(x, "end") + s(x, "from")))
+                + ";" + string.Join(",", (connected ?? new object[0]).OfType<Dictionary<string, object>>().Select(x => s(x, "tool") + s(x, "adapter")));
         }
 
         static string Logons(Dictionary<string, object> l)

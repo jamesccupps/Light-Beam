@@ -9,6 +9,6 @@ namespace Beam
 {
     static class AppVersion
     {
-        public const string Text = "1.43.0";
+        public const string Text = "1.44.0";
     }
 }

@@ -102,7 +102,9 @@ function deviceFacts(d, { long = false } = {}) {
 // (1.50) A work PC's sessions.
 function screensText(s) {
   const list = Array.isArray(s?.screens) ? s.screens : [];
-  return list.map(x => x.console ? `${x.user || 'nobody'} at its screen` : `${x.user || 'someone'} by Remote Desktop${x.state === 'disconnected' ? ' (disconnected)' : ''}`).join(' · ');
+  // (1.56) a Remote Desktop session's client computer
+  const from = x => (x.clientName || x.clientAddress ? ` from ${[x.clientName, x.clientAddress].filter(Boolean).join(' ')}` : '');
+  return list.map(x => x.console ? `${x.user || 'nobody'} at its screen` : `${x.user || 'someone'} by Remote Desktop${from(x)}${x.state === 'disconnected' ? ' (disconnected)' : ''}`).join(' · ');
 }
 
 function factNodes(facts) {
@@ -443,6 +445,11 @@ function healthSection(d) {
   }
   // (1.55, the agent 1.7 / Windows 1.43) sign-ins, network, accounts, firewall, root certificates, programs
   const sum = list => list.reduce((s, g) => s + g.n, 0);
+  // (1.56) sessions in through remote tools in the last 24 hours, a remote-service VPN connected now
+  for (const s of h.remoteSessions?.sessions || []) {
+    facts.push([`${s.tool}, ${historyWhen(Date.parse(s.at))}`, [s.who, s.from && `from ${s.from}`, s.user && `as ${s.user}`, s.via, s.end && `until ${historyClock(Date.parse(s.end), Date.parse(s.at))}`].filter(Boolean).join(' · ') || 'a session', true]);
+  }
+  for (const c of h.remoteSessions?.connected || []) facts.push([`${c.tool} connected`, [c.adapter, c.ipv4.join(', ')].filter(Boolean).join(' · ')]);
   const l = h.logons;
   if (l) facts.push([`Sign-ins (${l.first ? '14 days' : '24 h'})`, [`${sum(l.ok)} in ${l.ok.length} way${l.ok.length === 1 ? '' : 's'}`, l.failed.length && `${sum(l.failed)} failed`,
     l.other.length && `${l.other.length} account change${l.other.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '), sum(l.failed) >= 10 || l.other.length > 0]);

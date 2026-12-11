@@ -52,6 +52,29 @@ const signIns = [
   ev(1102, 600e3, { SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
 ];
 fs.writeFileSync(logons, JSON.stringify(signIns));
+// (1.44) sessions in through remote tools, in each tool's own format as found on the user's PCs (2026-12-11)
+const remote = dir('remote');
+env.BEAMWORK_TEST_REMOTE = remote;
+for (const d of ['anydesk', 'teamviewer', 'ru']) fs.mkdirSync(path.join(remote, d), { recursive: true });
+const utc = ms => new Date(ms).toISOString();
+const anyDesk = ms => `${utc(ms).slice(0, 10)}, ${utc(ms).slice(11, 16)}`;
+const tv = ms => { const s = utc(ms); return `${s.slice(8, 10)}-${s.slice(5, 7)}-${s.slice(0, 4)} ${s.slice(11, 19)}`; };
+const ru = ms => { const s = utc(ms); return `${s.slice(8, 10)}.${s.slice(5, 7)}.${s.slice(0, 4)}---${s.slice(11, 19)}:${s.slice(20, 23)}`; };
+fs.writeFileSync(path.join(remote, 'anydesk', 'connection_trace.txt'), Buffer.from([ // UTF-16 without a mark, as AnyDesk writes it
+  `Incoming    ${anyDesk(now0 - 2 * 864e5)}    Passwd                         249245169    249245169   `,
+  `Outgoing    ${anyDesk(now0 - 3600e3)}    Passwd                         111111111    111111111   `,
+  `Incoming    ${anyDesk(now0 - 3600e3)}    Passwd                        1899687225   1899687225   `, ''].join('\r\n'), 'utf16le'));
+fs.writeFileSync(path.join(remote, 'teamviewer', 'Connections_incoming.txt'),
+  `123456789\tChris Test\t${tv(now0 - 7200e3)}\t${tv(now0 - 7000e3)}\trobin\tRemoteControl\t{2224d242-b8ff-40db-91a1-5698cd1a60f2}\t\r\n`
+  + `123456789\tOld Session\t${tv(now0 - 5 * 864e5)}\t${tv(now0 - 5 * 864e5 + 60e3)}\trobin\tRemoteControl\t{d75bffee-841e-416f-99d8-d23b94f11d47}\t\r\n`);
+const ruMonth = utc(now0).slice(0, 7);
+const ruRow = (ms, code, ip, msg, more) => `<!-- {X} -->\n<tr class="record"><td style="border: none;" class="e_l_0">&nbsp;</td>\n<td>${ru(ms)}</td>\n<td>${code}</td>\n<td>${ip || '&nbsp;'}</td>\n<td>${msg}</td>\n<td>${more || '&nbsp;'}</td>\n</tr>\n`;
+fs.writeFileSync(path.join(remote, 'ru', `rut_log_${ruMonth}.html`), `<html><body><table>${ruRow(now0 - 900e3, 96, '', 'Relay node: OK', 'ID: 1; Port: 5655')}${ruRow(now0 - 600e3, 36, '10.0.0.9', 'Access granted', '')}</table></body></html>`);
+fs.writeFileSync(path.join(remote, 'chromoting.json'), JSON.stringify([
+  { id: 1, at: now0 - 1800e3, message: 'Client connected: someone@example.com/chromoting_ftl_624b6051-7b85-4df5-a9c6-3b8d8abeb462.' },
+  { id: 4, at: now0 - 1799e3, message: "Channel IP for client: someone@example.com/chromoting_ftl_624b6051-7b85-4df5-a9c6-3b8d8abeb462 ip='203.0.113.5:443' host_ip='10.0.0.2:8389' channel='' connection='relay'." },
+  { id: 2, at: now0 - 1700e3, message: 'Client disconnected: someone@example.com/chromoting_ftl_624b6051-7b85-4df5-a9c6-3b8d8abeb462.' },
+]));
 let server, key;
 
 async function startServer() {
@@ -157,6 +180,21 @@ try {
   h = await waitHealth(id, x => x.logons?.ok?.length === 2, 30000);
   check(h?.logons?.ok?.[0]?.type === '10' && h.logons.ok[0].n === 1 && h.logons.ok[1].n === 2, `...a new way in (Remote Desktop) read from where the last read stopped, newest first (${JSON.stringify(h?.logons?.ok?.map(g => [g.type, g.n]))})`);
   check(fs.existsSync(path.join(cfgDir, 'logons.json')), '...its place kept beside the config (logons.json)');
+
+  // 8. (1.44) Who's at which screen (the app's own session at least), and sessions in through remote tools from each
+  // tool's own record: the last 24 hours only, incoming only
+  const st = (await (await fetch(`${base}/api/devices`, { headers: H() })).json()).devices.find(d => d.id === id)?.status;
+  const mine = (st?.screens || []).find(x => x.console || x.rdp);
+  check(Array.isArray(st?.screens) && !!mine?.user && ['active', 'disconnected'].includes(mine.state), `screens: ${JSON.stringify(st?.screens)}`);
+  const R = h?.remoteSessions;
+  const byTool = Object.fromEntries((R?.sessions || []).map(s => [s.tool, s]));
+  check(R && Date.parse(R.until) - Date.parse(R.since) === 864e5 && R.sessions.length === 4 && Array.isArray(R.connected), `remote sessions: 4 in 24 h (${(R?.sessions || []).map(s => s.tool).join(', ')})`);
+  check(byTool.AnyDesk?.from === '1899687225' && byTool.AnyDesk.via === 'Passwd' && byTool.AnyDesk.direction === 'in', `...AnyDesk from its UTF-16 trace, incoming only (${JSON.stringify(byTool.AnyDesk)})`);
+  check(byTool.TeamViewer?.who === 'Chris Test' && byTool.TeamViewer.user === 'robin' && byTool.TeamViewer.from === '123456789' && byTool.TeamViewer.via === 'RemoteControl' && !!byTool.TeamViewer.end,
+    `...TeamViewer with who, as whom, until when (${JSON.stringify(byTool.TeamViewer)})`);
+  check(byTool['Chrome Remote Desktop']?.who === 'someone@example.com' && byTool['Chrome Remote Desktop'].from === '203.0.113.5' && !!byTool['Chrome Remote Desktop'].end,
+    `...Chrome Remote Desktop's account, address and end (${JSON.stringify(byTool['Chrome Remote Desktop'])})`);
+  check(byTool['Remote Utilities']?.from === '10.0.0.9' && byTool['Remote Utilities'].via === 'Access granted', `...Remote Utilities' "Access granted" with its address, not the relay line (${JSON.stringify(byTool['Remote Utilities'])})`);
 
   spawnSync(appExe, ['--config', cfgPath, '--quit'], { env, windowsHide: true, timeout: 20000 });
   for (let i = 0; i < 80 && !exited; i++) await sleep(250);

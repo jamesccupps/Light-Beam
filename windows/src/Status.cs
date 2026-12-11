@@ -48,7 +48,9 @@ namespace Beam
             // Another server or device record (signed in again, switched, moved): it has no status from us yet.
             string to = app.Cfg.Server + "|" + app.Cfg.ServerId + "|" + app.Me;
             if (to != reportedTo) { reportedTo = to; Forget(); }
-            timer.Interval = (int)Math.Min(Battery() != null ? 60 * 1000 : Check.TotalMilliseconds, Check.TotalMilliseconds);
+            // (1.44) every minute on every PC: who's at which screen is a cheap look, and a change goes out at once (the
+            // building hub alerts when anyone but the user remotes in); the rest still every 15 minutes
+            timer.Interval = (int)Math.Min(60 * 1000, Check.TotalMilliseconds);
             timer.Start();
             // A reconnect after a short blip needs no report unless something changed; after an hour it gets one.
             Report("connect", DateTime.UtcNow - lastSent > TimeSpan.FromHours(1));
@@ -107,7 +109,23 @@ namespace Beam
         {
             if (app.Conn != Conn.Online) return;
             if (DateTime.UtcNow - lastChecked >= Check - TimeSpan.FromSeconds(30)) Report("check", DateTime.UtcNow - lastSent >= Refresh);
-            else CheckBattery();
+            else { CheckBattery(); CheckScreens(); }
+        }
+
+        // (1.44, Beam 1.56) someone signing in or out, a Remote Desktop session coming, going or reconnecting from another
+        // computer: reported now (Changed compares them too)
+        void CheckScreens()
+        {
+            if (unsupported || app.Api == null || app.Conn != Conn.Online || !app.ServerHas("work-screens") || sending) return;
+            string now;
+            try { now = BeamWork.Sessions.Signature(BeamWork.Sessions.Screens()); } catch { return; }
+            if (now != BeamWork.Sessions.Signature(ScreensOf(last))) Report("screens", false);
+        }
+
+        static List<object> ScreensOf(Dictionary<string, object> d)
+        {
+            var a = Val(d, "screens") as object[];
+            return a == null ? new List<object>() : a.ToList();
         }
 
         static Dictionary<string, object> Part(Dictionary<string, object> d, string key)
@@ -157,6 +175,7 @@ namespace Beam
             if (HwBlackbox.Signature(Part(last, "hwBlackbox")) != HwBlackbox.Signature(Part(body, "hwBlackbox"))) return true; // (1.27)
             if (RdpSignature(Part(last, "rdpGraphics")) != RdpSignature(Part(body, "rdpGraphics"))) return true; // (1.30)
             if (WorkHealth.Signature(Part(last, "health")) != WorkHealth.Signature(Part(body, "health"))) return true; // (1.42)
+            if (BeamWork.Sessions.Signature(ScreensOf(last)) != BeamWork.Sessions.Signature(ScreensOf(body))) return true; // (1.44)
             return string.Join(",", (string[])last["macs"]) != string.Join(",", (string[])body["macs"]);
         }
 
@@ -208,6 +227,11 @@ namespace Beam
                 {
                     var g = RdpGraphics();
                     if (g != null) body["rdpGraphics"] = g;
+                }
+                // (1.44, Beam 1.56) who's at which screen, a Remote Desktop session's client computer too (as the work agent's)
+                if (app.ServerHas("work-screens"))
+                {
+                    try { body["screens"] = BeamWork.Sessions.Screens().ToArray(); } catch (Exception ex) { Log.Write("Status: no screens (" + ex.Message + ")"); }
                 }
                 // (1.42, Beam 1.54.1) this PC's health and the building hub's checks, as a work PC's agent reports them
                 // (WorkHealth.cs; read off the UI thread, below normal; sent when something in it changed)

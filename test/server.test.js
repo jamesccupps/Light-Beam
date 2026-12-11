@@ -9849,6 +9849,37 @@ test('1.55 the building hub’s second list (the work agent 1.7, Windows 1.43): 
   } finally { await s.stop(); }
 });
 
+test('1.56 who remotes in (the work agent 1.8, Windows 1.44): a Remote Desktop session’s client computer in `screens`, sessions in through remote tools in health; checked and cut; in Device info’s status and the monitor feed', async () => {
+  const s = await startServer('remote156', 8793);
+  try {
+    const K = s.key;
+    const pc = app(K, 'officepc0156', 'Server Room Desktop', 'windows', { 'X-Beam-App-Version': '1.44.0', ...from('100.64.56.2') });
+    const own = app(K, 'ownpc000156', 'Owner Laptop', 'windows', from('100.64.56.4'));
+    for (const h of [pc, own]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    const t = Date.now(), iso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const body = {
+      screens: [{ id: 1, user: 'robin', state: 'active', console: true, clientName: 'NOT-RDP' },
+        { id: 3, user: 'OFFICE\\vendor', state: 'active', rdp: true, clientName: 'VENDOR-LT', clientAddress: '203.0.113.7' },
+        { id: 4, user: 'x', state: 'disconnected', rdp: true, clientAddress: 'not an address' }],
+      health: { at: t, checks: [], remoteSessions: { since: iso(t - 864e5), until: iso(t),
+        sessions: [{ tool: 'TeamViewer', at: iso(t - 7200e3), end: iso(t - 7000e3), from: '123456789', who: 'Eric Test', user: 'robin', via: 'RemoteControl', direction: 'in', extra: 1 },
+          { tool: 'AnyDesk', at: 'yesterday' }, { at: iso(t) }],
+        connected: [{ tool: 'cRSP', adapter: 'Local Area Connection', ipv4: ['14.252.178.207', 'bad'] }] } },
+    };
+    assert.equal((await s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify(body) })).status, 204);
+    const d = (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    assert.deepEqual(d.status.screens, [{ id: 1, user: 'robin', state: 'active', console: true },
+      { id: 3, user: 'OFFICE\\vendor', state: 'active', rdp: true, clientName: 'VENDOR-LT', clientAddress: '203.0.113.7' },
+      { id: 4, user: 'x', state: 'disconnected', rdp: true }]);
+    const r = d.status.health.remoteSessions;
+    assert.deepEqual(r.sessions, [{ tool: 'TeamViewer', at: iso(t - 7200e3), end: iso(t - 7000e3), from: '123456789', who: 'Eric Test', user: 'robin', via: 'RemoteControl', direction: 'in' }]);
+    assert.deepEqual(r.connected, [{ tool: 'cRSP', adapter: 'Local Area Connection', ipv4: ['14.252.178.207'] }]);
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
+    const f = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    assert.deepEqual([f.status.screens[1].clientAddress, f.status.health.remoteSessions.sessions[0].who], ['203.0.113.7', 'Eric Test']);
+  } finally { await s.stop(); }
+});
+
 test('1.55.1 a build in dist that can’t be read (an antivirus holding it) is left out of the update offers; the others are still offered', async () => {
   const s = await startServer('dist1551', 8793);
   try {

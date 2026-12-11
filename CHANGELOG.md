@@ -12,6 +12,20 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.56.0 (2026-12-11): who remotes in
+
+**Versions:** server 1.56.0; the work agent 1.8.0; the Windows app 1.44.0; the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **Remote Desktop sessions say where they come from:** a PC's `screens` (the work agent's, and now the Windows app's
+  too) give each Remote Desktop session's client computer, its name and address. A sign-in or a session coming, going or
+  reconnecting is reported within a minute (the app) or 30 seconds (the agent), not with the next regular report.
+- **Sessions in through remote tools** (`health.remoteSessions`, the last 24 hours): AnyDesk's connection trace,
+  TeamViewer's incoming connections, Chrome Remote Desktop's events (the Google account and the client's address) and
+  Remote Utilities' host log, each from the tool's own record; and a remote-service VPN connected now (cRSP).
+  Device info lists them.
+- **Remote-access tools:** cRSP and SINEMA RC are recognised.
+
 ## 1.55.1 (2026-12-11): sign-ins on every work PC; update offers survive an unreadable build
 
 **Versions:** server 1.55.1; the work agent 1.7.1; the Windows app 1.43.0, the Android app 1.29.0 and the `beam`

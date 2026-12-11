@@ -121,54 +121,9 @@ namespace BeamWork
             return list;
         }
 
-        // (1.4) Who is at which screen: the console session (someone signed in there or not) and every Remote Desktop
-        // session with someone in it, active or disconnected (only an active one can be controlled).
-        [StructLayout(LayoutKind.Sequential)] struct WTS_SESSION_INFO { public int SessionId; public IntPtr WinStationName; public int State; }
-        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSEnumerateSessionsW(IntPtr server, int reserved, int version, out IntPtr info, out int count);
-        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
-        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int cls, out IntPtr buffer, out int bytes);
-
-        static string SessionText(int session, int cls)
-        {
-            IntPtr buf; int bytes;
-            if (!WTSQuerySessionInformationW(IntPtr.Zero, session, cls, out buf, out bytes)) return null;
-            try { return Marshal.PtrToStringUni(buf); } finally { WTSFreeMemory(buf); }
-        }
-
-        public static List<object> Screens()
-        {
-            var list = new List<object>();
-            IntPtr info; int count;
-            try
-            {
-                if (!WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out info, out count)) return list;
-            }
-            catch { return list; }
-            try
-            {
-                uint console = Native.WTSGetActiveConsoleSessionId();
-                int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
-                for (int i = 0; i < count && list.Count < 16; i++)
-                {
-                    var s = (WTS_SESSION_INFO)Marshal.PtrToStructure(info + i * size, typeof(WTS_SESSION_INFO));
-                    if (s.SessionId == 0 || (s.State != 0 && s.State != 4)) continue; // WTSActive, WTSDisconnected
-                    string station = Marshal.PtrToStringUni(s.WinStationName) ?? "";
-                    string user = SessionText(s.SessionId, 5) ?? "", domain = SessionText(s.SessionId, 7) ?? "";
-                    bool isConsole = (uint)s.SessionId == console;
-                    if (!isConsole && user.Length == 0) continue;
-                    var x = new Dictionary<string, object>();
-                    x["id"] = s.SessionId;
-                    if (user.Length > 0) x["user"] = (domain.Length > 0 && !string.Equals(domain, Environment.MachineName, StringComparison.OrdinalIgnoreCase) ? domain + "\\" : "") + user;
-                    x["state"] = s.State == 0 ? "active" : "disconnected";
-                    if (isConsole) x["console"] = true;
-                    else if (station.StartsWith("RDP", StringComparison.OrdinalIgnoreCase) || s.State == 4) x["rdp"] = true;
-                    list.Add(x);
-                }
-            }
-            catch { }
-            finally { WTSFreeMemory(info); }
-            return list;
-        }
+        // (1.4) Who is at which screen (only an active Remote Desktop session can be controlled); (1.8.0) read in
+        // Sessions.cs, shared with the Windows app, with each Remote Desktop session's client computer.
+        public static List<object> Screens() { return Sessions.Screens(); }
 
         // Whether a session is active now (a Remote Desktop one to control).
         public static bool Active(int session)

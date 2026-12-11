@@ -139,6 +139,8 @@ namespace BeamWork
         Task loop;
         string serverId;
         DateTime lastStatus = DateTime.MinValue, lastUpdateCheck = DateTime.MinValue;
+        DateTime lastScreensLook = DateTime.MinValue; // (1.8.0) a sign-in or a Remote Desktop session reported at once
+        string screensSeen;
 
         public Agent(Config cfg, bool foreground)
         {
@@ -281,6 +283,15 @@ namespace BeamWork
                             else if (line.StartsWith("event: ", StringComparison.Ordinal)) ev = line.Substring(7);
                             else if (line.StartsWith("data: ", StringComparison.Ordinal)) data.Append(line.Substring(6));
                             if (DateTime.UtcNow - lastStatus > TimeSpan.FromMinutes(5)) SendStatus();
+                            else if (DateTime.UtcNow - lastScreensLook > TimeSpan.FromSeconds(30))
+                            {
+                                // (1.8.0, the hub alerts on anyone remoting in) who's at which screen, every 30 s: a change
+                                // goes out now instead of with the next 5-minute report
+                                lastScreensLook = DateTime.UtcNow;
+                                string seen = Sessions.Signature(Sessions.Screens());
+                                if (screensSeen != null && seen != screensSeen) { Log.Write("Screens changed: reporting now"); SendStatus(); }
+                                screensSeen = seen;
+                            }
                             if (DateTime.UtcNow - lastUpdateCheck > TimeSpan.FromHours(6)) CheckUpdate();
                             if (History.Due) ReportHistory(); // (hourly)
                         }

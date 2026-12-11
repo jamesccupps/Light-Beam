@@ -98,6 +98,7 @@ namespace BeamWork
                 if (installed != null) h["programs"] = Programs(state, ref changed);
                 if (hardening != null) h["security"] = Hardening(state, ref changed);
                 Part("sign-ins", () => { var l = Logons.Read(save); if (l != null) h["logons"] = l; });
+                Part("remote sessions", () => h["remoteSessions"] = RemoteSessionsNow()); // (1.8.0) through remote tools, 24 h
                 if (waitForUpdates) Part("Windows Update", () => updates = ReadUpdates(state, ref changed));
                 else StartUpdates();
                 if (updates != null) h["updates"] = updates;
@@ -580,6 +581,9 @@ namespace BeamWork
             new Tool("Netop", @"\bnetop\b"),
             new Tool("pcAnywhere", @"pcanywhere"),
             new Tool("OpenSSH server", @"^sshd(\.exe)?$|openssh ssh server"),
+            // (1.8.0, the hub's chat: a vendor's remote-service VPN on a work server, its account in by RDP through it)
+            new Tool("cRSP", @"crsp-ssl-vpn|\bcrsp\b"),
+            new Tool("SINEMA RC", @"sinema remote connect|sinema rc"),
         };
 
         static readonly Regex Viewer = new Regex(@"\bviewer\b|technician console", RegexOptions.IgnoreCase);

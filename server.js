@@ -2972,6 +2972,19 @@ function parseHealth(v) {
   }
   if (isPlainObject(v.security)) out.security = parseHardening(v.security, text, ms);
   if (isPlainObject(v.logons)) out.logons = parseLogons(v.logons, text);
+  // (1.56, the work agent 1.8 / Windows 1.44) sessions in through remote tools (24 h) and a VPN connected now
+  const r = v.remoteSessions;
+  if (isPlainObject(r) && ISO_UTC.test(r.since ?? '') && ISO_UTC.test(r.until ?? '')) {
+    out.remoteSessions = { since: r.since, until: r.until,
+      sessions: (Array.isArray(r.sessions) ? r.sessions : []).slice(0, 100).filter(s => isPlainObject(s) && ISO_UTC.test(s.at ?? '') && text(s.tool, 40)).map(s => {
+        const from = text(s.from, 80), who = text(s.who, 120), user = text(s.user, 100), via = text(s.via, 80);
+        return { tool: text(s.tool, 40), at: s.at, ...(ISO_UTC.test(s.end ?? '') && { end: s.end }), ...(from && { from }), ...(who && { who }), ...(user && { user }), ...(via && { via }), direction: 'in' };
+      }),
+      connected: (Array.isArray(r.connected) ? r.connected : []).slice(0, 10).filter(c => isPlainObject(c) && text(c.tool, 40)).map(c => {
+        const adapter = text(c.adapter, 80);
+        return { tool: text(c.tool, 40), ...(adapter && { adapter }), ipv4: strs(c.ipv4, 4, x => /^\d{1,3}(\.\d{1,3}){3}$/.test(x)) };
+      }) };
+  }
   if (isPlainObject(v.updates) && int(v.updates.pending, 0, 1e4) !== undefined && ms(v.updates.checkedAt) !== undefined) {
     const u = v.updates;
     out.updates = { pending: u.pending, ...(u.pending > 0 && ms(u.pendingSince) !== undefined && { pendingSince: u.pendingSince }),
@@ -3369,7 +3382,11 @@ function parseStatus(body) {
       out.screens = value.map(x => {
         if (!isPlainObject(x) || !Number.isInteger(x.id) || x.id < 0 || x.id > 65535 || !['active', 'disconnected'].includes(x.state)) throw bad(shape);
         const user = statusText(x.user).slice(0, 80);
-        return { id: x.id, ...(user && { user }), state: x.state, ...(x.console === true && { console: true }), ...(x.rdp === true && { rdp: true }) };
+        // (1.56, the work agent 1.8 / Windows 1.44) a Remote Desktop session's client computer: its name and address
+        const clientName = x.rdp === true ? statusText(x.clientName).slice(0, 64) : '';
+        const clientAddress = x.rdp === true && typeof x.clientAddress === 'string' && IP_TEXT.test(x.clientAddress) ? x.clientAddress : '';
+        return { id: x.id, ...(user && { user }), state: x.state, ...(x.console === true && { console: true }), ...(x.rdp === true && { rdp: true }),
+          ...(clientName && { clientName }), ...(clientAddress && { clientAddress }) };
       });
     } else if (key === 'remoteDesktop' || key === 'remoteControl' || key === 'locked' || key === 'startsWithWindows' || key === 'startWanted' || key === 'uacOnScreen' || key === 'commands' || key === 'collect') {
       if (typeof value !== 'boolean') throw bad(`${key} must be true or false`);
