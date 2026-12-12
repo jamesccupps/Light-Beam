@@ -6,7 +6,7 @@
 //   health.autostart { total, added: [{ where, name, run, flags?, account?, at }], removed: [{ where, name, account?, at }], more? }
 //   health.accounts  { users: [{ name, enabled, lastLogon?, passwordSet? }], admins, rdpUsers: [{ name, sid }], rdp: { enabled, nla }, laps }
 //   health.programs  { total, hash, items?, added, removed, more? } (items: when the list changed, once a day, or always in the app)
-//   health.security  { firewall: { domain, private, public }, smb1: { server, client }, hosts: { sha256, lines }, roots: { total, hash, added, removed, more? } }
+//   health.security  { firewall: { domain, private, public }, smb1: { server, client }, hosts: { sha256, lines, tailscale? }, roots: { total, hash, added, removed, more? } }
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -484,11 +484,8 @@ namespace BeamWork
             catch { }
             try
             {
-                string hosts = Path.Combine(System32, @"drivers\etc\hosts");
-                byte[] b = File.ReadAllBytes(hosts);
-                h.Hosts = new Dictionary<string, object>();
-                h.Hosts["sha256"] = Sha256Hex(b);
-                h.Hosts["lines"] = Encoding.UTF8.GetString(b).Split('\n').Select(l => l.Trim()).Count(l => l.Length > 0 && !l.StartsWith("#", StringComparison.Ordinal));
+                string test = Agent.TestMode ? Environment.GetEnvironmentVariable("BEAMWORK_TEST_HOSTS") : null;
+                h.Hosts = Hosts(File.ReadAllBytes(string.IsNullOrEmpty(test) ? Path.Combine(System32, @"drivers\etc\hosts") : test));
             }
             catch { }
             h.Roots = new List<Item>();
@@ -513,6 +510,54 @@ namespace BeamWork
                 }
                 catch { }
             return h;
+        }
+
+        // (1.8.1, Beam 1.56.1; the hub's chat, the user: "Skip Tailscale's lines only") Tailscale keeps one MagicDNS line
+        // per tailnet device between "# TailscaleHostsSectionStart" and "# TailscaleHostsSectionEnd", and rewrites it on
+        // every PC whenever a device joins (2026-12-12: one new device moved every PC's hash). sha256 and lines leave out the
+        // markers, the section's comments and blank lines, and the entries shaped like Tailscale's own: an address in
+        // 100.64.0.0/10 or fd7a:115c:a1e0::/48, a *.ts.net name, at most its short name after it. Anything else written
+        // between the markers still counts. tailscale = how many entries were left out. Nothing left out: the file's
+        // own hash, as before.
+        internal static Dictionary<string, object> Hosts(byte[] b)
+        {
+            string[] all = Encoding.UTF8.GetString(b).Split('\n');
+            var kept = new List<string>();
+            int tailscale = 0;
+            bool inside = false, skipped = false;
+            foreach (string line in all)
+            {
+                string t = line.Trim();
+                if (t == "# TailscaleHostsSectionStart" || t == "# TailscaleHostsSectionEnd")
+                {
+                    inside = t.EndsWith("Start", StringComparison.Ordinal);
+                    skipped = true;
+                    continue;
+                }
+                if (inside && (t.Length == 0 || t.StartsWith("#", StringComparison.Ordinal))) { skipped = true; continue; }
+                if (inside && TailscaleEntry(t)) { tailscale++; skipped = true; continue; }
+                kept.Add(line);
+            }
+            var d = new Dictionary<string, object>();
+            d["sha256"] = skipped ? Sha256Hex(Encoding.UTF8.GetBytes(string.Join("\n", kept))) : Sha256Hex(b);
+            d["lines"] = kept.Select(l => l.Trim()).Count(l => l.Length > 0 && !l.StartsWith("#", StringComparison.Ordinal));
+            if (tailscale > 0) d["tailscale"] = tailscale;
+            return d;
+        }
+
+        static readonly Regex TsName = new Regex(@"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.ts\.net\.?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        static bool TailscaleEntry(string t)
+        {
+            string[] p = t.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (p.Length < 2 || p.Length > 3 || !TsName.IsMatch(p[1])) return false;
+            if (p.Length == 3 && !p[1].StartsWith(p[2] + ".", StringComparison.OrdinalIgnoreCase)) return false;
+            System.Net.IPAddress ip;
+            if (!System.Net.IPAddress.TryParse(p[0], out ip)) return false;
+            byte[] a = ip.GetAddressBytes();
+            if (ip.AddressFamily == AddressFamily.InterNetwork) return a[0] == 100 && (a[1] & 0xC0) == 64;
+            return ip.AddressFamily == AddressFamily.InterNetworkV6 && ip.ScopeId == 0
+                && a[0] == 0xfd && a[1] == 0x7a && a[2] == 0x11 && a[3] == 0x5c && a[4] == 0xa1 && a[5] == 0xe0;
         }
 
         static Dictionary<string, object> Hardening(State state, ref bool changed)

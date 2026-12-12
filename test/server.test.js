@@ -9849,6 +9849,27 @@ test('1.55 the building hub’s second list (the work agent 1.7, Windows 1.43): 
   } finally { await s.stop(); }
 });
 
+test('1.56.1 the hosts file without Tailscale’s own entries (the work agent 1.8.1, Windows 1.44.1): how many were left out kept, a bad count dropped', async () => {
+  const s = await startServer('hosts1561', 8793);
+  try {
+    const pc = app(s.key, 'officepc1561', 'Server Room Desktop', 'windows', { 'X-Beam-App-Version': '1.44.1', ...from('100.64.56.12') });
+    const old = app(s.key, 'oldpc001561', 'Old Desktop', 'windows', { 'X-Beam-App-Version': '1.44.0', ...from('100.64.56.13') });
+    const own = app(s.key, 'ownpc001561', 'Owner Laptop', 'windows', from('100.64.56.14'));
+    for (const h of [pc, old, own]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    const put = (h, hosts) => s.req('PUT', '/api/devices/me/status', { headers: json(h),
+      body: JSON.stringify({ health: { at: Date.now(), checks: [], security: { firewall: { domain: true }, smb1: { server: false }, hosts } } }) });
+    assert.equal((await put(pc, { sha256: 'a'.repeat(64), lines: 2, tailscale: 15 })).status, 204);
+    assert.equal((await put(old, { sha256: 'b'.repeat(64), lines: 19, tailscale: -3 })).status, 204);
+    const list = (await s.req('GET', '/api/devices', { headers: own })).json.devices;
+    const hostsOf = h => list.find(x => x.id === h['X-Beam-Device-Id']).status.health.security.hosts;
+    assert.deepEqual(hostsOf(pc), { sha256: 'a'.repeat(64), lines: 2, tailscale: 15 });
+    assert.deepEqual(hostsOf(old), { sha256: 'b'.repeat(64), lines: 19 });
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, own)).json.key;
+    const f = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json.devices.find(x => x.id === pc['X-Beam-Device-Id']);
+    assert.equal(f.status.health.security.hosts.tailscale, 15, 'in the monitor feed too');
+  } finally { await s.stop(); }
+});
+
 test('1.56 who remotes in (the work agent 1.8, Windows 1.44): a Remote Desktop session’s client computer in `screens`, sessions in through remote tools in health; checked and cut; in Device info’s status and the monitor feed', async () => {
   const s = await startServer('remote156', 8793);
   try {

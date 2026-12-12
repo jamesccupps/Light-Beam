@@ -1812,7 +1812,7 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   users: [{ name, enabled, lastLogon?, passwordSet? }] (200), admins, rdpUsers: [{ name, sid? }], rdp?: { enabled, nla },
   laps: windows|legacy|none }`; `programs: { total, hash (SHA-256 hex), items?: [{ name, publisher?, version?, installed?
   (yyyy-mm-dd) }] (1000), added, removed, more? }` (a report with the same hash and no `items` keeps the last list);
-  `security: { firewall: { domain?, private?, public? }, smb1: { server?, client? }, hosts?: { sha256, lines }, roots?: {
+  `security: { firewall: { domain?, private?, public? }, smb1: { server?, client? }, hosts?: { sha256, lines, tailscale? }, roots?: {
   total, hash, added: [{ thumbprint, store: Root|AuthRoot, subject?, at }], removed, more? } }`; `logons` (agents only:
   `{ since, until (ISO UTC), first, ok: [{ user, type, ip, workstation, via, process, n, first, last }], failed: [... +
   status, subStatus (0x…)], other: [{ id: 4740|4720|4728|4732|4756|1102, at, user, member?, member_sid?, by? }], more?: {

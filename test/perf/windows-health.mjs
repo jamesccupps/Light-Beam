@@ -52,6 +52,15 @@ const signIns = [
   ev(1102, 600e3, { SubjectUserName: 'robin', SubjectDomainName: 'OFFICE' }),
 ];
 fs.writeFileSync(logons, JSON.stringify(signIns));
+// (1.44.1) a hosts file with Tailscale's section as Tailscale writes it (CRLF, the names with a final dot), plus two
+// lines someone else put between its markers: those still count
+const hostsFile = dir('hosts');
+env.BEAMWORK_TEST_HOSTS = hostsFile;
+const hostsKept = ['# a test hosts file', '127.0.0.1 localhost.test', '10.9.9.9 login.example.test', '100.64.0.9 portal.example.test portal'];
+fs.writeFileSync(hostsFile, [hostsKept[0], hostsKept[1], '# TailscaleHostsSectionStart', '# This section contains MagicDNS entries for Tailscale.',
+  '# Do not edit this section manually.', '', '100.96.1.7 office-pc.tailtest1.ts.net. office-pc', '100.81.2.8\tnas.tailtest1.ts.net. nas',
+  'fd7a:115c:a1e0::12 phone.tailtest1.ts.net.', hostsKept[2], hostsKept[3], '# TailscaleHostsSectionEnd', ''].join('\r\n'));
+const hostsSha = crypto.createHash('sha256').update(hostsKept.map(l => `${l}\r\n`).join('')).digest('hex');
 // (1.44) sessions in through remote tools, in each tool's own format as found on the user's PCs (2026-12-11)
 const remote = dir('remote');
 env.BEAMWORK_TEST_REMOTE = remote;
@@ -162,6 +171,8 @@ try {
   check(h?.programs?.total > 10 && h.programs.items?.length === h.programs.total && /^[0-9a-f]{64}$/.test(h.programs.hash), `programs: ${h?.programs?.total}, the whole list with it`);
   const sc = h?.security;
   check(sc?.roots?.total > 20 && /^[0-9a-f]{64}$/.test(sc?.hosts?.sha256 ?? '') && typeof sc?.firewall === 'object', `security: firewall ${JSON.stringify(sc?.firewall)}, SMBv1 ${JSON.stringify(sc?.smb1)}, hosts ${sc?.hosts?.lines} lines, ${sc?.roots?.total} root certificates`);
+  check(sc?.hosts?.sha256 === hostsSha && sc.hosts.lines === 3 && sc.hosts.tailscale === 3,
+    `hosts: Tailscale's 3 entries and its section's comments left out, the 2 other lines between its markers kept (${JSON.stringify(sc?.hosts)})`);
 
   // 6. (1.43, the agent 1.7's code) Sign-ins: grouped, the hub's skips, a rolling window (14 days the first day); more
   // read from where the last read stopped

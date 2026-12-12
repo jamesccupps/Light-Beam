@@ -3061,7 +3061,11 @@ function parseAccounts(v, text, ms) {
 function parseHardening(v, text, ms) {
   const bools = (x, keys) => (isPlainObject(x) ? Object.fromEntries(keys.filter(k => typeof x[k] === 'boolean').map(k => [k, x[k]])) : {});
   const out = { firewall: bools(v.firewall, ['domain', 'private', 'public']), smb1: bools(v.smb1, ['server', 'client']) };
-  if (isPlainObject(v.hosts) && /^[0-9a-f]{64}$/.test(v.hosts.sha256) && Number.isSafeInteger(v.hosts.lines) && v.hosts.lines >= 0) out.hosts = { sha256: v.hosts.sha256, lines: v.hosts.lines };
+  if (isPlainObject(v.hosts) && /^[0-9a-f]{64}$/.test(v.hosts.sha256) && Number.isSafeInteger(v.hosts.lines) && v.hosts.lines >= 0) {
+    out.hosts = { sha256: v.hosts.sha256, lines: v.hosts.lines };
+    // (1.56.1) Tailscale's own MagicDNS entries, left out of sha256 and lines by the agent 1.8.1 / Windows 1.44.1
+    if (Number.isSafeInteger(v.hosts.tailscale) && v.hosts.tailscale > 0) out.hosts.tailscale = v.hosts.tailscale;
+  }
   const r = v.roots;
   if (isPlainObject(r) && Number.isSafeInteger(r.total) && r.total >= 0 && /^[0-9a-f]{64}$/.test(r.hash)) {
     const cert = (c, full) => {

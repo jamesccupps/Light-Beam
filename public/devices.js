@@ -464,7 +464,7 @@ function healthSection(d) {
   }
   const sc = h.security;
   if (sc) facts.push(['Firewall', [...['domain', 'private', 'public'].filter(k => k in sc.firewall).map(k => `${k} ${sc.firewall[k] ? 'on' : 'off'}`), sc.smb1.server && 'SMBv1 server on', sc.smb1.client && 'SMBv1 client on',
-    sc.hosts && `hosts file ${sc.hosts.lines} line${sc.hosts.lines === 1 ? '' : 's'}`].filter(Boolean).join(' · '), sc.smb1.server]);
+    sc.hosts && `hosts file ${sc.hosts.lines} line${sc.hosts.lines === 1 ? '' : 's'}${sc.hosts.tailscale ? ` (+${sc.hosts.tailscale} Tailscale)` : ''}`].filter(Boolean).join(' · '), sc.smb1.server]);
   for (const c of sc?.roots?.added || []) facts.push([`New root certificate, ${day(c.at)}`, `${c.subject || c.thumbprint} (${c.store})`, true]);
   if (h.programs) facts.push(['Programs', `${h.programs.total} installed${h.programs.added.length ? ` · new: ${h.programs.added.map(p => `${p.name} ${p.version || ''}`.trim()).join(', ')}` : ''}`]);
   const e = h.events;

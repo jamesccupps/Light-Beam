@@ -12,6 +12,17 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.56.1 (2026-12-12): the hosts check ignores Tailscale's own entries
+
+**Versions:** server 1.56.1; the work agent 1.8.1; the Windows app 1.44.1; the Android app 1.29.0 and the `beam`
+command 1.10.0 unchanged.
+
+- **Hosts file:** Tailscale rewrites its MagicDNS section of the hosts file on every PC whenever a device joins the
+  tailnet, which changed every PC's hosts hash at once. The hash and line count now leave out that section's comments and
+  the entries shaped like Tailscale's own (a 100.64.0.0/10 or fd7a:115c:a1e0::/48 address with a `*.ts.net` name). Any
+  other line between its markers still counts. `health.security.hosts.tailscale` says how many entries were left out, and
+  Device info shows it.
+
 ## 1.56.0 (2026-12-11): who remotes in
 
 **Versions:** server 1.56.0; the work agent 1.8.0; the Windows app 1.44.0; the Android app 1.29.0 and the `beam`
