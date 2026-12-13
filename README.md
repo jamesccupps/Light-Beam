@@ -4,7 +4,7 @@
 [![Latest release](https://img.shields.io/github/v/release/jamesccupps/Light-Beam?label=release)](https://github.com/jamesccupps/Light-Beam/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Website: [jamesccupps.github.io/Light-Beam](https://jamesccupps.github.io/Light-Beam/)** · [Quick start](#quick-start-browser-only) · [Documentation](#documentation)
+**Website: [jamesccupps.github.io/Light-Beam](https://jamesccupps.github.io/Light-Beam/)** · [Quick start](#quick-start-browser-only) · [Updating](#updating-beam) · [Documentation](#documentation)
 
 **Beam** is a private messenger and hub for your own devices, running on your own computer. Send text, links,
 photos and files of any size from any device to any other, or to all of them at once. See your phone's
@@ -49,9 +49,12 @@ You need a computer that stays on, with:
 ```bash
 git clone https://github.com/jamesccupps/Light-Beam.git
 cd Light-Beam
-npm install
+npm ci
 node server.js
 ```
+
+(`npm ci` installs exactly the versions in `package-lock.json` and never changes it, so updating later with
+`git pull` stays clean.)
 
 In a second terminal, share it over Tailscale (HTTPS, reachable only by your own devices):
 
@@ -109,6 +112,42 @@ Every device gets its own sign-in:
 
 Browsers and apps on the same device are linked automatically. The server recognizes the machine by its Tailscale
 address, so the browser becomes part of that device instead of a separate entry.
+
+## Updating Beam
+
+Each release's entry in [CHANGELOG.md](CHANGELOG.md) (since 1.30.1) starts with a **Versions:** line that says which parts changed:
+the server, the Windows app, the Android app, the `beam` command. Your items, settings and app builds stay put:
+`data/` and `dist/` aren't in git, so `git pull` never touches them.
+
+1. **Back up** (optional, quick, and Beam can keep running): `node server.js export`.
+2. **Get the new version**, in the folder you cloned:
+
+   ```bash
+   git pull
+   npm ci
+   ```
+
+3. **Restart the server** the way you run it:
+   - **Windows, set up with `install-windows.ps1 -Server`:** run the same command again, with the same options
+     (`-AtBoot` needs an elevated PowerShell, as the first time). It stops Beam cleanly and starts the new version.
+   - **Linux (systemd):** `sudo systemctl restart beam`.
+   - **Docker:** `docker compose up -d --build` (the image is built from this folder).
+   - **Started by hand:** `node server.js stop`, then `node server.js` again.
+   - **Beam Family**, if you run it: `node family/server.js stop`, then `node family/server.js --supervise` again.
+
+**What happens on your devices:**
+- **Browsers and the installed web app** move to the new version by themselves. An open page reloads once it's in
+  the background and nothing is uploading. Until then it shows **Beam was updated** with a **Reload** button.
+- **The apps** keep their version until you build a new one. When the **Versions:** line says an app changed, build
+  it again ([Building the apps](docs/BUILDING.md#building-the-apps)): `windows\build.cmd` for Windows, Android Studio
+  for Android, `node linux/build.mjs` for Beam for Linux. Each build lands in `dist/`, and devices pick it up by
+  themselves:
+  - **Windows PCs** swap themselves (unless that's turned off in the app's Settings): one PC first (the server's own,
+    when its Beam app is running), then the others once it has run there for 10 minutes.
+  - **Android** shows "Beam update ready: tap to install".
+
+**If `git pull` refuses** because of a local change to `package-lock.json` (an older `npm install` rewrote it), put
+it back and pull again: `git checkout -- package-lock.json`, then `git pull` and `npm ci`.
 
 ## Documentation
 
