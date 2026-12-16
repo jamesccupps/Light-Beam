@@ -22,6 +22,7 @@ const SKIP = [
   /^android\/keystore(\/|$)/, /^android\/keystore\.properties$/, /^android\/local\.properties$/,
   /(^|\/)build(\/|$)/, /^android\/\.gradle(\/|$)/, /^android\/\.kotlin(\/|$)/, /^android\/\.idea(\/|$)/,
   /^windows\/bin(\/|$)/, /^windows\/obj(\/|$)/, /^windows\/lib\/webview2(\/|$)/,
+  /^(work-agent|signin)\/(bin|obj)(\/|$)/, // (1.57) the agent's and the sign-in helper's build output (dist/ has the signed builds)
   /^test\/web\/shots(\/|$)/, /^test\/.*\/(tmp|scratch)(\/|$)/, /\.log$/,
 ];
 const skipped = rel => SKIP.some(re => re.test(rel));

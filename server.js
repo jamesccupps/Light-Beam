@@ -1320,6 +1320,7 @@ function revokeTokens(predicate, reason) {
   endRcSessionsOfTokens(gone, records); // while their streams can still hear it
   const set = new Set(gone);
   for (const c of clients) if (c.tokenHash && set.has(c.tokenHash)) c.res.end();
+  for (const [id, s] of signinStreams) if (set.has(s.hash)) signinDrop(id, 'its sign-in was revoked'); // (1.57)
   log.info(`Revoked ${gone.length} sign-in${gone.length > 1 ? 's' : ''} (${reason})${devicesAffected.size ? ': ' + [...devicesAffected].map(nameOf).join(', ') : ''}`);
   return gone.length;
 }
@@ -1789,6 +1790,7 @@ function deviceList() {
         ...(d.id === host && { host: true, ...(!isOnline(d.id) && { pcOn: ownPcOn(d) }) }), // (1.42.1) Beam's server runs on it
         ...(d.appVersion && { appVersion: d.appVersion }),
         ...(d.work && { work: true }), // (1.46)
+        ...(d.platform === 'windows' && signinOn(d) && { signIn: signinView(d) }), // (1.57) its sign-in helper
         signedIn: signedIn.has(d.id), ...(d.temporary && { temporary: true }), trusted: trusted.has(`${d.id}|${d.platform}`),
         ...(signIns.get(d.id) > 1 && { signIns: signIns.get(d.id) }),
         ...(d.status && { status: publicStatus(d.status) }),
@@ -3531,6 +3533,8 @@ function capabilitiesOf(device, ts = tailscaleOf(device)) {
     remoteDesktop: (device.platform === 'windows' || device.platform === 'work') && device.status?.remoteDesktop === true && Boolean(ts?.dns || ts?.ip),
     ...(device.platform === 'work' && { power: Boolean(device.rcMachine) && isOnline(device.id) }), // (1.46) the work agent: restart, shut down, sign out, lock
     remoteControl: rcAllowed(device) && device.status?.locked !== true,
+    // (1.57) at its lock or sign-in screen, its sign-in helper connected: Control signs in through it (kind vnc)
+    ...(signinOn(device) && { signIn: rcAllowed(device) && signinServes(device) }),
     log: canSendLog(device), // (1.20) its Beam app sends its log when asked
     apps: canInstallApps(device), // (1.21) its Beam app installs Beam's apps (once allowed there)
     files: canShareFiles(device), // (1.26) its Beam app shares folders chosen there (shared folders)
@@ -7084,7 +7088,8 @@ const RC_SIGNAL_KINDS = new Set(['offer', 'answer', 'candidates', 'restart']);
 // ending a session gives stopped; the server's own reasons are revoked, lease and server.
 const RC_END_REASONS = new Set(['stopped', 'declined', 'busy', 'locked', 'failed']);
 const RC_PC_END_REASONS = new Set([...RC_END_REASONS, 'not-listed']);
-const rcSessions = new Map(); // id -> { id, host, hostKey, viewer, viewerKey, since, state, liveSince, signals, bytes, request, timer }
+const rcSessions = new Map(); // id -> { id, host, hostKey, viewer, viewerKey, since, state, liveSince, signals, bytes, request, timer, helper? }
+const signinStreams = new Map(); // (1.57) device id -> its sign-in helper's stream { res, hash, since, version, desktop, user, ping }
 const rcEnded = new Map(); // id -> { reason, host, viewer, at }: its parties get 410 for a while instead of 404
 const rcStarts = new Limiter(10, 60_000); // per asking device
 const rcDisables = new Limiter(10, 60_000);
@@ -7316,6 +7321,7 @@ function endRcSession(session, reason, by = null, detail = '') {
   // other way to say.
   const data = { id: session.id, reason, from: by, by: by ? nameOf(by) : null, ...(session.kind === 'vnc' && detail && { detail }) };
   sendToPc(session.host, 'rc-end', data);
+  if (session.helper) signinSend(session.host, 'rc-end', data); // (1.57)
   sendToViewer(session, 'rc-end', data);
   if (session.relay) vncShut(session, reason);
   const how = (by ? `${reason}, by ${whoName(by)}` : reason) + (detail ? `: ${detail}` : '');
@@ -7397,7 +7403,7 @@ function rcOnConnect(c) {
   };
   if (device.rcDisable) write('rc-disable', { from: device.rcDisable.from, by: whoName(device.rcDisable.from) });
   if (!rcPcStream(c, device)) return;
-  for (const x of rcSessions.values()) if (x.host === c.deviceId && x.state === 'requested') write('rc-request', x.request);
+  for (const x of rcSessions.values()) if (x.host === c.deviceId && x.state === 'requested' && !x.helper) write('rc-request', x.request);
 }
 
 // The session `id` for one of its parties (with hostOnly: for the PC): 410 once it has ended, else 404.
@@ -7493,16 +7499,24 @@ async function startRemoteControl(req, res, _m, url) {
   const key = KEY;
   const check = () => {
     if (pc.id === me) throw rcRefused(me, pc, 'self', "A device can't control itself");
+    // (1.57) A PC of the user's at its lock or sign-in screen whose sign-in helper is connected: the helper shows that
+    // screen through VNC (the viewer moves over, as for a Linux computer), until the PC is signed in.
+    const viaHelper = pc.platform === 'windows' && signinServes(pc);
+    if (viaHelper && kind === 'kvm') throw rcRefused(me, pc, 'locked', `${pc.name} is locked`);
     // (1.23) A Linux computer shares its screen through VNC: the PCs' viewer (the Windows app's viewer window always
     // opens it) moves over to the VNC one when it hears this.
+    if (viaHelper && kind !== 'vnc') throw httpError(409, `${pc.name} is at its sign-in screen: sign in through its sign-in helper`, { reason: 'vnc' });
     if ((pc.platform === 'linux' || pc.platform === 'work') && kind !== 'vnc') throw httpError(409, `${pc.name} shares its screen through VNC`, { reason: 'vnc' }); // (1.46: work too)
-    if (kind === 'vnc' && pc.platform !== 'linux' && pc.platform !== 'work') throw httpError(400, 'kind vnc is for computers with Beam for Linux and work PCs');
+    if (kind === 'vnc' && pc.platform === 'windows' && !viaHelper && signinOnline(pc)) {
+      throw httpError(409, `${pc.name} is signed in and unlocked: Control works as usual`, { reason: 'unlocked' });
+    }
+    if (kind === 'vnc' && pc.platform !== 'linux' && pc.platform !== 'work' && !viaHelper) throw httpError(400, 'kind vnc is for computers with Beam for Linux, work PCs, and PCs whose sign-in helper shows their sign-in screen');
     if (!rcAllowed(pc)) throw rcRefused(me, pc, 'not-allowed', rcNotAllowed(pc));
     if (kind === 'kvm' && !versionAtLeast(pc.appVersion, RC_KVM_MIN_VERSION)) {
       throw rcRefused(me, pc, 'old-app', `${pc.name} needs the Beam app ${RC_KVM_MIN_VERSION} or later to take another device's keyboard and mouse`);
     }
-    if (pc.status?.locked === true) throw rcRefused(me, pc, 'locked', `${pc.name} is locked: use Remote Desktop`);
-    if (!appOnline(pc.id)) throw rcRefused(me, pc, 'offline', `${pc.name} isn't connected to Beam right now`);
+    if (pc.status?.locked === true && !viaHelper) throw rcRefused(me, pc, 'locked', `${pc.name} is locked: use Remote Desktop`);
+    if (!appOnline(pc.id) && !viaHelper) throw rcRefused(me, pc, 'offline', `${pc.name} isn't connected to Beam right now`);
     const running = [...rcSessions.values()].find(x => x.host === pc.id);
     // What makes way: the same viewer's own session of the same kind (it reloaded, or its link came back), and a kvm
     // session for anyone viewing the PC. A kvm session never ends someone viewing it.
@@ -7510,7 +7524,7 @@ async function startRemoteControl(req, res, _m, url) {
       throw rcRefused(me, pc, 'busy', running.kind === 'kvm' ? `${pc.name} is using ${whoName(running.viewer)}'s keyboard and mouse`
         : `${pc.name} is being controlled from ${whoName(running.viewer)}`);
     }
-    return running;
+    return { running, viaHelper };
   };
   check();
   // Where both are on the tailnet, as this server saw them: the viewer on this very request, the PC where its app is.
@@ -7522,7 +7536,7 @@ async function startRemoteControl(req, res, _m, url) {
     throw httpError(401, 'This device was signed out or removed meanwhile');
   }
   if (devices[pc.id] !== pc) throw httpError(404, 'No such device');
-  const running = check();
+  const { running, viaHelper } = check();
   const stillWhy = rcViewerIneligible(req, url, me); // (2026-11-05: its trust may have been taken away while whois answered)
   if (stillWhy) throw httpError(403, RC_INELIGIBLE[stillWhy], { reason: stillWhy });
   if (!you) throw rcRefused(me, pc, 'no-tailscale', 'This device has no Tailscale address the server knows: connect to Beam through Tailscale');
@@ -7536,6 +7550,7 @@ async function startRemoteControl(req, res, _m, url) {
   const session = {
     id, kind, host: pc.id, viewer: me, viewerKey: rcCredKey(auth, machine, profileOf(req, url)),
     since: now(), state: 'requested', liveSince: 0, signals: 0, bytes: 0, timer: null,
+    ...(viaHelper && { helper: true }), // (1.57) served by the PC's sign-in helper
   };
   // by: the name the viewer chose for itself. viewer.node, .user and .ip: what Tailscale and the request confirm.
   const ip = clientIp(req);
@@ -7550,9 +7565,15 @@ async function startRemoteControl(req, res, _m, url) {
   rcSessions.set(id, session);
   armRcLease(session);
   rcStats.started++;
-  sendToPc(pc.id, 'rc-request', session.request);
+  if (viaHelper) {
+    session.request.signin = true; // (1.57)
+    // the viewer's Tailscale machine as the PC's app pins its list (StableID): the helper checks it there
+    if (you.stableId) session.request.viewer.stableId = you.stableId;
+    signinSend(pc.id, 'rc-request', session.request);
+  } else sendToPc(pc.id, 'rc-request', session.request);
   const where = `from ${you.node || 'a Tailscale machine'}, ${session.request.viewer.ip}${you.user ? `, ${you.user}` : ''}`;
-  const which = screen !== undefined ? ` (${pc.status?.screens?.find(x => x.id === screen)?.user || `session ${screen}`}’s Remote Desktop)` : ''; // (1.50)
+  const which = screen !== undefined ? ` (${pc.status?.screens?.find(x => x.id === screen)?.user || `session ${screen}`}’s Remote Desktop)` // (1.50)
+    : viaHelper ? ' (its sign-in screen, through its sign-in helper)' : ''; // (1.57)
   log.info(kind === 'kvm' ? `${whoName(me)} asked to share its keyboard and mouse with ${pc.name} (${where})` : `${whoName(me)} asked to control ${pc.name}${which} (${where})`);
   broadcastRcSessions();
   send(res, 201, { id, host: { id: pc.id, name: pc.name, ip4: host.ip4, ip6: host.ip6 }, you: { ip4: you.ip4, ip6: you.ip6 } });
@@ -7683,6 +7704,223 @@ async function disableRemoteControl(req, res, _m, url) {
   send(res, 202, {});
 }
 
+// ---------------------------------------------------------------- sign in from afar (1.57)
+// The user, 2026-12-15: "i dont want the work agent itself, just the abilitiy to sign on to my computers when they are
+// locked" (and, asked, after a restart too). A PC of his own may run Beam's sign-in helper (BeamSignIn.exe, a Windows
+// service next to its Beam app). It shows the screen only while the PC is at its lock or sign-in screen, through the
+// VNC relay below, as part of that same device: never a device of its own, nothing hidden. Its sign-in (scope `signin`)
+// is made by the PC's own app (POST /api/devices/me/signin) and is good only for the helper's routes (signinRoute),
+// from the PC's own Tailscale machine. Plan: Beam-dev\plan\signin-1215.md.
+
+const SIGNIN_APP_MIN = '1.45.0'; // the Windows app that can turn it on
+const SIGNIN_EXE = 'BeamSignIn.exe';
+const SIGNIN_PING_MS = FAST_TIMEOUTS ? 1000 : 25_000;
+const SIGNIN_DESKTOPS = new Set(['winlogon', 'default', 'other', 'none']);
+const signinTurnedOn = new Limiter(10, 60_000);
+
+const signinTokenOf = id => Object.entries(tokenStore.tokens).find(([, t]) => t.scope === 'signin' && t.device && resolveAlias(t.device) === id) || null;
+const signinOn = d => d?.platform === 'windows' && Boolean(signinTokenOf(d.id));
+const signinOnline = d => signinOn(d) && signinStreams.has(d.id);
+// The helper serves the PC now: its stream is up and the PC is at its lock or sign-in screen: as the helper sees it
+// (`desktop` winlogon), or, before it has said, as the PC's app said last (locked) or by the app being away (after a
+// restart nobody has signed in yet). Never while the helper sees someone's desktop. Allow remote control must still be
+// on (rcAllowed).
+const signinServes = d => {
+  if (!signinOnline(d)) return false;
+  const desktop = signinStreams.get(d.id).desktop;
+  return desktop === 'winlogon' || (desktop !== 'default' && (d.status?.locked === true || !appOnline(d.id)));
+};
+
+function signinView(d) {
+  if (!signinOn(d)) return null;
+  const s = signinStreams.get(d.id);
+  return { on: true, online: Boolean(s), ...(s?.version && { version: s.version }), ...(s?.desktop && { desktop: s.desktop }), ...(typeof s?.unattended === 'boolean' && { unattended: s.unattended }) };
+}
+
+function signinDrop(id, why) {
+  const s = signinStreams.get(id);
+  if (!s) return;
+  signinStreams.delete(id);
+  clearInterval(s.ping);
+  try { s.res.end(); } catch {}
+  for (const x of [...rcSessions.values()]) if (x.host === id && x.helper) endRcSession(x, 'stopped', null, why);
+  log.info(`${nameOf(id)}'s sign-in helper disconnected (${why})`);
+  broadcastDevices();
+}
+
+function signinSend(id, event, data) {
+  const s = signinStreams.get(id);
+  if (!s) return false;
+  try { s.res.write(rcEventText(event, data)); } catch { return false; }
+  return true;
+}
+
+// POST /api/devices/me/signin: the PC's own Beam app (its machine and Windows account, a trusted sign-in, Allow remote
+// control on) turns its sign-in helper on and gets the helper's sign-in, once; an older one is revoked.
+async function signinTurnOn(req, res, _m, url) {
+  await readJson(req, { optional: true }); // (first: a refusal before the body is read drops the app's connection)
+  const me = rcCaller(req, url);
+  const pc = devices[me];
+  if (!isTrusted(authOf(req))) throw notTrusted('let Beam sign in to it from afar');
+  if (pc.platform !== 'windows') throw httpError(400, 'Only a Windows PC with the Beam app can be signed in to from afar');
+  if (!versionAtLeast(pc.appVersion, SIGNIN_APP_MIN)) throw httpError(409, `${pc.name} needs the Beam app ${SIGNIN_APP_MIN} or later`, { reason: 'old-app' });
+  if (!rcAllowed(pc)) throw httpError(409, `Turn on “Allow remote control” on ${pc.name} first`, { reason: 'not-allowed' });
+  if (!(await rcFromPc(pc, req, url))) throw rcNotFromPc(pc, req);
+  if (signinTurnedOn.blocked(me)) {
+    throw Object.assign(httpError(429, 'Too many requests; try again in a minute'), { headers: { 'Retry-After': String(signinTurnedOn.retryAfter(me)) } });
+  }
+  signinTurnedOn.hit(me);
+  revokeTokens((h, t) => t.scope === 'signin' && t.device && resolveAlias(t.device) === me, 'its sign-in helper was set up again');
+  const token = issueToken({ device: me, via: 'signin', scope: 'signin', platform: 'signin' });
+  log.info(`${pc.name} turned on signing in from afar (its sign-in helper)`);
+  broadcastDevices();
+  send(res, 201, { token });
+}
+
+// DELETE /api/devices/{id}/signin: off. The PC's own app as it uninstalls the helper, or any trusted device for any
+// of the PCs (as remote control can be turned off from anywhere, never on). Its sessions end.
+async function signinTurnOff(req, res, [id], url) {
+  const me = rcCaller(req, url);
+  const pc = id === 'me' ? devices[me] : devices[resolveAlias(id)];
+  if (!pc) throw httpError(404, 'No such device');
+  if (!isTrusted(authOf(req))) throw notTrusted('turn off signing in from afar');
+  const n = revokeTokens((h, t) => t.scope === 'signin' && t.device && resolveAlias(t.device) === pc.id, `signing in from afar was turned off by ${whoName(me)}`);
+  signinDrop(pc.id, 'turned off');
+  if (n) log.info(`${whoName(me)} turned off signing in from afar on ${pc.name}`);
+  broadcastDevices();
+  send(res, 204);
+}
+
+// The helper's own requests, as the router hands them over (auth.scope === 'signin'): only these, only from the PC's
+// own Tailscale machine (the one its app's remote control is tied to; the same node at a new address follows).
+async function signinRoute(req, res, pathname, url, auth) {
+  req.routeName = 'signin';
+  const pc = devices[auth.deviceId];
+  if (!pc || pc.platform !== 'windows') return send(res, 403, { error: 'This sign-in helper’s PC is gone', reason: 'signin' });
+  if (!(await signinFromPc(pc, req))) {
+    logOnce(`signin-machine ${pc.id} ${clientIp(req)}`, `Refused ${pc.name}'s sign-in helper from another machine (${clientIp(req)})`,
+      n => `Refused ${pc.name}'s sign-in helper from another machine ${n} more time${n === 1 ? '' : 's'}`);
+    return send(res, 403, { error: `Only ${pc.name} itself may use its sign-in helper’s sign-in`, reason: 'machine' });
+  }
+  touchToken(auth);
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  let m;
+  if (method === 'GET' && pathname === '/api/signin/events') return signinEvents(req, res, pc, auth);
+  if (method === 'PUT' && pathname === '/api/signin/status') return signinStatus(req, res, pc);
+  if (method === 'GET' && pathname === '/api/signin/update') return send(res, 200, signinOffer() || {});
+  if (method === 'GET' && pathname === '/api/signin/download') {
+    const file = path.join(DIST_DIR, SIGNIN_EXE);
+    if (!fs.existsSync(file)) return send(res, 404, { error: 'No sign-in helper in dist' });
+    return serveFile(req, res, file, SIGNIN_EXE, MIME.exe, false, { cache: 'no-cache' });
+  }
+  if (method === 'POST' && (m = /^\/api\/rc\/sessions\/([a-f0-9]{16})\/(lease|end)$/.exec(pathname))) {
+    const body = await readJson(req, { optional: true });
+    const session = rcSessions.get(m[1]);
+    if (!session || session.host !== pc.id || !session.helper) {
+      const ended = rcEnded.get(m[1]);
+      if (ended && ended.host === pc.id) return m[2] === 'end' ? send(res, 204) : send(res, 410, { error: 'That remote control session has ended', reason: ended.reason });
+      return send(res, 404, { error: 'No such remote control session' });
+    }
+    if (m[2] === 'lease') {
+      session.hostKey = `t:${auth.hash}`;
+      armRcLease(session);
+      rcLive(session);
+      return send(res, 200, { ok: true });
+    }
+    const reason = SIGNIN_END_REASONS.has(body.reason) ? body.reason : 'stopped';
+    const detail = typeof body.detail === 'string' ? statusText(body.detail).slice(0, 160) : '';
+    endRcSession(session, reason, pc.id, detail);
+    return send(res, 204);
+  }
+  send(res, 403, { error: 'A sign-in helper’s sign-in can’t do that', reason: 'signin' });
+}
+
+// GET /api/devices/me/signin/helper: dist's helper build for the PC's own app to install (it checks the signature, in
+// X-Beam-Sig with the version and SHA-256, as for its own updates).
+async function signinHelperFile(req, res, _m, url) {
+  const me = rcCaller(req, url);
+  const pc = devices[me];
+  if (pc.platform !== 'windows') throw httpError(400, 'Only a Windows PC with the Beam app can install the sign-in helper');
+  if (!(await rcFromPc(pc, req, url))) throw rcNotFromPc(pc, req);
+  const offer = signinOffer();
+  if (!offer) throw httpError(404, 'The sign-in helper hasn’t been built on this Beam yet (signin\\build.cmd)');
+  res.setHeader('X-Beam-Version', offer.version);
+  res.setHeader('X-Beam-Sha256', offer.sha256);
+  res.setHeader('X-Beam-Sig', offer.sig);
+  log.info(`${pc.name} is downloading the sign-in helper ${offer.version} to install it`);
+  return serveFile(req, res, path.join(DIST_DIR, SIGNIN_EXE), SIGNIN_EXE, MIME.exe, false, { cache: 'no-cache' });
+}
+
+// The helper says why it stopped: signed-in (the PC was signed in or unlocked: Control goes on through its app), the
+// viewer isn't on the PC's list, or a failure.
+const SIGNIN_END_REASONS = new Set(['stopped', 'failed', 'signed-in', 'not-listed']);
+
+async function signinFromPc(pc, req) {
+  const m = pc.rcMachine;
+  const machine = machineOf(req);
+  if (!m || !machine) return false;
+  if (machine === m.machine) return true;
+  if (machine === 'host' || m.machine === 'host' || !m.node || !tailscale.isTailscaleIp(machine)) return false;
+  const who = await Promise.race([ts.whois(machine), sleep(3000).then(() => null)]);
+  return Boolean(who?.stableId) && who.stableId === m.node;
+}
+
+// GET /api/signin/events: the helper's stream. It hears rc-request (a session of kind vnc that it serves), rc-end and
+// signin-update; one stream per PC (a newer one replaces the older).
+function signinEvents(req, res, pc, auth) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  req.socket.setNoDelay(true);
+  req.socket.setTimeout(0);
+  const old = signinStreams.get(pc.id);
+  if (old) { signinStreams.delete(pc.id); clearInterval(old.ping); try { old.res.end(); } catch {} }
+  const s = { res, hash: auth.hash, since: now(), version: null, desktop: null, user: null, ping: null };
+  signinStreams.set(pc.id, s);
+  s.ping = setInterval(() => {
+    // revoked (turned off, the device removed, every other device signed out): the stream ends
+    if (!tokenStore.tokens[s.hash]) return signinDrop(pc.id, 'its sign-in was revoked');
+    try { res.write(': ping\n\n'); } catch {}
+  }, SIGNIN_PING_MS);
+  s.ping.unref();
+  res.write(rcEventText('hello', { device: pc.id, name: pc.name, allowed: rcAllowed(pc), ...(signinOffer() && { update: signinOffer() }) }));
+  for (const x of rcSessions.values()) if (x.host === pc.id && x.helper && x.state === 'requested') res.write(rcEventText('rc-request', x.request));
+  res.on('close', () => {
+    if (signinStreams.get(pc.id) !== s) return;
+    signinStreams.delete(pc.id);
+    clearInterval(s.ping);
+    for (const x of [...rcSessions.values()]) if (x.host === pc.id && x.helper) endRcSession(x, 'stopped', null, 'the sign-in helper disconnected');
+    broadcastDevices();
+  });
+  log.info(`${pc.name}'s sign-in helper connected`);
+  broadcastDevices();
+}
+
+// PUT /api/signin/status { version, desktop, user? }: what the helper sees at the PC's own screen. desktop: winlogon
+// (the lock screen, or the sign-in screen with nobody signed in), default (someone signed in, unlocked), other (neither
+// it can tell: a UAC prompt), none (no screen session). user: who is signed in there, if anyone.
+async function signinStatus(req, res, pc) {
+  const body = await readJson(req);
+  const s = signinStreams.get(pc.id);
+  if (!s) return send(res, 409, { error: 'Open the sign-in helper’s stream first', reason: 'stream' });
+  if (typeof body.version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(body.version)) throw httpError(400, 'version must be like 1.0.0');
+  if (!SIGNIN_DESKTOPS.has(body.desktop)) throw httpError(400, `desktop must be one of: ${[...SIGNIN_DESKTOPS].join(', ')}`);
+  const user = typeof body.user === 'string' ? statusText(body.user).slice(0, 100) : null;
+  const unattended = typeof body.unattended === 'boolean' ? body.unattended : null; // Tailscale there runs before anyone signs in
+  const changed = s.version !== body.version || s.desktop !== body.desktop || s.user !== user || s.unattended !== unattended;
+  if (s.version && s.version !== body.version) log.info(`${pc.name}'s sign-in helper now runs ${body.version} (was ${s.version})`);
+  Object.assign(s, { version: body.version, desktop: body.desktop, user, unattended });
+  if (changed) broadcastDevices();
+  const offer = signinOffer();
+  send(res, 200, { ...(offer && versionAtLeast(offer.version, body.version) && offer.version !== body.version && { update: offer }) });
+}
+
+// dist's helper build: { version, sha256, size, sig } from its sidecar, as the agent's.
+function signinOffer() {
+  const meta = readJsonQuiet(path.join(DIST_DIR, `${SIGNIN_EXE}.json`));
+  if (!meta || typeof meta.version !== 'string' || !/^[0-9a-f]{64}$/.test(meta.sha256 || '') || typeof meta.sig !== 'string') return null;
+  if (!fs.existsSync(path.join(DIST_DIR, SIGNIN_EXE))) return null;
+  return { version: meta.version, sha256: meta.sha256, size: meta.size, sig: meta.sig };
+}
+
 // ---------------------------------------------------------------- control of a Linux computer (1.23)
 // A session of kind vnc: the computer's own VNC server (wayvnc, which its Beam for Linux runs on a private socket)
 // relayed here between the viewer's page (noVNC) and that computer's Beam for Linux. Both open a WebSocket to
@@ -7727,13 +7965,24 @@ async function vncUpgrade(req, socket, head) {
   }
   // (a page of another machine of the tailnet is the same site, and WebSockets aren't held to the same origin)
   if (auth.source === 'cookie' && !originMatches(req)) throw httpError(403, 'Blocked a cross-site request', { reason: 'csrf' });
-  if (auth.scope) throw httpError(403, 'This sign-in can only be used to move Beam');
+  if (auth.scope && auth.scope !== 'signin') throw httpError(403, 'This sign-in can only be used to move Beam');
   touchToken(auth);
   const me = deviceIdOf(req, url);
   const session = rcSessionOf(m[1], me);
   if (session.kind !== 'vnc') throw httpError(404, 'No such VNC session');
   let side;
-  if (me === session.host) {
+  if (auth.scope === 'signin' || session.helper) {
+    // (1.57) a session at a PC's sign-in screen: its sign-in helper is the PC's side, from the PC's own machine; the
+    // viewer as below
+    if (auth.scope === 'signin') {
+      if (!session.helper || me !== session.host || !(await signinFromPc(devices[session.host], req))) throw httpError(404, 'No such remote control session');
+      side = 'host';
+    } else if (me !== session.host && rcCredKey(auth, machineOf(req), profileOf(req, url)) === session.viewerKey) {
+      side = 'viewer';
+    } else {
+      throw httpError(404, 'No such remote control session');
+    }
+  } else if (me === session.host) {
     if (!(await rcFromPc(devices[session.host], req, url))) throw rcNotFromPc(devices[session.host], req);
     side = 'host';
   } else if (rcCredKey(auth, machineOf(req), profileOf(req, url)) === session.viewerKey) {
@@ -10098,6 +10347,7 @@ const FEATURES = [
   'device-notifications', // (1.48.0: device setting `notifications`: all | alerts | none (PUT /api/devices/{id}/settings, a trusted sign-in); status `hostname`)
   'monitor-feed', // (1.48.0: read-only feeds for another program (a building monitor): `bm_` keys (POST/DELETE /api/work/feeds), GET /api/monitor)
   'inbox-sequence', // (1.48.0: the inbox's ntfy sequence ids (an update replaces the alert), /notify/<topic>/<seq>/clear and DELETE, http actions: POST /api/inbox/alerts/{id}/actions/{n})
+  'signin', // (1.57.0: sign in from afar: POST /api/devices/me/signin (the PC's own app), GET /api/devices/me/signin/helper, DELETE /api/devices/{id}/signin, devices' `signIn`, kind vnc for a Windows PC at its sign-in screen (409 reason vnc/unlocked), the helper's /api/signin/*)
   'work-screens', // (1.50.0: a work PC's status `screens` (its console and Remote Desktop sessions), POST /api/rc/sessions { screen })
   'work-collect', // (1.50.0: collect from a work PC (the work agent 1.4, always answered))
   'work-apps', // (1.50.0: apps on a work PC (the work agent 1.4: for every user, as SYSTEM); a work sign-in sees only the apps asked of it)
@@ -11605,6 +11855,9 @@ const routes = [
   ['POST', '/api/phone/requests/([a-f0-9]{16})', answerPhoneRequest],
   ['PUT', '/api/phone/icons/([a-f0-9]{64})', putPhoneIcon],
   ['GET', '/api/phone/icons/([a-f0-9]{64})', getPhoneIcon],
+  ['POST', '/api/devices/me/signin', signinTurnOn], // (1.57) sign in from afar
+  ['GET', '/api/devices/me/signin/helper', signinHelperFile],
+  ['DELETE', '/api/devices/([^/]+)/signin', signinTurnOff],
   ['POST', '/api/rc/sessions', startRemoteControl],
   ['GET', '/api/rc/sessions', listRemoteControl],
   ['POST', '/api/rc/sessions/([a-f0-9]{16})/signal', signalRemoteControl],
@@ -11918,6 +12171,7 @@ async function handle(req, res) {
     return send(res, 403, { error: 'Blocked a cross-site request', reason: 'csrf' });
   }
   if (auth.scope === 'move' && !MOVE_SCOPE_PATHS.has(pathname)) return send(res, 403, { error: 'This sign-in can only be used to move Beam' });
+  if (auth.scope === 'signin') return signinRoute(req, res, pathname, url, auth); // (1.57) a PC's sign-in helper: its own routes only
   if (isFrozen() && req.method !== 'GET' && req.method !== 'HEAD' && !FROZEN_OK.test(pathname)) {
     return send(res, 503, { error: 'Beam is moving to a new server. Try again in a minute.', retryAfter: 30 }, { 'Retry-After': '30' });
   }

@@ -359,6 +359,7 @@
     <string name="device_remote_desktop_sign_in">Remote Desktop (to sign in there)</string>
     <string name="remote_desktop_needs_app">Remote Desktop needs Microsoft\'s Windows App on this phone (free in the Play Store).</string>
     <string name="device_control">Control</string>
+    <string name="device_sign_in">Sign in…</string>
     <string name="remote_needs_server">Controlling a PC needs Beam server 1.6.</string>
     <string name="remote_sign_in_failed">Couldn\'t open the PC\'s screen: %1$s</string>
     <string name="remote_load_failed">Couldn\'t load the PC\'s screen.</string>

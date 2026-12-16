@@ -13,7 +13,7 @@ namespace Beam
     class Bridge
     {
         public const int Version = 1;
-        public static readonly string[] Features = { "transfers", "localFiles", "settings", "clipboard", "pickFiles", "pickFolder", "dragOut", "dragOutDone", "openPanel", "remoteDesktop", "phoneNotifications", "remoteControl", "restoreSettings", "copyFiles", "dragOutMany", "family", "allowApps", "appAsk", "sharedFolders", "look", "allowRemoteControl", "adminHelper", "saveText", "allowCommands", "weather", "allowCollect", "logFolders", "beamCommand", "remoteScreens" };
+        public static readonly string[] Features = { "transfers", "localFiles", "settings", "clipboard", "pickFiles", "pickFolder", "dragOut", "dragOutDone", "openPanel", "remoteDesktop", "phoneNotifications", "remoteControl", "restoreSettings", "copyFiles", "dragOutMany", "family", "allowApps", "appAsk", "sharedFolders", "look", "allowRemoteControl", "adminHelper", "saveText", "allowCommands", "weather", "allowCollect", "logFolders", "beamCommand", "remoteScreens", "signIn" };
 
         // Several files at once (copyFiles, dragOut with itemIds; Beam 1.12): more than this is a mistake, not a selection.
         const int MaxFilesAtOnce = 1000;
@@ -233,6 +233,18 @@ namespace Beam
                         if (err != null) Fail(rid, "failed", err);
                         else Reply(rid, Obj("settings", app.SettingsObject()));
                         app.StatusNow("the input helper"); // (1.23) uacOnScreen may have changed
+                    });
+                    break;
+                }
+                case "signIn": // (1.45, Beam 1.57) Settings' "Sign in from afar": the sign-in helper on or off, with Windows'
+                               // own prompt for administrator rights at this PC (also from afar, through "Administrator windows")
+                {
+                    object rid = id;
+                    SignInHelper.Run(app, Json.Str(m, "action") == "off" ? "off" : "on", err =>
+                    {
+                        if (err != null) Fail(rid, "failed", err);
+                        else Reply(rid, Obj("settings", app.SettingsObject()));
+                        app.SettingsChangedNow();
                     });
                     break;
                 }

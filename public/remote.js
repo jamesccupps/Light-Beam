@@ -332,6 +332,8 @@ async function rcConnect({ retry = false } = {}) {
     // (1.50) and a work PC's Remote Desktop session (&screen=) goes along
     const screenPart = (/&screen=(\d{1,5})$/.exec(location.hash) || [])[0] || '';
     if (d.platform === 'linux' || d.platform === 'work') { location.replace(`${BASE.pathname}#vnc=${encodeURIComponent(rc.id)}&remote=${encodeURIComponent(rc.id)}${d.platform === 'work' ? screenPart : ''}`); return; } // (1.46: work PCs too)
+    // (1.57) at its lock or sign-in screen with its sign-in helper connected: signed in to through the VNC viewer
+    if (d.can?.signIn === true) { location.replace(`${BASE.pathname}#vnc=${encodeURIComponent(rc.id)}&remote=${encodeURIComponent(rc.id)}`); return; }
     rcSetDevice(d);
     if (d.id === me.id) return rcEnded('self');
     if (d.status?.locked === true) return rcEnded('locked');
@@ -389,6 +391,8 @@ function rcSetDevice(d) {
 function rcEndedFromError(err) {
   const reason = err.body?.reason;
   if (err.status === 401) return rcEnded('signed-out');
+  // (1.57) locked meanwhile, its sign-in helper connected: the VNC viewer signs in
+  if (err.status === 409 && reason === 'vnc' && rc.id) { location.replace(`${BASE.pathname}#vnc=${encodeURIComponent(rc.id)}&remote=${encodeURIComponent(rc.id)}`); return; }
   if (err.status === 403 && reason === 'temporary') return rcEnded('temporary');
   if (err.status === 403 && (reason === 'sign-in' || reason === 'autopair')) return rcEnded('sign-in');
   if (err.status === 403 && (reason === 'trusted' || reason === 'linux')) return rcEnded(reason); // (1.25)

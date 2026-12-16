@@ -210,7 +210,7 @@ class ThreadActivity : BaseActivity(), MessageAdapter.Actions {
             R.id.action_stop_ringing -> device?.let { d -> DeviceActions.ring(this, d, stop = true, b.composeBar) }
             R.id.action_wake -> device?.let { d -> DeviceActions.wake(this, d, b.composeBar) }
             R.id.action_remote_desktop -> device?.let { d -> DeviceActions.remoteDesktopIntent(this, d)?.let(::startActivity) }
-            R.id.action_control -> device?.takeIf { app.remote.canControl(it) }?.let { d -> startActivity(RemoteActivity.intent(this, d.id)) }
+            R.id.action_control -> device?.takeIf { app.remote.canControl(it) || app.remote.canSignIn(it) }?.let { d -> startActivity(RemoteActivity.intent(this, d.id)) }
         }
     }
 
@@ -377,7 +377,7 @@ class ThreadActivity : BaseActivity(), MessageAdapter.Actions {
         menu.findItem(R.id.action_stop_ringing)?.isVisible = device?.can?.ring == true && ringing
         menu.findItem(R.id.action_wake)?.isVisible = device != null && DeviceActions.canWake(device)
         menu.findItem(R.id.action_remote_desktop)?.isVisible = device != null && DeviceActions.remoteDesktopIntent(this, device) != null
-        menu.findItem(R.id.action_control)?.isVisible = device != null && app.remote.canControl(device)
+        menu.findItem(R.id.action_control)?.isVisible = device != null && (app.remote.canControl(device) || app.remote.canSignIn(device)) // (1.30: sign in)
     }
 
     private fun bindBanner(s: Repository.State) {

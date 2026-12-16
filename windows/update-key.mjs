@@ -9,6 +9,7 @@
 //   node windows/update-key.mjs public                                 (1.22) the public key, X‖Y in base64
 //   node windows/update-key.mjs sign <file> <version> <out.json> linux (1.22) Beam for Linux's (linux/build.mjs)
 //   node windows/update-key.mjs sign <file> <version> <out.json> work  (1.46) the work agent's (work-agent/build.cmd)
+//   node windows/update-key.mjs sign <file> <version> <out.json> signin (1.57) the sign-in helper's (signin/build.cmd)
 //
 // The key: BEAM_UPDATE_KEY, else ~/.beam/windows-update-key.pem: one per person who builds, shared by every copy of
 // the project on that computer (a staging copy signs with the same key). BACK IT UP, like the Android keystore:
@@ -55,7 +56,7 @@ try {
     fs.writeFileSync(args[0], cs);
   } else if (cmd === 'public' && !args.length) {
     process.stdout.write(`${publicXY(privateKey())}\n`);
-  } else if (cmd === 'sign' && (args.length === 3 || (args.length === 4 && (args[3] === 'linux' || args[3] === 'work')))) {
+  } else if (cmd === 'sign' && (args.length === 3 || (args.length === 4 && ['linux', 'work', 'signin'].includes(args[3])))) {
     const [exe, version, out, app = 'windows'] = args;
     if (!/^\d+\.\d+\.\d+(\.\d+)?$/.test(version)) throw new Error(`not a version: ${version}`);
     const data = fs.readFileSync(exe);
@@ -63,7 +64,7 @@ try {
     const sig = crypto.sign('sha256', Buffer.from(message(version, sha256, data.length, app), 'utf8'), { key: privateKey(), dsaEncoding: 'ieee-p1363' });
     fs.writeFileSync(out, JSON.stringify({ version, sha256, size: data.length, sig: sig.toString('base64') }));
   } else {
-    console.error('Usage: node windows/update-key.mjs public-cs <out.cs> | public | sign <file> <version> <out.json> [linux|work]');
+    console.error('Usage: node windows/update-key.mjs public-cs <out.cs> | public | sign <file> <version> <out.json> [linux|work|signin]');
     process.exit(2);
   }
 } catch (err) {

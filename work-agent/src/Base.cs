@@ -11,7 +11,9 @@ using System.Web.Script.Serialization;
 
 namespace BeamWork
 {
+#if !SIGNIN
     static class Version { public const string Text = "1.8.1"; }
+#endif
 
     static class Machine
     {
@@ -30,7 +32,11 @@ namespace BeamWork
     {
         static readonly object Gate = new object();
         const long MaxBytes = 2 * 1024 * 1024;
+#if SIGNIN
+        public static string FilePath { get { return Path.Combine(Config.Dir, "logs", "signin.log"); } }
+#else
         public static string FilePath { get { return Path.Combine(Config.Dir, "logs", "agent.log"); } }
+#endif
 
         public static void Write(string text)
         {
@@ -96,15 +102,22 @@ namespace BeamWork
     sealed class Config
     {
         public string Server, DeviceId, Name, Profile, Token, DeviceKey, EnrollKey;
+#if SIGNIN
+        public string User; // (the sign-in helper) the Windows account that turned it on: its Beam app may give it the list of devices
+        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BeamSignIn config 1");
+        const string Folder = "BeamSignIn";
+#else
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BeamWork config 1");
+        const string Folder = "BeamWork";
+#endif
 
-        // %ProgramData%\BeamWork, or BEAMWORK_DATA (tests).
+        // %ProgramData%\BeamWork (the sign-in helper's: BeamSignIn), or BEAMWORK_DATA (tests).
         public static string Dir
         {
             get
             {
                 string env = Environment.GetEnvironmentVariable("BEAMWORK_DATA");
-                return !string.IsNullOrEmpty(env) ? env : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BeamWork");
+                return !string.IsNullOrEmpty(env) ? env : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Folder);
             }
         }
         static string FilePath { get { return Path.Combine(Dir, "config.json"); } }
@@ -121,6 +134,9 @@ namespace BeamWork
             c.Token = Unseal(Json.Str(d, "token"));
             c.DeviceKey = Unseal(Json.Str(d, "deviceKey"));
             c.EnrollKey = Unseal(Json.Str(d, "enrollKey"));
+#if SIGNIN
+            c.User = Json.Str(d, "user");
+#endif
             return c;
         }
 
@@ -134,6 +150,9 @@ namespace BeamWork
             if (!string.IsNullOrEmpty(Token)) d["token"] = Seal(Token);
             if (!string.IsNullOrEmpty(DeviceKey)) d["deviceKey"] = Seal(DeviceKey);
             if (!string.IsNullOrEmpty(EnrollKey)) d["enrollKey"] = Seal(EnrollKey);
+#if SIGNIN
+            if (!string.IsNullOrEmpty(User)) d["user"] = User;
+#endif
             Directory.CreateDirectory(Dir);
             string tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, Json.Stringify(d), new UTF8Encoding(false));

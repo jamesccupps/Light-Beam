@@ -53,6 +53,10 @@ const ENDED = {
   offline: () => [`${vnc.name || 'That computer'} isn’t connected to Beam`, vnc.work ? 'Check that it’s on and its work agent (the BeamWork service) is running.' : 'Check that it’s on and its Beam for Linux is running.'],
   'signed-out': () => ['This device was signed out', ''],
   error: () => ['Something went wrong', ''],
+  // (1.57) a PC of yours at its sign-in screen, through its sign-in helper
+  'signed-in': () => ['Signed in', `Switching to ${vnc.name || 'the PC'}’s own screen as soon as its Beam app is ready…`],
+  unlocked: () => ['Signed in', `Switching to ${vnc.name || 'the PC'}’s own screen…`],
+  'not-listed': () => [`This device isn’t on ${vnc.name || 'that PC'}’s list`, `Add it there: Beam’s menu in the taskbar corner → Remote control devices… (the sign-in screen uses the same list).`],
 };
 
 // ---------------------------------------------------------------- start
@@ -111,8 +115,11 @@ async function connect() {
     // (1.50) whose Remote Desktop session it is, in the title
     if (vnc.screen >= 0) vnc.name = `${vnc.name}: ${cleanName(d.status?.screens?.find(x => x.id === vnc.screen)?.user) || `session ${vnc.screen}`}’s Remote Desktop`;
     document.title = `${vnc.name} · Beam`;
-    if (d.platform !== 'linux' && d.platform !== 'work') { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`); return; } // (a PC: its own viewer; 1.46: a work PC's agent speaks VNC)
+    // (1.57) a PC of yours at its lock or sign-in screen, its sign-in helper connected: here too
+    vnc.signin = d.platform === 'windows' && d.can?.signIn === true;
+    if (d.platform !== 'linux' && d.platform !== 'work' && !vnc.signin) { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`); return; } // (a PC: its own viewer; 1.46: a work PC's agent speaks VNC)
     vnc.work = d.platform === 'work';
+    if (vnc.signin) document.title = `${vnc.name}: sign-in screen · Beam`;
     openEvents();
     setState('connecting', `Asking ${vnc.name}…`);
     const s = await apiJson('api/rc/sessions', jsonBody({ device: vnc.id, kind: 'vnc', ...(vnc.work && vnc.screen >= 0 && { screen: vnc.screen }) }));
@@ -142,7 +149,21 @@ async function connect() {
     vnc.rfb = rfb;
   } catch (err) {
     if (err.status === 401) return ended({ reason: 'signed-out' });
+    if (err.body?.reason === 'unlocked') return ended({ reason: 'unlocked' }); // (1.57) signed in meanwhile: its own viewer
     ended({ reason: err.body?.reason || 'error', text: err.offline ? 'Can’t reach Beam right now.' : friendlyError(err) });
+  }
+}
+
+// (1.57) Signed in through the sign-in helper: Control goes on with the PC's own Beam app (the PCs' viewer) once that
+// app is there and the PC unlocked, as Beam sees it; up to two minutes, then a button.
+async function toOwnScreen() {
+  const id = vnc.id;
+  for (let i = 0; i < 80 && vnc.id === id && vnc.state === 'ended'; i++) {
+    try {
+      const d = ((await apiJson('api/devices', { timeout: 10000 })).devices || []).find(x => x && x.id === id);
+      if (d?.can?.remoteControl) { location.replace(`${BASE.pathname}#remote=${encodeURIComponent(id)}`); return; }
+    } catch {}
+    await new Promise(r => setTimeout(r, 1500));
   }
 }
 
@@ -191,6 +212,7 @@ function ended(end) {
   vnc.live = false;
   closeEvents();
   setState('ended');
+  if (end?.reason === 'signed-in' || end?.reason === 'unlocked') toOwnScreen(); // (1.57)
 }
 
 // ---------------------------------------------------------------- the clipboard and the window
@@ -265,7 +287,7 @@ function setState(state, step = '') {
 function render() {
   if (!ui.root) return;
   ui.root.dataset.state = vnc.state;
-  ui.name.textContent = vnc.name || 'Remote control';
+  ui.name.textContent = (vnc.name || 'Remote control') + (vnc.signin ? ' · sign-in screen' : ''); // (1.57)
   ui.overlay.hidden = vnc.state === 'live';
   renderCard();
   renderTools();
@@ -283,7 +305,9 @@ function renderCard() {
     el('strong', {}, title),
     detail && el('p', {}, detail),
     el('div', { class: 'rc-actions' },
-      el('button', { class: 'btn primary', type: 'button', onclick: () => connect() }, end.reason === 'stopped' ? 'Connect again' : 'Try again'),
+      end.reason === 'signed-in' || end.reason === 'unlocked' // (1.57) on to the PC's own screen
+        ? el('button', { class: 'btn primary', type: 'button', onclick: () => location.replace(`${BASE.pathname}#remote=${encodeURIComponent(vnc.id)}`) }, 'Control it now')
+        : el('button', { class: 'btn primary', type: 'button', onclick: () => connect() }, end.reason === 'stopped' ? 'Connect again' : 'Try again'),
       !HOST && el('button', { class: 'btn', type: 'button', onclick: () => { location.href = BASE.pathname; } }, 'Back to Beam')));
 }
 
@@ -300,7 +324,7 @@ function renderTools() {
     tools.push(btn(vnc.fast ? 'Fast' : 'Sharp', 'gear', togglePicture, { title: vnc.fast ? 'Fast: less data per change, a softer picture (click for Sharp)' : 'Sharp: the best picture (click for Fast, with less data per change across the internet)' }));
     // (1.46) a work PC: Ctrl+Alt+Del (its agent hands it to Windows: the sign-in screen, Task Manager…); (1.50, the agent
     // 1.4) its clipboard too, as a Linux computer's
-    if (vnc.work) tools.push(btn('Ctrl+Alt+Del', 'keyboard', () => vnc.rfb?.sendCtrlAltDel(), { title: `Ctrl+Alt+Del on ${vnc.name}` }));
+    if (vnc.work || vnc.signin) tools.push(btn('Ctrl+Alt+Del', 'keyboard', () => vnc.rfb?.sendCtrlAltDel(), { title: `Ctrl+Alt+Del on ${vnc.name}` })); // (1.57: a PC's sign-in screen too)
     tools.push(btn('Paste there', 'clip', pasteToPi, { title: `Put what was copied here on ${vnc.name}’s clipboard` }));
     if (vnc.piClip) tools.push(btn('Copy', 'copy', copyFromPi, { cls: 'attn', title: `Copy what was copied on ${vnc.name}` }));
     if (document.fullscreenEnabled) tools.push(btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', document.fullscreenElement ? 'shrink' : 'expand', toggleFullscreen));

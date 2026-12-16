@@ -186,16 +186,18 @@ data class DeviceCan(
     val commands: Boolean = false,
     /** (1.28, server 1.46) A work PC's agent: restart, shut down, sign out, lock. */
     val power: Boolean = false,
+    /** (1.30, server 1.57) At its lock or sign-in screen (also after a restart), its sign-in helper connected: Control signs in there. */
+    val signIn: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().put("ring", ring).put("wake", wake).put("remoteDesktop", remoteDesktop).put("remoteControl", remoteControl).put("files", files)
-        .put("commands", commands).put("power", power)
+        .put("commands", commands).put("power", power).put("signIn", signIn)
 
     companion object {
         fun parse(o: JSONObject?) = if (o == null) {
             DeviceCan()
         } else {
             DeviceCan(o.optBoolean("ring"), o.optBoolean("wake"), o.optBoolean("remoteDesktop"), o.optBoolean("remoteControl"), o.optBoolean("files"), o.optBoolean("commands"),
-                o.optBoolean("power"))
+                o.optBoolean("power"), o.optBoolean("signIn"))
         }
     }
 }

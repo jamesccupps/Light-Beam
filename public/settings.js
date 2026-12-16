@@ -776,6 +776,39 @@ function adminHelperRows(ah) {
   ];
 }
 
+// (1.57, Windows 1.45; the user, 2026-12-15: "just the abilitiy to sign on to my computers when they are locked") Beam's
+// sign-in helper here: a Windows service that shows this PC's lock or sign-in screen (also after a restart) to the
+// devices that may control it, until someone is signed in. On and off here only, at this PC (Windows asks).
+let signInBusy = false;
+function signInRow(h) {
+  const run = async on => {
+    if (signInBusy) return;
+    signInBusy = true;
+    renderSettings();
+    toast('Windows asks for administrator rights on this PC…', { ms: 6000 });
+    const r = await hostDo('signIn', { action: on ? 'on' : 'off' });
+    signInBusy = false;
+    if (r?.settings) {
+      hostState.settings = r.settings;
+      toast(on ? 'Sign in from afar is on' : 'Sign in from afar is off');
+    }
+    renderSettings();
+  };
+  const ask = async on => {
+    if (on) {
+      const extra = el('p', { class: 'muted small' }, 'Beam’s sign-in helper goes into Program Files as a Windows service that starts with Windows. It shows this PC’s screen only while it’s locked or nobody is signed in, only to the devices on its list (Beam’s menu → Remote control devices…), and steps aside once you’re signed in. If your antivirus stops it, allow C:\\Program Files\\BeamSignIn and C:\\ProgramData\\BeamSignIn.');
+      if (await confirmDialog({ title: 'Let your devices sign in here from afar?', text: 'You’ll type this PC’s PIN or password from your other device (a fingerprint can’t come from afar). Windows asks for administrator rights to set it up.', confirm: 'Turn on', extra })) return run(true);
+    } else if (await confirmDialog({ title: 'Turn off signing in from afar?', text: 'Your devices then can’t reach this PC while it’s locked or after a restart. Windows asks for administrator rights to remove the helper.', confirm: 'Turn off', danger: true })) return run(false);
+    renderSettings();
+  };
+  const d = deviceById(me.id);
+  const seen = d?.signIn;
+  const hint = !h.installed ? 'When this PC is locked, or after a restart before anyone signs in, your devices could still reach its sign-in screen and sign in. Turning it on asks Windows for administrator rights.'
+    : !seen?.online ? 'On, but its sign-in helper isn’t connected to Beam right now (its log: C:\\ProgramData\\BeamSignIn\\logs).'
+    : `On: when it’s locked or after a restart, Device info → Sign in… on your other devices.${seen.unattended === false ? ' After a restart, though, Tailscale here waits for someone to sign in: Tailscale’s icon in the taskbar corner → Run unattended.' : ''}`;
+  return switchRow('Sign in from afar', Boolean(h.installed), on => ask(on), { hint, disabled: signInBusy || h.busy });
+}
+
 // (2026-10-21, the user: "it can be a per device setting in the app gui settings on that device, it should just be easy
 // to change settings") This device's own switches, only in its own window: whether your other devices may control it,
 // and (a PC) install apps on it. Turning remote control on a PC still goes through Beam's own question there (which
@@ -802,7 +835,8 @@ function thisDeviceCard() {
       after(await hostDo('allowApps'));
     }, { hint: 'Apps you install from Beam’s Apps page go onto this PC without asking each time.' });
     const admin = s.adminHelper?.available && hostHas('adminHelper') ? adminHelperRows(s.adminHelper) : null;
-    return rc || apps || admin ? card('This PC', rc, cmds, apps, admin) : null;
+    const signin = s.signInHelper && hostHas('signIn') && s.allowRemoteControl === true ? signInRow(s.signInHelper) : null; // (1.57)
+    return rc || apps || admin ? card('This PC', rc, cmds, signin, apps, admin) : null;
   }
   // Beam for Linux's window (its page is that computer's sign-in): the agent does it, as `beam control on` would.
   const d = deviceById(me.id);

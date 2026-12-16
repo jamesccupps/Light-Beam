@@ -310,6 +310,19 @@ Funnel). If your policy is still Tailscale's default (everyone reaches everythin
 - **While someone is connected** the PC shows a red bar, "*device* (*machine* · *address*) is controlling this PC ·
   **Stop**". After 5 seconds it shrinks to a small "Beam · Stop" pill that grows back when the mouse rests on it. Drag it
   anywhere on the screen (it starts there next time); double-click it to put it back at the top.
+- **Sign in from afar** (Windows app 1.45, server 1.57): a PC of yours that's locked, or sitting at its sign-in screen
+  after a restart, can still be signed in to from your other devices. Turn it on once at that PC: Settings → This PC →
+  **Sign in from afar** (Windows asks for administrator rights). It sets up Beam's sign-in helper, a small Windows
+  service. Then the PC's Device info (and the Android app's menu) shows **Sign in…** whenever it's at that screen:
+  - You see the PC's lock or sign-in screen and type its PIN or password (a fingerprint or face can't come from afar).
+    **Ctrl+Alt+Del** is there too.
+  - Once you're signed in, the helper steps aside and Control goes on with the PC's own Beam app by itself.
+  - Only the devices on the PC's list (tray → **Remote control devices…**) can do it, the same list as for Control.
+  - After a restart, the PC reaches Beam only if Tailscale there runs before anyone signs in: Tailscale's icon →
+    **Run unattended** (Settings on that PC says so when it doesn't).
+  - If your antivirus stops the helper, allow `C:\Program Files\BeamSignIn` and `C:\ProgramData\BeamSignIn`. Its log
+    is in `C:\ProgramData\BeamSignIn\logs`.
+  - Off: the same switch. Any of your devices can also turn it off for a PC from that PC's Device info (never on).
 - **Signed in through Remote Desktop?** Beam can't control a Remote Desktop session (it isn't on the PC's own
   screen, so the PC shows as locked). Right-click Beam's tray icon there → **Back to this PC's screen**: Windows asks
   for administrator rights, Remote Desktop closes, and Beam's Control works. The PC's own monitor then shows your
@@ -353,7 +366,7 @@ Funnel). If your policy is still Tailscale's default (everyone reaches everythin
   link the PC asks for at least 12 Mbps; across the internet, half of what the Connections speed tests measured
   between the two (the PC's upload, your download, each taken where the device is now), at most 20 Mbps. Never on
   mobile data or in Data saver, only on a direct path, and off for the session if packets get lost or the delay climbs.
-- **Limits:** a locked or signed-out PC and Ctrl+Alt+Del need Remote Desktop (the existing button); administrator
+- **Limits:** a locked or signed-out PC and Ctrl+Alt+Del need **Sign in from afar** (above) or Remote Desktop; administrator
   windows and Windows' prompts need that PC's "Administrator windows" set up (Windows app 1.22). Only Beam apps, or a browser where you signed in with a pairing link, approval or password, can start a
   session.
 - **Dragging a file out of Beam's chat** on a PC that is being controlled copies it instead (paste it with

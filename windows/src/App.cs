@@ -439,6 +439,8 @@ namespace Beam
 
         bool connectedOnce;
 
+        bool signInListSent; // (1.45) the sign-in helper hears the devices once per start (and on every change)
+
         void OnConnected()
         {
             rediscoverTimer.Stop();
@@ -449,6 +451,7 @@ namespace Beam
             SetConn(Conn.Online, "Connected");
             CatchUp();
             status.OnConnected();
+            if (!signInListSent) { signInListSent = true; SignInHelper.SendAllowed(this, "this app started"); } // (1.45)
             // (1.27.1) A file still arriving that this PC saves as it comes: its "more arrived" signals come through this
             // stream, so one that had caught up when it dropped waited out its pause (15 s) after the blip.
             foreach (var job in Downloads.Values) if (job.Active && job.Early) job.WakeUp();
@@ -2832,6 +2835,7 @@ namespace Beam
             s["allowRemoteControl"] = ServerHas("remote-control") ? (object)Cfg.AllowRemoteControl : null;
             // (1.22) The input helper for administrator windows: set up or removed only here (Bridge `adminHelper`).
             s["adminHelper"] = ServerHas("remote-control") ? AdminHelper.StatusObject() : null;
+            s["signInHelper"] = ServerHas("signin") ? SignInHelper.StatusObject(this) : null; // (1.45, Beam 1.57)
             // Beam 1.21 (null: the server has no apps). As for remote control: the page can turn it off, never on.
             s["appsAllowed"] = ServerHas("apps") ? (object)Cfg.AppsAllowed : null;
             // Beam 1.32 (app 1.25; null: the server has no commands). As for remote control: the page can turn it off, never on.
@@ -3020,7 +3024,11 @@ namespace Beam
             if (SettingsChanged != null) SettingsChanged();
             if (Backups != null) Backups.Changed();
             MarkChanged();
+            SignInHelper.SendAllowed(this, what ?? "the devices changed"); // (1.45) the sign-in helper keeps the same list
         }
+
+        // (1.45) what Settings shows changed outside a setting (the sign-in helper set up or removed)
+        public void SettingsChangedNow() { if (SettingsChanged != null) SettingsChanged(); }
 
         public void StatusNow(string why) { status.Now(why); }
 

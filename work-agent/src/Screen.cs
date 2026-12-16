@@ -21,14 +21,36 @@ namespace BeamWork
 {
     static class Screen
     {
-        sealed class Session { public string Id, By; public int Screen = -1; public CancellationTokenSource Stop = new CancellationTokenSource(); }
+        sealed class Session { public string Id, By, EndWith; public bool Told; public Agent Owner; public int Screen = -1; public CancellationTokenSource Stop = new CancellationTokenSource(); }
         static readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
+
+        public static int Count { get { lock (sessions) return sessions.Count; } }
+
+        // (Beam 1.57, the sign-in helper) every session ends now, and Beam hears why (signed-in: the PC was signed in or
+        // unlocked, so its Beam app takes over).
+        public static void EndAll(string reason)
+        {
+            List<Session> all;
+            lock (sessions) all = new List<Session>(sessions.Values);
+            foreach (var s in all)
+            {
+                if (s.EndWith != null) continue;
+                s.EndWith = reason;
+                var x = s;
+                // Beam hears why first (cancelling the relay's WebSocket aborts it at once, and a closed relay is a reason too)
+                Task.Run(async () =>
+                {
+                    try { await TellEnd(x.Owner, x, reason, null).ConfigureAwait(false); }
+                    finally { x.Stop.Cancel(); }
+                });
+            }
+        }
 
         public static void OnRequest(Agent agent, Dictionary<string, object> d)
         {
             string id = Json.Str(d, "id");
             if (id == null || id.Length != 16 || Json.Str(d, "kind") != "vnc") return;
-            var s = new Session { Id = id, By = Json.Str(d, "by") ?? "another device", Screen = (int)Math.Max(-1, Math.Min(65535, Json.Long(d, "screen", -1))) };
+            var s = new Session { Id = id, By = Json.Str(d, "by") ?? "another device", Owner = agent, Screen = (int)Math.Max(-1, Math.Min(65535, Json.Long(d, "screen", -1))) };
             lock (sessions) { if (sessions.ContainsKey(id)) return; sessions[id] = s; }
             Log.Write("Screen: " + s.By + " asked to control this PC" + (s.Screen >= 0 ? " (session " + s.Screen + ")" : ""));
             Task.Run(() => Run(agent, s));
@@ -94,6 +116,8 @@ namespace BeamWork
                     });
                     await Task.WhenAny(up, down, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false);
                     if (up.IsFaulted || (up.IsCompleted && !ct.IsCancellationRequested)) { reason = "stopped"; detail = "the screen helper ended"; }
+                    // (1.57) a reason of its own (signed-in) reaches Beam before the relay closes: else the close is the reason
+                    if (s.EndWith != null) await TellEnd(agent, s, s.EndWith, null).ConfigureAwait(false);
                     try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None).ConfigureAwait(false); } catch { }
                 }
             }
@@ -107,13 +131,17 @@ namespace BeamWork
                 lock (sessions) sessions.Remove(s.Id);
                 Log.Write("Screen: " + s.By + "'s session ended");
             }
-            if (!ct.IsCancellationRequested)
-            {
-                var body = new Dictionary<string, object>();
-                body["reason"] = reason;
-                if (detail != null) body["detail"] = detail.Length > 160 ? detail.Substring(0, 160) : detail;
-                try { await agent.Api.Call(HttpMethod.Post, "/api/rc/sessions/" + s.Id + "/end", body, 15, CancellationToken.None).ConfigureAwait(false); } catch { }
-            }
+            if (!ct.IsCancellationRequested || s.EndWith != null) await TellEnd(agent, s, s.EndWith ?? reason, s.EndWith != null ? null : detail).ConfigureAwait(false);
+        }
+
+        static async Task TellEnd(Agent agent, Session s, string reason, string detail)
+        {
+            if (s.Told) return;
+            s.Told = true;
+            var body = new Dictionary<string, object>();
+            body["reason"] = reason;
+            if (detail != null) body["detail"] = detail.Length > 160 ? detail.Substring(0, 160) : detail;
+            try { await agent.Api.Call(HttpMethod.Post, "/api/rc/sessions/" + s.Id + "/end", body, 15, CancellationToken.None).ConfigureAwait(false); } catch { }
         }
 
         // Only SYSTEM (and this account, in test mode) may open it.

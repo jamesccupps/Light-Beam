@@ -209,6 +209,33 @@ class RemoteControlTest {
         assertEquals(RemoteActivity::class.java.name, opened.component?.className)
     }
 
+    // (1.30, server 1.57) A PC at its lock or sign-in screen whose sign-in helper is connected: "Sign in…" (also after a
+    // restart, its app not connected), the same viewer; Control and the toolbar's button as before otherwise.
+    @Test
+    fun aLockedPcWithItsSignInHelperOffersSignIn() {
+        start(devices = JSONArray()
+            .put(pcJson("locked000002", "Laptop", can = DeviceCan(remoteDesktop = true, signIn = true), status = DeviceStatus(remoteControl = true, locked = true)))
+            .put(pcJson("restart00001", "Office PC", online = false, can = DeviceCan(signIn = true), status = DeviceStatus(remoteControl = true, locked = false)))
+            .put(pcJson("locked000001", "Locked PC", can = DeviceCan(remoteDesktop = true), status = DeviceStatus(remoteControl = true, locked = true))))
+        val byId = app.repo.state.value.devicesById
+        assertTrue(byId.getValue("locked000002").can.signIn)
+        for (id in listOf("locked000002", "restart00001")) {
+            assertTrue(id, app.remote.canSignIn(byId.getValue(id)))
+            assertFalse(id, app.remote.canControl(byId.getValue(id)))
+        }
+        assertFalse(app.remote.canSignIn(byId.getValue("locked000001")))
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        fun labels(id: String) = DeviceActions.entries(main, byId.getValue(id), main.window.decorView).map { it.label }
+        assertTrue(labels("restart00001").toString(), app.getString(R.string.device_sign_in) in labels("restart00001"))
+        assertTrue(labels("locked000002").toString(), app.getString(R.string.device_sign_in) in labels("locked000002"))
+        assertFalse(app.getString(R.string.device_sign_in) in labels("locked000001"))
+        // The conversation's toolbar button opens the viewer for it.
+        val laptop = Robolectric.buildActivity(ThreadActivity::class.java, ThreadActivity.intent(app, "locked000002")).setup()
+        idleUntil("the button for the laptop") { laptop.get().findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(R.id.action_control).isVisible }
+        laptop.get().findViewById<MaterialToolbar>(R.id.toolbar).menu.performIdentifierAction(R.id.action_control, 0)
+        assertEquals(RemoteActivity::class.java.name, shadowOf(laptop.get()).nextStartedActivity.component?.className)
+    }
+
     @Test
     fun anOlderServerHasNoControlAndTheViewerSaysWhy() {
         val f = start(features = listOf("stream-modes"))

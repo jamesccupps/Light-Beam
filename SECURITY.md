@@ -58,6 +58,14 @@ for the owner's family, which may face the internet.
   the server could ask as any of them. A PC never shows or follows anything outside a chosen folder, hidden or system
   files, names starting with "." (where keys like `.ssh` live), links or junctions; it won't share a whole drive, the
   profile folder or above it, a network folder, AppData, Windows or Program Files. Nothing can be changed there.
+- **Sign in from afar** (1.57, off until turned on at each PC, which asks Windows for administrator rights): Beam's
+  sign-in helper is a Windows service that runs as SYSTEM, so it can show and type on the lock and sign-in screens. It
+  shows the screen only while the PC is locked or nobody is signed in, and steps aside once someone is; only to the
+  devices on that PC's own list (each pinned to its Tailscale machine), which it keeps for when nobody is signed in; and
+  only through a sign-in of its own that the server accepts from that PC's machine alone, for its own few routes.
+  Whoever reaches the lock screen still needs the PC's PIN or password. As with Control, the server says which device
+  asks, so whoever controls the server could ask as a device on the list. Its updates are signed with the same key as
+  the apps' ("beam-signin-update"). Any of your devices can turn it off for a PC; only the PC itself turns it on.
 
 ## Trade-offs, on purpose
 

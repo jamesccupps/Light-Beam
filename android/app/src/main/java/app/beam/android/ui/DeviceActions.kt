@@ -49,6 +49,12 @@ object DeviceActions {
             list += ActionSheet.Entry(R.drawable.ic_desktop, activity.getString(R.string.device_remote_desktop_sign_in)) { activity.startActivity(rdp) }
         }
         if (canWake(d) && !pcOn) list += ActionSheet.Entry(R.drawable.ic_power, activity.getString(R.string.device_wake)) { wake(activity, d, anchor) }
+        // (1.30, server 1.57) at its lock or sign-in screen, its sign-in helper connected: sign in from here
+        if (app.remote.canSignIn(d)) {
+            list += ActionSheet.Entry(R.drawable.ic_remote_control, activity.getString(R.string.device_sign_in)) {
+                activity.startActivity(RemoteActivity.intent(activity, d.id))
+            }
+        }
         if (app.remote.canControl(d)) {
             list += ActionSheet.Entry(R.drawable.ic_remote_control, activity.getString(R.string.device_control)) {
                 activity.startActivity(RemoteActivity.intent(activity, d.id))

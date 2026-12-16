@@ -943,6 +943,10 @@ function rcActions(d) {
     }
     return acts;
   }
+  // (1.57) at its lock or sign-in screen (also after a restart), its sign-in helper connected: sign in from here
+  if (d.can?.signIn && (!HOST || hostHas('remoteControl'))) {
+    return [{ label: 'Sign in…', icon: 'lock', sub: 'Its lock or sign-in screen, through its sign-in helper: type its PIN or password', action: () => openRemote(d) }];
+  }
   if (d.status?.remoteControl === true && d.status?.locked === true && !rcTurningOff.has(d.id) && (!HOST || hostHas('remoteControl'))) {
     return [{ label: `${d.name} is locked: use Remote Desktop`, icon: 'lock', disabled: true, action: () => {} }];
   }
@@ -995,7 +999,28 @@ function rcDeviceRows(d) {
     out.push(rcTurningOff.has(d.id) ? el('p', { class: 'muted small' }, `Turning off remote control on ${d.name}…`)
       : el('div', { class: 'dev-actions' }, el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => disableRemote(d) }, icon('power'), 'Turn off remote control')));
   }
+  // (1.57) its sign-in helper: off from any of your devices (on only at that PC)
+  if (d.signIn?.on && d.id !== me.id) {
+    out.push(el('p', { class: 'muted small' }, d.signIn.online ? 'Sign in from afar is on: its sign-in helper is connected.' : 'Sign in from afar is on (its sign-in helper isn’t connected now).'),
+      el('div', { class: 'dev-actions' }, el('button', { class: 'btn small-btn ghost', type: 'button', onclick: () => disableSignIn(d) }, icon('lock'), 'Turn off signing in from afar')));
+  }
   return out;
+}
+
+async function disableSignIn(d) {
+  const fromInfo = $('#genDlg').open && $('#genDlg').dataset.device === d.id;
+  const ok = await confirmDialog({
+    title: `Turn off signing in from afar on ${d.name}?`,
+    text: `Nobody can reach ${d.name}’s lock or sign-in screen from afar until it’s turned on again at that PC (its helper stays installed, without a sign-in, until it’s turned off there).`,
+    confirm: 'Turn off', danger: true,
+  });
+  if (ok) {
+    try {
+      await api(`api/devices/${encodeURIComponent(d.id)}/signin`, { method: 'DELETE' });
+      toast(`Signing in from afar is off on ${d.name}`);
+    } catch (err) { toast(friendlyError(err), { error: true }); }
+  }
+  if (fromInfo) openDeviceInfo(deviceById(d.id));
 }
 
 async function endRcFromHere(s, d) {

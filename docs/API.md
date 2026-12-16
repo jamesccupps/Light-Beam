@@ -1738,6 +1738,35 @@ viewer. Unlike a PC's, nothing goes directly between the two devices. Everything
   computer's) and Copy (what was copied on the computer), full screen, Disconnect. `#remote=<id>` for a Linux computer
   moves to it.
 
+### Sign in from afar (1.57)
+Feature `signin`. A Windows PC of the owner's may run **Beam's sign-in helper** (`BeamSignIn.exe`, a LocalSystem
+service, Windows app 1.45 turns it on): it shows the PC's lock or sign-in screen (also after a restart, nobody signed in)
+through the VNC relay, as part of the PC's own device (never a device of its own), until someone is signed in.
+
+| Route | Who | |
+|---|---|---|
+| `POST /api/devices/me/signin` | the PC's own app (its machine and Windows account, `rcFromPc`), trusted, Allow remote control on, app 1.45+ | `201 { token }`: the helper's sign-in (scope `signin`, platform `signin`); an older one is revoked. `409 not-allowed`/`old-app`, `403 machine` |
+| `GET /api/devices/me/signin/helper` | the PC's own app | dist's `BeamSignIn.exe`, with `X-Beam-Version`, `X-Beam-Sha256`, `X-Beam-Sig` (signed over `beam-signin-update\n…`) |
+| `DELETE /api/devices/{id\|me}/signin` | any trusted device | `204`: the helper's sign-in revoked, its stream closed, its sessions end |
+
+- **The helper's sign-in** (scope `signin`) is handed to `signinRoute` before any other route: only `GET
+  /api/signin/events` (SSE: `hello { device, name, allowed, update? }`, `rc-request`, `rc-end`; pinged every 25 s),
+  `PUT /api/signin/status { version, desktop: winlogon|default|other|none, user?, unattended? }` (→ `{ update? }`),
+  `GET /api/signin/update`, `GET /api/signin/download`, `POST /api/rc/sessions/{id}/lease|end` for its own sessions
+  (end reasons `stopped`, `failed`, `signed-in`, `not-listed`), and the VNC relay's PC side. Anything else: `403 signin`.
+  Only from the PC's own machine (its app's `rcMachine`, or the same Tailscale StableID): else `403 machine`.
+- **Devices:** a Windows PC with a live helper sign-in has `signIn: { on, online, version?, desktop?, unattended? }` and
+  `can.signIn`: Allow remote control on and the helper serving (its `desktop` is `winlogon`; or, before it has said,
+  the PC's app says locked or isn't connected; never while the helper sees `default`).
+- **Starting control** of such a PC: kind `view` → `409 vnc` (the viewers move to the VNC one); kind `vnc` → a session
+  with `helper: true`, its `rc-request` (`signin: true`, `viewer.stableId`) on the helper's stream only; kind `kvm` →
+  `409 locked`. A Windows PC signed in and unlocked with its helper online: kind `vnc` → `409 unlocked`.
+- **Revoked** with the device (removed), with "Sign out all other devices", or turned off; the helper then stays off
+  until it's turned on again at the PC.
+- **Viewers:** `#remote=<id>` of a PC with `can.signIn` moves to `#vnc=<id>&remote=<id>`; the VNC viewer shows
+  Ctrl+Alt+Del; on `signed-in` (or `409 unlocked`) it waits for `can.remoteControl` (up to two minutes) and goes on with
+  `#remote=<id>`. Android 1.30: **Sign in…** in the PC's menu (`can.signIn`, online or not), the same viewer page.
+
 ### Work PCs and the work agent (1.46)
 Features `work-pcs` and `work-agent`. A **work PC** is looked after from the owner's devices but sees nothing of Beam.
 - **What makes a request a work PC's** (decided before any route): its sign-in is a work one (`work` on the token: made

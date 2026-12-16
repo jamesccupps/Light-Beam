@@ -12,6 +12,23 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.57.0 (2026-12-15): sign in from afar
+
+**Versions:** server 1.57.0; the Windows app 1.45.0; the Android app 1.30.0; Beam's sign-in helper 1.0.0 (new); the
+work agent 1.8.1 and the `beam` command 1.10.0 unchanged.
+
+- **Sign in from afar:** a PC of yours that's locked, or at its sign-in screen after a restart, can now be signed in to
+  from your other devices. Turn it on once at that PC (Settings → This PC → Sign in from afar; Windows asks for
+  administrator rights): it sets up Beam's sign-in helper, a small Windows service. The PC's Device info then shows
+  **Sign in…** while it's at that screen: you type its PIN or password (Ctrl+Alt+Del is there too), and once you're in,
+  Control carries on with the PC's own Beam app by itself.
+  - Only the devices on the PC's list (the same as for Control) can use it; any of your devices can turn it off for a
+    PC, and only the PC itself can turn it on.
+  - The helper shows the screen only while the PC is locked or nobody is signed in, and it's part of the PC's own
+    device in Beam, not a device of its own.
+  - After a restart the PC needs Tailscale to run unattended; Settings on that PC says so when it doesn't.
+- **Android:** **Sign in…** in a PC's menu when it's at its sign-in screen.
+
 ## 1.56.1 (2026-12-12): the hosts check ignores Tailscale's own entries
 
 **Versions:** server 1.56.1; the work agent 1.8.1; the Windows app 1.44.1; the Android app 1.29.0 and the `beam`

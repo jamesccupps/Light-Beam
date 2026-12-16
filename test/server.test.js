@@ -9849,6 +9849,263 @@ test('1.55 the building hub’s second list (the work agent 1.7, Windows 1.43): 
   } finally { await s.stop(); }
 });
 
+test('1.57 sign in from afar: the PC’s own app turns its sign-in helper on; the helper’s sign-in does only its own routes from that machine; a locked PC (or one whose app is away) is controlled through it (kind vnc) until it’s signed in; off from another device', async () => {
+  const t = await rcSetup('signin157');
+  try {
+    const { s, laptop, phone, status, rc } = t;
+    const pc = { ...t.pc, 'X-Beam-App-Version': '1.45.0' };
+    const PC = 'rcdesk00001';
+    assert.ok((await s.req('GET', '/api/info', { headers: laptop })).json.features.includes('signin'));
+    const dev = async id => (await s.req('GET', '/api/devices', { headers: laptop })).json.devices.find(d => d.id === id);
+    const on = h => s.req('POST', '/api/devices/me/signin', { headers: json(h), body: '{}' });
+
+    // Turning it on: only the PC's own app, Allow remote control on, the app 1.45+.
+    let r = await on(pc);
+    assert.deepEqual([r.status, r.json.reason], [409, 'not-allowed'], 'remote control off');
+    assert.equal((await status(pc, { remoteControl: true, locked: false })).status, 204);
+    r = await on(t.pc);
+    assert.deepEqual([r.status, r.json.reason], [409, 'old-app']);
+    assert.equal((await on(phone)).status, 400, 'not a Windows PC');
+    r = await on({ ...pc, ...from(RC_NET.other.ip4) });
+    assert.deepEqual([r.status, r.json.reason], [403, 'machine'], 'the PC’s sign-in from another machine');
+    r = await on(pc);
+    assert.equal(r.status, 201, r.body);
+    const token = r.json.token;
+    assert.match(token, /^bt_/);
+    assert.ok(!s.out.includes(token), 'never in the log');
+    assert.deepEqual((await dev(PC)).signIn, { on: true, online: false });
+
+    // The helper's sign-in: its own routes only, from the PC's machine only.
+    const helper = { Authorization: `Bearer ${token}`, ...from(RC_NET.pc.ip4) };
+    for (const [method, route] of [['GET', '/api/devices'], ['GET', '/api/me'], ['PUT', '/api/devices/me/status'], ['GET', '/api/items'], ['POST', '/api/rc/sessions']]) {
+      r = await s.req(method, route, { headers: json(helper), ...(method !== 'GET' && { body: '{}' }) });
+      assert.deepEqual([r.status, r.json?.reason], [403, 'signin'], `${method} ${route}`);
+    }
+    r = await s.req('GET', '/api/signin/update', { headers: { Authorization: `Bearer ${token}`, ...from(RC_NET.other.ip4) } });
+    assert.deepEqual([r.status, r.json.reason], [403, 'machine']);
+    assert.equal((await s.req('PUT', '/api/signin/status', { headers: json(helper), body: JSON.stringify({ version: '1.0.0', desktop: 'default' }) })).status, 409, 'its stream first');
+    const hEv = await openEvents(s.port, helper, '/api/signin/events');
+    assert.equal((await hEv.wait('hello')).data.device, PC);
+    const put = body => s.req('PUT', '/api/signin/status', { headers: json(helper), body: JSON.stringify(body) });
+    assert.equal((await put({ version: '1.0', desktop: 'default' })).status, 400);
+    assert.equal((await put({ version: '1.0.0', desktop: 'lockscreen' })).status, 400);
+    assert.equal((await put({ version: '1.0.0', desktop: 'default', user: 'Robin' })).status, 200);
+    let d = await dev(PC);
+    assert.deepEqual([d.signIn, d.can.signIn], [{ on: true, online: true, version: '1.0.0', desktop: 'default' }, false]);
+
+    // Signed in and unlocked: Control as usual; kind vnc says so.
+    const start = (h, kind) => rc('POST', 'sessions', h, { device: PC, ...(kind && { kind }) });
+    const pcEv = await openEvents(s.port, pc, '/api/events?mode=background');
+    const lapEv = await openEvents(s.port, laptop, '/api/events?mode=background');
+    for (const e of [pcEv, lapEv]) await e.wait('hello');
+    r = await start(laptop, 'vnc');
+    assert.deepEqual([r.status, r.json.reason], [409, 'unlocked']);
+
+    // Locked: Control moves over to the helper (kind vnc); the keyboard-and-mouse share doesn't.
+    await status(pc, { locked: true });
+    await put({ version: '1.0.0', desktop: 'winlogon', user: 'Robin' });
+    d = await dev(PC);
+    assert.deepEqual([d.can.remoteControl, d.can.signIn], [false, true]);
+    r = await start(laptop);
+    assert.deepEqual([r.status, r.json.reason], [409, 'vnc'], 'the viewer hears to move over');
+    assert.deepEqual([(await start(laptop, 'kvm')).json.reason], ['locked']);
+    r = await start(laptop, 'vnc');
+    assert.equal(r.status, 201, r.body);
+    const id = r.json.id;
+    const req1 = (await hEv.wait('rc-request', x => x.id === id, 2000)).data;
+    assert.deepEqual([req1.kind, req1.signin, req1.from, req1.viewer.node, req1.viewer.stableId], ['vnc', true, 'rclaptop001', 'robin-laptop', 'nLAPTOP']);
+    await sleep(200);
+    assert.ok(!pcEv.events.some(e => e.event === 'rc-request'), 'not to the PC’s locked app');
+    const route = `/api/rc/sessions/${id}/vnc`;
+    assert.equal((await wsOpen(s.port, route, pc)).status, 404, 'the PC’s app isn’t this session’s PC side');
+    assert.equal((await wsOpen(s.port, route, { Authorization: `Bearer ${token}`, ...from(RC_NET.other.ip4) })).status, 404, 'the helper’s sign-in from elsewhere');
+    const viewer = await wsOpen(s.port, route, { ...laptop, 'Sec-WebSocket-Protocol': 'binary' });
+    assert.equal(viewer.status, 101);
+    assert.equal((await s.req('POST', `/api/rc/sessions/${id}/lease`, { headers: json(helper), body: '{}' })).status, 200);
+    const host = await wsOpen(s.port, route, helper);
+    assert.equal(host.status, 101);
+    host.send('RFB 003.008\n');
+    await waitFor(() => viewer.data.toString() === 'RFB 003.008\n', 3000);
+    viewer.send('RFB 003.008\n');
+    await waitFor(() => host.data.toString() === 'RFB 003.008\n', 3000);
+    assert.equal((await rc('GET', 'sessions', laptop)).json.sessions.find(x => x.id === id).state, 'live');
+    // Signed in: the helper ends it (signed-in), the viewer hears why and both sides close.
+    assert.equal((await s.req('POST', `/api/rc/sessions/${id}/end`, { headers: json(helper), body: JSON.stringify({ reason: 'signed-in' }) })).status, 204);
+    assert.equal((await lapEv.wait('rc-end', x => x.id === id, 2000)).data.reason, 'signed-in');
+    await waitFor(() => viewer.ended && host.ended, 3000);
+    assert.equal((await s.req('POST', `/api/rc/sessions/${id}/lease`, { headers: json(helper), body: '{}' })).status, 410);
+
+    // After a restart: the PC's app is away (its last word was unlocked), the helper at the sign-in screen.
+    pcEv.close();
+    await status(pc, { locked: false });
+    await waitFor(async () => (await dev(PC)).online === false, 3000);
+    await put({ version: '1.0.0', desktop: 'winlogon' });
+    assert.equal((await dev(PC)).can.signIn, true);
+    r = await start(laptop, 'vnc');
+    assert.equal(r.status, 201, r.body);
+    const id2 = r.json.id;
+    await hEv.wait('rc-request', x => x.id === id2, 2000);
+    // The helper gone: its sessions end, and the PC can't be signed in to.
+    hEv.close();
+    assert.equal((await lapEv.wait('rc-end', x => x.id === id2, 3000)).data.reason, 'stopped');
+    await waitFor(async () => (await dev(PC)).signIn?.online === false, 3000);
+    r = await start(laptop, 'vnc');
+    assert.equal(r.status, 400, 'no helper: kind vnc isn’t for a Windows PC');
+
+    // Off from another device: the helper's sign-in is revoked, its stream ends.
+    const hEv2 = await openEvents(s.port, helper, '/api/signin/events');
+    await hEv2.wait('hello');
+    assert.equal((await s.req('DELETE', `/api/devices/${PC}/signin`, { headers: laptop })).status, 204);
+    await waitFor(() => hEv2.closed, 3000);
+    assert.equal((await s.req('GET', '/api/signin/update', { headers: helper })).status, 401);
+    assert.equal((await dev(PC)).signIn, undefined);
+    // On again: a new sign-in; only one at a time.
+    await status(pc, { locked: false });
+    const token2 = (await on(pc)).json.token;
+    const token3 = (await on(pc)).json.token;
+    assert.equal((await s.req('GET', '/api/signin/update', { headers: { Authorization: `Bearer ${token2}`, ...from(RC_NET.pc.ip4) } })).status, 401, 'the older one revoked');
+    assert.equal((await s.req('GET', '/api/signin/update', { headers: { Authorization: `Bearer ${token3}`, ...from(RC_NET.pc.ip4) } })).status, 200);
+
+    assert.match(s.out, /Desktop turned on signing in from afar \(its sign-in helper\)/);
+    assert.match(s.out, /Desktop's sign-in helper connected/);
+    assert.match(s.out, /Robin Laptop asked to control Desktop \(its sign-in screen, through its sign-in helper\)/);
+    assert.match(s.out, /Robin Laptop stopped controlling Desktop after \d+ s \(signed-in, by Desktop\)/);
+    assert.match(s.out, /Robin Laptop turned off signing in from afar on Desktop/);
+    assert.match(s.out, /Refused Desktop's sign-in helper from another machine/);
+    for (const e of [lapEv]) e.close();
+  } finally { await t.stop(); }
+});
+
+test('1.57 the sign-in helper (BeamSignIn.exe, console + test mode): installs with the PC’s helper sign-in and its list of devices, shows the sign-in screen through the VNC relay (a Tight JPEG), steps aside once the PC is signed in, refuses a device not on the list, takes a new list over its pipe', async () => {
+  const exe = path.join(ROOT, 'signin', 'bin', 'BeamSignIn.exe');
+  if (!IS_WIN || !fs.existsSync(exe)) return console.log('    (skipped: BeamSignIn.exe isn’t built: signin\\build.cmd)');
+  const LAP = '100.64.94.20', PHONE = '100.64.94.30';
+  const ts = await fakeTailscale({
+    self: ['100.64.94.100'],
+    peers: [{ name: 'robin-laptop', ips: [LAP], user: 'robin@example.com' }, { name: 'pixel', ips: [PHONE], user: 'robin@example.com' }],
+    whois: { [LAP]: { login: 'robin@example.com', node: 'robin-laptop', stableId: 'nLAP', ips: [LAP] }, [PHONE]: { login: 'robin@example.com', node: 'pixel', stableId: 'nPIX', ips: [PHONE] } },
+  });
+  // (the PC is this server's own: its account is the fake tailnet's own, owner@example.com)
+  const s = await startServer('signin-helper', 8792, { env: { BEAM_TAILSCALE: '', BEAM_TAILSCALE_SOCKET: ts.socket, BEAM_TAILSCALE_OWNERS: 'robin@example.com,owner@example.com' } });
+  const data = path.join(TMP, 'signin-helper-data');
+  const desk = path.join(TMP, 'signin-desktop.txt');
+  const pipe = `BeamSignInTest-${process.pid}`;
+  const env = { ...process.env, BEAMWORK_DATA: data, BEAMWORK_TEST: '1', BEAMSIGNIN_TEST_DESKTOP: desk, BEAMSIGNIN_TEST_PIPE: pipe };
+  let helper = null;
+  try {
+    // The PC's own app (this server's PC: its requests come from here), the laptop and the phone (by Tailscale).
+    const pc = app(s.key, 'ownpc000157', 'Office PC', 'windows', { 'X-Beam-Profile': 'a1a1a1a1a1a1a1a1', 'X-Beam-App-Version': '1.45.0' });
+    const own = app(s.key, 'ownlaptop57', 'Robin Laptop', 'windows', { ...from(LAP), 'X-Beam-Profile': 'b2b2b2b2b2b2b2b2', 'X-Beam-App-Version': '1.45.0' });
+    const phone = app(s.key, 'ownphone157', 'Pixel', 'android', { ...from(PHONE), 'X-Beam-Profile': 'c3c3c3c3c3c3c3c3', 'X-Beam-App-Version': '1.29.0' });
+    for (const h of [pc, own, phone]) await s.req('GET', '/api/me', { headers: h });
+    assert.equal((await s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify({ remoteControl: true, locked: true }) })).status, 204);
+    const made = await post(s, '/api/devices/me/signin', {}, pc);
+    assert.equal(made.status, 201, `${made.body} ${s.out.split('\n').filter(l => /remote control|Office PC/.test(l)).join(' | ')}`);
+    const token = made.json.token;
+    const tokenFile = path.join(TMP, 'signin-token.txt'), allowedFile = path.join(TMP, 'signin-allowed.json');
+    fs.writeFileSync(tokenFile, token);
+    fs.writeFileSync(allowedFile, JSON.stringify({ allowed: [{ id: 'ownlaptop57', node: 'nLAP', name: 'Robin Laptop' }] })); // (pinned to the machine's StableID, as the PC's app keeps them)
+    fs.writeFileSync(desk, 'winlogon');
+    const install = spawnSync(exe, ['install', '--server', `http://127.0.0.1:${s.port}`, '--device', 'ownpc000157', '--token-file', tokenFile, '--allowed-file', allowedFile], { env, encoding: 'utf8' });
+    assert.equal(install.status, 0, install.stdout + install.stderr);
+    const cfg = fs.readFileSync(path.join(data, 'config.json'), 'utf8');
+    assert.ok(!cfg.includes(token) && JSON.parse(cfg).token, 'the sign-in kept sealed');
+    assert.ok(!fs.existsSync(tokenFile) && !fs.existsSync(allowedFile), 'the hand-over files are gone');
+    helper = spawn(exe, ['console'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    helper.stdout.on('data', d => { out += d; });
+    helper.stderr.on('data', d => { out += d; });
+    const dev = async id => (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(d => d.id === id);
+    await waitFor(async () => (await dev('ownpc000157')).signIn?.desktop === 'winlogon', 20000).catch(() => { throw new Error(`the helper didn't report: ${out}`); });
+    const d = await dev('ownpc000157');
+    assert.deepEqual([d.signIn.online, d.signIn.version, d.can.signIn], [true, '1.0.0', true]);
+
+    // The sign-in screen through the relay: RFB 3.8, then a Tight JPEG of the screen (test mode plays no input).
+    const lapEv = await openEvents(s.port, own, '/api/events?mode=background');
+    await lapEv.wait('hello');
+    let r = await post(s, '/api/rc/sessions', { device: 'ownpc000157', kind: 'vnc' }, own);
+    assert.equal(r.status, 201, r.body);
+    const id = r.json.id;
+    const v = await wsOpen(s.port, `/api/rc/sessions/${id}/vnc`, own);
+    assert.equal(v.status, 101);
+    let at = 0;
+    const take = async n => { await waitFor(() => v.data.length >= at + n, 20000).catch(() => { throw new Error(`no RFB data: ${out}`); }); const b = v.data.subarray(at, at + n); at += n; return b; };
+    assert.equal((await take(12)).toString(), 'RFB 003.008\n');
+    v.send(Buffer.from('RFB 003.008\n'));
+    assert.deepEqual([...(await take(2))], [1, 1]);
+    v.send(Buffer.from([1]));
+    assert.equal((await take(4)).readUInt32BE(0), 0);
+    v.send(Buffer.from([1]));
+    const init = await take(24);
+    const w = init.readUInt16BE(0), h = init.readUInt16BE(2);
+    await take(init.readUInt32BE(20));
+    const enc = Buffer.alloc(8);
+    enc[0] = 2;
+    enc.writeUInt16BE(1, 2);
+    enc.writeInt32BE(7, 4);
+    v.send(enc);
+    const ask = Buffer.alloc(10);
+    ask[0] = 3;
+    ask.writeUInt16BE(w, 6);
+    ask.writeUInt16BE(h, 8);
+    v.send(ask);
+    assert.equal((await take(4))[0], 0, 'FramebufferUpdate');
+    const rect = await take(12);
+    assert.equal(rect.readInt32BE(8), 7, 'Tight');
+    assert.equal((await take(1))[0], 0x90, 'JPEG');
+    assert.equal((await dev('ownpc000157')).can.signIn, true);
+    // Signed in at the PC: the helper ends it (signed-in) within a few seconds; the viewer hears why.
+    fs.writeFileSync(desk, 'default');
+    assert.equal((await lapEv.wait('rc-end', x => x.id === id, 8000)).data.reason, 'signed-in');
+    await waitFor(() => v.ended, 3000);
+    await waitFor(async () => (await dev('ownpc000157')).signIn.desktop === 'default', 5000);
+    r = await post(s, '/api/rc/sessions', { device: 'ownpc000157', kind: 'vnc' }, own);
+    assert.equal(r.json.reason, 'unlocked', 'signed in and unlocked: Control as usual');
+
+    // Locked again; the phone isn't on the PC's list: refused (not-listed).
+    fs.writeFileSync(desk, 'winlogon');
+    await waitFor(async () => (await dev('ownpc000157')).signIn.desktop === 'winlogon', 5000);
+    const phoneEv = await openEvents(s.port, phone, '/api/events?mode=background');
+    await phoneEv.wait('hello');
+    r = await post(s, '/api/rc/sessions', { device: 'ownpc000157', kind: 'vnc' }, phone);
+    assert.equal(r.status, 201, r.body);
+    assert.equal((await phoneEv.wait('rc-end', x => x.id === r.json.id, 8000)).data.reason, 'not-listed');
+    // Its Beam app gives a new list over the pipe (one JSON line; "ok"): now the phone may.
+    const answer = await new Promise((resolve, reject) => {
+      const c = require('node:net').connect(`\\\\.\\pipe\\${pipe}`, () => c.write(`${JSON.stringify({ allowed: [{ id: 'ownlaptop57', node: 'nLAP' }, { id: 'ownphone157', node: 'nPIX', name: 'Pixel' }] })}\n`));
+      let got = '';
+      c.on('data', b => { got += b; if (got.includes('\n')) { c.end(); resolve(got.trim()); } });
+      c.on('error', reject);
+      setTimeout(() => reject(new Error('no answer on the pipe')), 5000);
+    });
+    assert.equal(answer, 'ok');
+    r = await post(s, '/api/rc/sessions', { device: 'ownpc000157', kind: 'vnc' }, phone);
+    assert.equal(r.status, 201, r.body);
+    const v2 = await wsOpen(s.port, `/api/rc/sessions/${r.json.id}/vnc`, phone);
+    await waitFor(() => v2.data.length >= 12, 20000).catch(() => { throw new Error(`no RFB data for the phone: ${out}`); });
+    assert.equal(v2.data.subarray(0, 12).toString(), 'RFB 003.008\n');
+    v2.close();
+    for (const e of [lapEv, phoneEv]) e.close();
+
+    const log = fs.readFileSync(path.join(data, 'logs', 'signin.log'), 'utf8');
+    assert.match(log, /The PC's screen: winlogon/);
+    assert.match(log, /Signed in: the session ends, the PC's Beam app takes over/);
+    assert.match(log, /Refused Pixel's request to sign in to this PC: that device isn't on this PC's list/);
+    assert.match(log, /The devices that may sign in from afar: Robin Laptop/);
+    assert.ok(!log.includes(token), 'never its sign-in');
+    assert.match(s.out, /Office PC's sign-in helper connected/);
+    helper.kill();
+    helper = null;
+    const remove = spawnSync(exe, ['uninstall'], { env, encoding: 'utf8' });
+    assert.equal(remove.status, 0, remove.stdout + remove.stderr);
+    assert.ok(!fs.existsSync(data), 'its settings are gone');
+  } finally {
+    if (helper) helper.kill();
+    await s.stop();
+    await ts.close();
+  }
+});
+
 test('1.56.1 the hosts file without Tailscale’s own entries (the work agent 1.8.1, Windows 1.44.1): how many were left out kept, a bad count dropped', async () => {
   const s = await startServer('hosts1561', 8793);
   try {

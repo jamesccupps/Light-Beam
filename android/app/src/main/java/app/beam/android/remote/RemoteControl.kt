@@ -99,6 +99,10 @@ class RemoteControl(private val app: BeamApp) {
     /** Whether "Control" is offered for [d]: a PC that allows it now (Windows 1.6+, its switch on, unlocked), online. */
     fun canControl(d: Device): Boolean = available && d.can.remoteControl && d.online && d.status?.locked != true && d.id != app.repo.me
 
+    /** (1.30, server 1.57) Whether "Sign in…" is offered for [d]: a PC at its lock or sign-in screen (also after a restart, its app
+     *  not connected) whose sign-in helper is. The same viewer page: it moves over to the sign-in screen's viewer. */
+    fun canSignIn(d: Device): Boolean = available && d.can.signIn && d.id != app.repo.me
+
     // ---------------------------------------------------------------- the page's sign-in
 
     private val tokens = Any()

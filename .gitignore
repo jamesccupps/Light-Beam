@@ -26,6 +26,9 @@ windows/obj/
 # (1.46) the work agent, built by work-agent/build.cmd (dist/ has the signed BeamWork.exe)
 work-agent/bin/
 work-agent/obj/
+# (1.57) the sign-in helper, built by signin/build.cmd (dist/ has the signed BeamSignIn.exe)
+signin/bin/
+signin/obj/
 android/.gradle/
 android/.kotlin/
 android/build/
