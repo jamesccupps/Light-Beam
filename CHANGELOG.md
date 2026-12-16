@@ -12,6 +12,16 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## Sign-in helper 1.0.1 (2026-12-16)
+
+**Versions:** Beam's sign-in helper 1.0.1; the server 1.57.0, the Windows app 1.45.0, the Android app 1.30.0, the work
+agent 1.8.1 and the `beam` command 1.10.0 unchanged. Helpers already set up update themselves.
+
+- **The "Tailscale doesn't run unattended" warning now shows.** Tailscale leaves its unattended setting out of its
+  settings when it's off, and 1.0.0 took that as "can't tell", so a PC's Settings never warned that it wouldn't be
+  reachable after a restart. A missing setting now counts as off, Tailscale's policy setting
+  (`TS_UNATTENDEDMODE=always`) counts as on, and the helper's log says when it can't read either, and why.
+
 ## 1.57.0 (2026-12-15): sign in from afar
 
 **Versions:** server 1.57.0; the Windows app 1.45.0; the Android app 1.30.0; Beam's sign-in helper 1.0.0 (new); the

@@ -10018,7 +10018,8 @@ test('1.57 the sign-in helper (BeamSignIn.exe, console + test mode): installs wi
     const dev = async id => (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(d => d.id === id);
     await waitFor(async () => (await dev('ownpc000157')).signIn?.desktop === 'winlogon', 20000).catch(() => { throw new Error(`the helper didn't report: ${out}`); });
     const d = await dev('ownpc000157');
-    assert.deepEqual([d.signIn.online, d.signIn.version, d.can.signIn], [true, '1.0.0', true]);
+    const builtVersion = /Version \{ public const string Text = "([^"]+)"/.exec(fs.readFileSync(path.join(ROOT, 'signin', 'src', 'SignIn.cs'), 'utf8'))[1];
+    assert.deepEqual([d.signIn.online, d.signIn.version, d.can.signIn], [true, builtVersion, true]);
 
     // The sign-in screen through the relay: RFB 3.8, then a Tight JPEG of the screen (test mode plays no input).
     const lapEv = await openEvents(s.port, own, '/api/events?mode=background');

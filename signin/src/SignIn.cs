@@ -29,7 +29,7 @@ using System.Threading.Tasks;
 
 namespace BeamWork
 {
-    static class Version { public const string Text = "1.0.0"; }
+    static class Version { public const string Text = "1.0.1"; }
 
     // (Screen.cs asks about a work PC's Remote Desktop sessions: the sign-in helper only ever shows the PC's own screen)
     static class Status { public static bool Active(int id) { return false; } }
@@ -299,9 +299,13 @@ namespace BeamWork
 
     // Whether Tailscale here runs before anyone signs in (Windows: "Run unattended", tailscaled's ForceDaemon): after a
     // restart, without it, this PC reaches Beam only once someone signs in. Looked at every 10 minutes at most.
+    // (1.0.1) Tailscale leaves ForceDaemon out of `debug prefs` when it's off (its JSON tag is omitempty): 1.0.0 read
+    // that as "can't tell", so Settings never warned (2026-12-16). Its policy (the MSI's
+    // TS_UNATTENDEDMODE=always) counts too, as for the work agent's Tray.cs.
     static class Tailscale
     {
         static bool? last;
+        static string said;
         static DateTime at = DateTime.MinValue;
 
         public static bool? Unattended()
@@ -309,18 +313,43 @@ namespace BeamWork
             if (Agent.TestMode) return null;
             if (DateTime.UtcNow - at < TimeSpan.FromMinutes(10)) return last;
             at = DateTime.UtcNow;
+            string why;
+            last = Read(out why);
+            string now = last == true ? "on" : last == false ? "off" : "unknown (" + why + ")";
+            if (now != said) { said = now; Log.Write("Tailscale's Run unattended: " + now); }
+            return last;
+        }
+
+        static bool? Read(out string why)
+        {
+            why = null;
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Tailscale"))
+                    if (k != null && string.Equals(Convert.ToString(k.GetValue("UnattendedMode")), "always", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            catch { }
             try
             {
                 string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
-                if (!File.Exists(exe)) return last = null;
-                var p = Process.Start(new ProcessStartInfo(exe, "debug prefs") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true });
-                var read = p.StandardOutput.ReadToEndAsync();
-                if (!p.WaitForExit(5000)) { try { p.Kill(); } catch { } return last; }
-                var d = Json.ParseObjectQuiet(read.Result);
-                object v = Json.Get(d, "ForceDaemon");
-                return last = v is bool ? (bool?)(bool)v : null;
+                if (!File.Exists(exe)) { why = "no tailscale.exe"; return null; }
+                using (var p = Process.Start(new ProcessStartInfo(exe, "debug prefs") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
+                {
+                    var read = p.StandardOutput.ReadToEndAsync();
+                    var err = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(5000)) { try { p.Kill(); } catch { } why = "no answer in 5 s"; return last; }
+                    var d = Json.ParseObjectQuiet(read.Result);
+                    // tailscaled's own settings always carry ControlURL; anything else is an error
+                    if (d == null || !d.ContainsKey("ControlURL"))
+                    {
+                        string e = (err.Result ?? "").Trim();
+                        why = e.Length == 0 ? "exit " + p.ExitCode : e.Length > 120 ? e.Substring(0, 120) : e;
+                        return null;
+                    }
+                    return Json.Bool(d, "ForceDaemon", false);
+                }
             }
-            catch { return last; }
+            catch (Exception ex) { why = ex.GetType().Name; return last; }
         }
     }
 
