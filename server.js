@@ -3156,7 +3156,7 @@ function healthLogged(device, before) {
 }
 
 function parseHwBlackbox(v) {
-  const bad = () => httpError(400, 'hwBlackbox must be {"version", "counts"?, "checks"?: [{"level": "bad"|"warn"|"info", "title", "summary"?, "id"?}], "powerOff"?: {"up", "down"?, "why"?, "rails"?}, "port"?, "at"?}');
+  const bad = () => httpError(400, 'hwBlackbox must be {"version", "counts"?, "checks"?: [{"level": "bad"|"warn"|"info", "title", "summary"?, "id"?}], "powerOff"?: {"up", "down"?, "why"?, "rails"?}, "port"?, "at"?, "ups"?: {"state", …} (docs/API.md)}');
   if (!isPlainObject(v)) throw bad();
   const version = statusText(v.version);
   if (!/^\d{1,4}(\.\d{1,4}){1,3}$/.test(version)) throw bad();
@@ -3209,7 +3209,82 @@ function parseHwBlackbox(v) {
     if (!time(v.at)) throw bad();
     out.at = v.at;
   }
+  if (v.ups !== undefined && v.ups !== null) out.ups = parseHwbUps(v.ups, bad, time);
   return out;
+}
+
+// (1.58, Windows 1.46) The UPS HW Blackbox reads there over USB (HW Blackbox 1.3+), for Device info and the monitor feed
+// (the user asked for the UPS in the hub's feed, 2026-12-16): its state, readings, ratings, self-test,
+// flags, last event, the wall voltage out of its range now, its runtime against its best day, and the wall voltage's
+// last 24 hours. Each field is checked; keys it doesn't know are left out.
+const HWB_UPS_STATES = new Set(['on wall power', 'on battery', 'not answering', 'not connected']);
+const HWB_UPS_NUMBERS = { inputV: 400, outputV: 400, batteryV: 100, loadPct: 200, loadW: 1e5, chargePct: 100, runtimeMin: 1e4, ratedVA: 1e5, ratedW: 1e5, nominalV: 400, transferLowV: 400, transferHighV: 400, batteryNominalV: 100 };
+
+function parseHwbUps(u, bad, time) {
+  if (!isPlainObject(u) || !HWB_UPS_STATES.has(u.state)) throw bad();
+  const num = (x, max) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= max;
+  const text = (x, max) => { const t = statusText(x); if ([...t].length > max) throw bad(); return t; };
+  const pair = (x, max) => Array.isArray(x) && x.length === 2 && x.every(y => num(y, max));
+  const count = x => Number.isSafeInteger(x) && x >= 0 && x <= 1e6;
+  const out = { state: u.state };
+  const model = text(u.model, 80);
+  if (model) out.model = model;
+  for (const [k, max] of Object.entries(HWB_UPS_NUMBERS)) {
+    if (u[k] === undefined) continue;
+    if (!num(u[k], max)) throw bad();
+    out[k] = Math.round(u[k] * 10) / 10;
+  }
+  for (const k of ['since', 'readAt']) {
+    if (u[k] === undefined) continue;
+    if (!time(u[k])) throw bad();
+    out[k] = u[k];
+  }
+  const test = text(u.test, 40);
+  if (test) out.test = test;
+  if (u.flags !== undefined) {
+    if (!Array.isArray(u.flags) || u.flags.length > 12) throw bad();
+    const flags = u.flags.map(f => text(f, 40)).filter(Boolean);
+    if (flags.length) out.flags = flags;
+  }
+  if (u.lastEvent !== undefined) {
+    const e = u.lastEvent;
+    if (!isPlainObject(e) || !time(e.at)) throw bad();
+    const t = text(e.text, 80);
+    if (!t) throw bad();
+    out.lastEvent = { at: e.at, text: t };
+  }
+  if (u.wallSpell !== undefined) {
+    const w = u.wallSpell;
+    if (!isPlainObject(w) || (w.kind !== 'low' && w.kind !== 'high') || !time(w.since)
+      || (w.lowestV !== undefined && !num(w.lowestV, 400)) || (w.highestV !== undefined && !num(w.highestV, 400))) throw bad();
+    out.wallSpell = { kind: w.kind, since: w.since, ...(w.lowestV !== undefined && { lowestV: w.lowestV }), ...(w.highestV !== undefined && { highestV: w.highestV }) };
+  }
+  if (u.runtime !== undefined) {
+    const r = u.runtime;
+    if (!isPlainObject(r) || !num(r.pct, 1000) || !num(r.nowMin, 1e4) || !num(r.bestMin, 1e4) || typeof r.bestDay !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(r.bestDay) || !count(r.days) || (r.bandW !== undefined && !pair(r.bandW, 1e5))) throw bad();
+    out.runtime = { pct: Math.round(r.pct), nowMin: r.nowMin, bestMin: r.bestMin, bestDay: r.bestDay, days: r.days, ...(r.bandW && { bandW: r.bandW }) };
+  }
+  if (u.wall !== undefined) {
+    const w = u.wall;
+    if (!isPlainObject(w) || !num(w.medianV, 400) || !pair(w.usualV, 400) || !num(w.lowestV, 400) || !num(w.highestV, 400)
+      || (w.lowestAt !== undefined && !time(w.lowestAt)) || (w.highestAt !== undefined && !time(w.highestAt))
+      || !count(w.dips) || !count(w.rises) || !count(w.outside) || (w.rangeV !== undefined && !pair(w.rangeV, 400))) throw bad();
+    out.wall = {
+      medianV: w.medianV, usualV: w.usualV, lowestV: w.lowestV, ...(w.lowestAt !== undefined && { lowestAt: w.lowestAt }),
+      highestV: w.highestV, ...(w.highestAt !== undefined && { highestAt: w.highestAt }), dips: w.dips, rises: w.rises, outside: w.outside,
+      ...(w.rangeV && { rangeV: w.rangeV }),
+    };
+  }
+  return out;
+}
+
+// (1.58) The UPS there switching (on battery, back, not answering): in the log, as a PC going offline is.
+function hwbUpsLogged(device, before) {
+  const u = device.status?.hwBlackbox?.ups;
+  if (!u || !before || u.state === before) return;
+  const left = u.state === 'on battery' ? [Number.isFinite(u.chargePct) && `battery ${u.chargePct} %`, Number.isFinite(u.runtimeMin) && `about ${Math.round(u.runtimeMin)} min left`].filter(Boolean) : [];
+  log.info(`${device.name}'s UPS: ${u.state} (was ${before})${left.length ? `, ${left.join(', ')}` : ''}`);
 }
 
 // (1.45, Android 1.24) A phone's health, as its Beam app reads it (Device info's Phone health; the user: "monitor my
@@ -3571,6 +3646,7 @@ async function putStatus(req, res, _m, url) {
   await rcStatusFrom(device, req, url, changes);
   const first = !device.status;
   const hwbBefore = Boolean(device.status?.hwBlackbox); // (1.39) its findings were on its page already
+  const upsBefore = device.status?.hwBlackbox?.ups?.state; // (1.58)
   const healthBefore = Boolean(device.status?.health); // (1.49)
   const healthChecksBefore = device.status?.health?.checks; // (1.49.1)
   const allowed = device.status?.remoteControl === true;
@@ -3608,6 +3684,7 @@ async function putStatus(req, res, _m, url) {
   checkStatusAlerts(device);
   if (changes.hwBlackbox) hwbReported(device); // (1.35.1) a power loss's alert may be waiting for it
   if (changes.hwBlackbox) hwbFindings(device, hwbBefore); // (1.39, the audit's F9) a new problem alerts
+  if (changes.hwBlackbox) hwbUpsLogged(device, upsBefore); // (1.58) its UPS switching
   if (changes.health) healthFindings(device, healthBefore); // (1.49) a work PC's new problem alerts
   if (changes.health) healthLogged(device, healthChecksBefore); // (1.49.1) the list, when it changes
   if (device.platform === 'work') reofferWorkUpdate(device); // (1.50)
@@ -10339,6 +10416,7 @@ const FEATURES = [
   'inbox', // (1.33.0: the alerts inbox: /notify (ntfy's publishing), GET /api/inbox, /api/inbox/senders, /api/inbox/alerts, PUT /api/inbox/read, the `inbox`, `inbox-changed` and `inbox-read` events)
   'notes', // (1.34.0: a message to the device it's sent from is a note (`note: true`, kept until deleted); the target name "notes"; PATCH /api/items/{id} {done})
   'hw-blackbox', // (1.35.0: status `hwBlackbox`, HW Blackbox's findings where a PC runs it)
+  'hw-blackbox-ups', // (1.58.0: `hwBlackbox.ups`, the UPS it reads there; an older server drops it unread)
   'apps-found', // (1.35.0: app state `found` (on a PC already, not from Beam; `where`), PUT /api/devices/me/apps items' found/where/also)
   'weather', // (1.36.0: GET /api/weather (LocalCast's weather for the Weather row), the setting `weather`)
   'building', // (1.51.0: GET/PUT/DELETE /api/building (a building hub's status feed for the Building row), the `building` event)

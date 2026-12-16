@@ -86,7 +86,10 @@
   [HW Blackbox](https://github.com/jamesccupps/HW-Blackbox), a hardware monitor, what its Diagnose found there (the
   findings that aren't fine, most serious first) and the last time the PC went off without shutting down, with the
   power supply's last readings before it. The PC's Beam app reads HW Blackbox's dashboard on that PC, read only, at most
-  every 10 minutes; on that PC itself, **Open HW Blackbox** opens it.
+  every 10 minutes; on that PC itself, **Open HW Blackbox** opens it. **(1.58, the Windows app 1.46)** Where HW Blackbox
+  reads a UPS over USB, a row for it too: on wall power or on battery (since when), the wall voltage, load, battery and
+  runtime, its runtime against its best day, the wall voltage's last 24 hours, its warnings and last self-test. A switch
+  to battery shows within a minute, and the server's log notes each switch.
 - **Phone health** (Beam 1.45, the Android app 1.24; in a phone's Device info): the same for a phone. Its battery
   (level, charging, how fast it's going down and the time left, temperature, health, cycles), heat, memory, Android's
   version and security update, the network and data, a chart of the last 24 hours (battery, charging, screen on), and

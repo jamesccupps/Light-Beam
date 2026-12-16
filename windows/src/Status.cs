@@ -108,8 +108,27 @@ namespace Beam
         void Tick()
         {
             if (app.Conn != Conn.Online) return;
+            CheckUps();
             if (DateTime.UtcNow - lastChecked >= Check - TimeSpan.FromSeconds(30)) Report("check", DateTime.UtcNow - lastSent >= Refresh);
             else { CheckBattery(); CheckScreens(); }
+        }
+
+        // (1.46, Beam 1.58) Where HW Blackbox reads a UPS: its part read again every minute (HwBlackbox.RefreshUps), and
+        // the report sent at once when what it says changed: on battery, back on wall power, not answering, a warning,
+        // the wall voltage out of its range (HwBlackbox.UpsSignature). Its numbers go with the 15-minute check (UpsMoved).
+        bool upsBusy;
+        void CheckUps()
+        {
+            if (unsupported || app.Api == null || upsBusy || !app.ServerHas("hw-blackbox") || !HwBlackbox.HasUps) return;
+            upsBusy = true;
+            var cfg = app.Cfg;
+            Task.Run(() => HwBlackbox.RefreshUps(cfg)).ContinueWith(t => app.Post(() =>
+            {
+                upsBusy = false;
+                if (t.Status != TaskStatus.RanToCompletion || t.Result == null || app.Conn != Conn.Online) return;
+                var sent = Json.Obj(Json.Get(Part(last, "hwBlackbox"), "ups"));
+                if (HwBlackbox.UpsSignature(t.Result) != HwBlackbox.UpsSignature(sent)) Report("ups", false);
+            }));
         }
 
         // (1.44, Beam 1.56) someone signing in or out, a Remote Desktop session coming, going or reconnecting from another
@@ -173,6 +192,7 @@ namespace Beam
             if (!Equals(Val(last, "startsWithWindows"), Val(body, "startsWithWindows")) || !Equals(Val(last, "startWanted"), Val(body, "startWanted"))) return true;
             if (SiteFinder.Signature(Val(last, "sites")) != SiteFinder.Signature(Val(body, "sites"))) return true; // (1.24)
             if (HwBlackbox.Signature(Part(last, "hwBlackbox")) != HwBlackbox.Signature(Part(body, "hwBlackbox"))) return true; // (1.27)
+            if (HwBlackbox.UpsMoved(Part(last, "hwBlackbox"), Part(body, "hwBlackbox"))) return true; // (1.46) the UPS's numbers
             if (RdpSignature(Part(last, "rdpGraphics")) != RdpSignature(Part(body, "rdpGraphics"))) return true; // (1.30)
             if (WorkHealth.Signature(Part(last, "health")) != WorkHealth.Signature(Part(body, "health"))) return true; // (1.42)
             if (BeamWork.Sessions.Signature(ScreensOf(last)) != BeamWork.Sessions.Signature(ScreensOf(body))) return true; // (1.44)

@@ -12,6 +12,21 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.58.0 (2026-12-16): the UPS HW Blackbox reads
+
+**Versions:** server 1.58.0; the Windows app 1.46.0; the Android app 1.30.0, the sign-in helper 1.0.1, the work agent
+1.8.1 and the `beam` command 1.10.0 unchanged.
+
+- **The UPS on a PC's page and in the monitor feed:** where [HW Blackbox](https://github.com/jamesccupps/HW-Blackbox)
+  reads a UPS over USB, the PC's Beam app sends it along with HW Blackbox's findings: on wall power, on battery or not
+  answering (and since when), the wall voltage, output, load, charge, runtime, battery voltage, its ratings, its last
+  self-test, its warnings, its last event, its runtime against its best day, and the wall voltage's last 24 hours. Its
+  serial number stays on the PC. Device info shows it as a row in the HW Blackbox section; the monitor feed
+  (`GET /api/monitor`) has it all.
+- **A switch to battery goes out within a minute:** where there's a UPS, the app looks again every minute and reports
+  at once when it switches, raises a warning, finishes a self-test or the wall voltage leaves its range (on battery,
+  each 10 % of charge); its numbers go with the regular check when they moved. The server's log notes each switch.
+
 ## Sign-in helper 1.0.1 (2026-12-16)
 
 **Versions:** Beam's sign-in helper 1.0.1; the server 1.57.0, the Windows app 1.45.0, the Android app 1.30.0, the work

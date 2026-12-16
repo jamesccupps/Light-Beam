@@ -627,6 +627,23 @@ their last value, and `null` clears one. Unknown fields or bad values are `400`.
   volts), "port"? (its dashboard's: that PC's own window links to it), "at"? (when Diagnose looked, ms) }`; keys the
   server doesn't know are left out. `null` when it's gone (after 30 minutes without an answer: a moment without one, as
   while it updates, keeps the last). The log gets its version and counts only, never the findings' words.
+  **(1.58, Windows app 1.46, feature `hw-blackbox-ups`)** `hwBlackbox.ups`: the UPS HW Blackbox (1.3+) reads there over
+  USB, from its overview's `service.ups` and `ups_wall`: `{ "state": "on wall power" | "on battery" | "not answering" |
+  "not connected" (a laptop's, undocked), "model"? (maker and model, ≤ 80; never its serial number), "inputV"?, "outputV"?,
+  "batteryV"?, "loadPct"?, "loadW"?, "chargePct"?, "runtimeMin"?, "ratedVA"?, "ratedW"?, "nominalV"?, "transferLowV"?,
+  "transferHighV"?, "batteryNominalV"? (numbers ≥ 0, to 0.1), "since"? (on battery, or not answering, since: ms),
+  "readAt"? (ms), "test"? (its last self-test: "passed", "warning", "error", "none run", …), "flags"? (≤ 12: "fully
+  charged", "charging", "overload", "replace battery", "low battery", …), "lastEvent"?: { "at", "text" } ("on battery",
+  "wall voltage low", …), "wallSpell"?: { "kind": "low" | "high", "since", "lowestV"?, "highestV"? } (the wall voltage
+  outside its range now), "runtime"?: { "pct", "nowMin", "bestMin", "bestDay": "YYYY-MM-DD", "days", "bandW"?: [low, high]
+  } (its runtime at a full charge at this load against its best day: the battery's health), "wall"?: { "medianV",
+  "usualV": [5th, 95th percentile], "lowestV", "lowestAt"?, "highestV", "highestAt"?, "dips", "rises", "outside",
+  "rangeV"? } (the wall voltage's last 24 hours) }`. Each field is checked (a bad one: 400); unknown keys are left out; an
+  older server drops `ups` unread. Where there's a UPS, the app reads the overview again every minute and reports at once
+  when the state, a warning flag, the self-test or the wall voltage's range changes (on battery: each 10 % of charge);
+  its numbers go with the 15-minute check when they moved (load 5 points, voltage 3 V, charge 5 %, runtime a fifth). The
+  log gets the state's switches only ("Shop Desktop's UPS: on battery (was on wall power), battery 87 %, about 32 min
+  left"). The monitor feed has it all (as every status field).
 - **(1.45, Android 1.24, feature `phone-health`)** `phone`: a phone's health, in a status report of its own (with
   `bootedAt`), on connect, every 5 minutes while Beam runs and at once when it's plugged in or unplugged, while
   "Send this phone’s health to Beam" is on in its Settings (on unless turned off; turned off, it sends `phone: null`).

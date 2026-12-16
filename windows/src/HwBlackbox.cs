@@ -9,6 +9,7 @@
 //   where   C:\ProgramData\HWBlackbox\config.json: dashboard.enabled, dashboard.port (9070); never a port guessed
 //           without that file (another program could be there)
 //   ask     /api/ping (it must say app "hw-blackbox-dashboard"), /api/diagnose, /api/overview's power_offs
+//           (1.46) and its UPS (service.ups, ups_wall): where there's one, the overview again every minute (Status.cs)
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -96,7 +97,74 @@ namespace Beam
             }
             var p = Json.Obj(Json.Get(d, "powerOff"));
             if (p != null) sb.Append("|off:").Append(Json.Long(p, "up", 0));
+            var u = Json.Obj(Json.Get(d, "ups"));
+            if (u != null) sb.Append("|ups:").Append(UpsSignature(u));
             return sb.ToString();
+        }
+
+        // (1.46) What about the UPS goes out at once (the minute check, Status.cs): its state (on battery, back, not
+        // answering), a warning it raises or drops, its self-test's result, the wall voltage going outside its range, and
+        // on battery each 10 % of charge. Its numbers wait for the 15-minute check (UpsMoved).
+        static readonly HashSet<string> UpsWarnings = new HashSet<string> { "low battery", "shutdown imminent", "runtime limit", "empty", "replace battery", "overload", "internal failure", "too hot", "communication lost" };
+
+        public static string UpsSignature(Dictionary<string, object> u)
+        {
+            if (u == null) return "";
+            var flags = Json.StrList(u, "flags").Where(f => UpsWarnings.Contains(f));
+            var spell = Json.Obj(Json.Get(u, "wallSpell"));
+            string state = Json.Str(u, "state");
+            long charge = Json.Long(u, "chargePct", -1);
+            return state + "|" + Json.Str(u, "test") + "|" + string.Join(",", flags) + "|" + (spell != null ? Json.Str(spell, "kind") : "")
+                + "|" + (state == "on battery" && charge >= 0 ? (charge / 10).ToString(CultureInfo.InvariantCulture) : "");
+        }
+
+        // (1.46) The UPS's numbers moved enough since the last report to send them with the 15-minute check: the load by 5
+        // points, the wall voltage by 3 V, the charge by 5 %, the runtime by a fifth, its runtime against its best by 3
+        // points. Compared with what was sent (not in steps), so a reading going to and fro over a line sends nothing.
+        public static bool UpsMoved(Dictionary<string, object> sent, Dictionary<string, object> now)
+        {
+            var a = Json.Obj(Json.Get(sent, "ups")); var b = Json.Obj(Json.Get(now, "ups"));
+            if (a == null || b == null) return (a == null) != (b == null);
+            Func<Dictionary<string, object>, string, double> n = (d, k) => Json.Double(d, k, double.NaN);
+            Func<string, double, bool> moved = (k, by) =>
+            {
+                double x = n(a, k), y = n(b, k);
+                if (double.IsNaN(x) || double.IsNaN(y)) return double.IsNaN(x) != double.IsNaN(y);
+                return Math.Abs(x - y) >= by;
+            };
+            double ra = n(a, "runtimeMin"), rb = n(b, "runtimeMin");
+            bool runtime = !double.IsNaN(ra) && !double.IsNaN(rb) ? Math.Abs(ra - rb) >= Math.Max(1, Math.Max(ra, rb) / 5) : double.IsNaN(ra) != double.IsNaN(rb);
+            var ha = Json.Obj(Json.Get(a, "runtime")); var hb = Json.Obj(Json.Get(b, "runtime"));
+            bool health = (ha == null) != (hb == null) || (ha != null && Math.Abs(Json.Long(ha, "pct", 0) - Json.Long(hb, "pct", 0)) >= 3);
+            return moved("loadPct", 5) || moved("inputV", 3) || moved("outputV", 3) || moved("chargePct", 5) || runtime || health;
+        }
+
+        public static bool HasUps
+        {
+            get { lock (gate) return last != null && last.ContainsKey("ups"); }
+        }
+
+        // (1.46) The minute check where a UPS was seen: its part read again (the dashboard's overview, ~20 ms there) into
+        // the summary kept here, so the next report has it. Null when the dashboard doesn't answer now (HW Blackbox
+        // updating: the next full read decides), or runs another version (the next report reads it all).
+        public static Dictionary<string, object> RefreshUps(Config cfg)
+        {
+            string url = BaseUrl(cfg);
+            if (url == null) return null;
+            Dictionary<string, object> overview;
+            try { overview = Get(url + "/api/overview", 10000); }
+            catch { return null; }
+            if (overview == null) return null;
+            lock (gate)
+            {
+                if (last == null || url != readFrom) return null;
+                if (Json.Str(overview, "version") != Version(last)) { nextRead = DateTime.MinValue; return null; }
+                var ups = Ups(overview);
+                var copy = new Dictionary<string, object>(last);
+                if (ups != null) copy["ups"] = ups; else copy.Remove("ups");
+                last = copy;
+                return ups;
+            }
         }
 
         // The dashboard's address from HW Blackbox's own settings; a test instance only ever its stand-in (testHwbUrl).
@@ -184,7 +252,121 @@ namespace Beam
                 }
                 o["powerOff"] = p;
             }
+            var ups = overview != null ? Ups(overview) : null;
+            if (ups != null) o["ups"] = ups;
             return o;
+        }
+
+        // (1.46, Beam 1.58) The UPS HW Blackbox reads here over USB (HW Blackbox 1.3 and later: its overview's service.ups,
+        // and from 1.5 ups_wall, the wall voltage's last 24 hours), for the PC's page and the monitor feed (the user,
+        // 2026-12-16: the UPS in the hub's feed, as asked). Its serial number stays here. A number outside
+        // what a UPS can say is left out: the server would refuse the whole report for it.
+        static Dictionary<string, object> Ups(Dictionary<string, object> overview)
+        {
+            var u = Json.Obj(Json.Get(Json.Obj(Json.Get(overview, "service")), "ups"));
+            if (u == null) return null;
+            var o = new Dictionary<string, object>();
+            bool answering = Json.Bool(u, "answering", true), onBattery = Json.Bool(u, "on_battery", false);
+            o["state"] = !answering ? (Json.Bool(u, "laptop", false) ? "not connected" : "not answering") : onBattery ? "on battery" : "on wall power";
+            string model = Clean(((Json.Str(u, "maker") ?? "") + " " + (Json.Str(u, "model") ?? "")), 80);
+            if (model != null) o["model"] = model;
+            foreach (var f in new[] {
+                new object[] { "inputV", "input_v", 400.0 }, new object[] { "outputV", "output_v", 400.0 }, new object[] { "batteryV", "battery_v", 100.0 },
+                new object[] { "loadPct", "load_pct", 200.0 }, new object[] { "loadW", "load_w", 100000.0 }, new object[] { "chargePct", "charge_pct", 100.0 },
+                new object[] { "runtimeMin", "runtime_min", 10000.0 }, new object[] { "ratedVA", "nominal_va", 100000.0 }, new object[] { "ratedW", "nominal_w", 100000.0 },
+                new object[] { "nominalV", "nominal_input_v", 400.0 }, new object[] { "transferLowV", "transfer_low_v", 400.0 },
+                new object[] { "transferHighV", "transfer_high_v", 400.0 }, new object[] { "batteryNominalV", "battery_nominal_v", 100.0 } })
+            {
+                double v = Json.Double(u, (string)f[1], double.NaN);
+                if (v >= 0 && v <= (double)f[2]) o[(string)f[0]] = Math.Round(v, 1);
+            }
+            long since = !answering ? Ms(Json.Str(u, "lost_at")) : onBattery ? Ms(Json.Str(u, "on_battery_since")) : 0;
+            if (since > 0) o["since"] = since;
+            long readAt = Ms(Json.Str(u, "read_at"));
+            if (readAt > 0) o["readAt"] = readAt;
+            string test = Clean(Json.Str(u, "test"), 40);
+            if (test != null) o["test"] = test;
+            var flags = AsList(Json.Get(u, "flags")).Select(x => Clean(x as string, 40)).Where(x => x != null).Take(12).ToArray();
+            if (flags.Length > 0) o["flags"] = flags;
+            // "2026-11-28 11:02:03: on battery" (this PC's time)
+            string ev = Json.Str(u, "last_event");
+            if (ev != null && ev.Length > 21 && ev[19] == ':')
+            {
+                long at = Ms(ev.Substring(0, 19));
+                string text = Clean(ev.Substring(20), 80);
+                if (at > 0 && text != null) o["lastEvent"] = new Dictionary<string, object> { { "at", at }, { "text", text } };
+            }
+            // the wall voltage outside its range now: {kind low|high, since, lowest, highest}
+            var spell = Json.Obj(Json.Get(u, "wall_spell"));
+            string kind = spell != null ? Json.Str(spell, "kind") : null;
+            long spellSince = spell != null ? Ms(Json.Str(spell, "since")) : 0;
+            if ((kind == "low" || kind == "high") && spellSince > 0)
+            {
+                var s = new Dictionary<string, object> { { "kind", kind }, { "since", spellSince } };
+                double lo = Json.Double(spell, "lowest", -1), hi = Json.Double(spell, "highest", -1);
+                if (lo >= 0 && lo <= 400) s["lowestV"] = Math.Round(lo, 1);
+                if (hi >= 0 && hi <= 400) s["highestV"] = Math.Round(hi, 1);
+                o["wallSpell"] = s;
+            }
+            // its runtime at a full charge against its best day, at the load of the moment
+            var rt = Json.Obj(Json.Get(u, "runtime"));
+            if (rt != null)
+            {
+                double pct = Json.Double(rt, "pct", -1), nowMin = Json.Double(rt, "now_min", -1), bestMin = Json.Double(rt, "best_min", -1);
+                long days = Json.Long(rt, "days", -1);
+                string bestDay = Json.Str(rt, "best_day");
+                var band = AsList(Json.Get(rt, "band_w")).Select(Num).ToList();
+                if (pct >= 0 && pct <= 1000 && nowMin >= 0 && nowMin <= 10000 && bestMin >= 0 && bestMin <= 10000 && days >= 0 && days <= 10000
+                    && bestDay != null && System.Text.RegularExpressions.Regex.IsMatch(bestDay, @"^\d{4}-\d{2}-\d{2}$"))
+                {
+                    var r = new Dictionary<string, object> { { "pct", (long)Math.Round(pct) }, { "nowMin", Math.Round(nowMin, 1) }, { "bestMin", Math.Round(bestMin, 1) }, { "bestDay", bestDay }, { "days", days } };
+                    if (band.Count == 2 && band.All(x => x >= 0 && x <= 100000)) r["bandW"] = band.Select(x => Math.Round(x)).ToArray();
+                    o["runtime"] = r;
+                }
+            }
+            // the wall voltage's last 24 hours (HW Blackbox 1.5 and later)
+            var w = Json.Obj(Json.Get(overview, "ups_wall"));
+            if (w != null)
+            {
+                double median = Json.Double(w, "median", -1);
+                var usual = AsList(Json.Get(w, "usual")).Select(Num).ToList();
+                var low = AsList(Json.Get(w, "lowest")).Select(Num).ToList();
+                var high = AsList(Json.Get(w, "highest")).Select(Num).ToList();
+                var range = AsList(Json.Get(w, "range")).Select(Num).ToList();
+                Func<string, long> count = k => Json.Long(w, k + "_n", AsList(Json.Get(w, k)).Count);
+                long dips = count("dips"), rises = count("rises"), outside = count("outside");
+                Func<double, bool> volts = x => x >= 0 && x <= 400;
+                if (volts(median) && usual.Count == 2 && usual.All(volts) && low.Count == 2 && volts(low[0]) && high.Count == 2 && volts(high[0])
+                    && dips >= 0 && dips <= 1000000 && rises >= 0 && rises <= 1000000 && outside >= 0 && outside <= 1000000)
+                {
+                    var s = new Dictionary<string, object> {
+                        { "medianV", Math.Round(median, 1) }, { "usualV", usual.Select(x => Math.Round(x, 1)).ToArray() },
+                        { "lowestV", Math.Round(low[0], 1) }, { "highestV", Math.Round(high[0], 1) },
+                        { "dips", dips }, { "rises", rises }, { "outside", outside } };
+                    long lowAt = SecondsMs(low[1]), highAt = SecondsMs(high[1]);
+                    if (lowAt > 0) s["lowestAt"] = lowAt;
+                    if (highAt > 0) s["highestAt"] = highAt;
+                    if (range.Count == 2 && range.All(volts)) s["rangeV"] = range.Select(x => Math.Round(x, 1)).ToArray();
+                    o["wall"] = s;
+                }
+            }
+            return o;
+        }
+
+        // A JSON number (JavaScriptSerializer: int, long, decimal or double), else NaN.
+        static double Num(object v)
+        {
+            if (!(v is int || v is long || v is decimal || v is double)) return double.NaN;
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); }
+            catch { return double.NaN; }
+        }
+
+        // Seconds since 1970 (HW Blackbox's epoch times) as ms, or 0 when it isn't a sane time.
+        static long SecondsMs(double s)
+        {
+            if (double.IsNaN(s) || double.IsInfinity(s)) return 0;
+            long ms = (long)Math.Round(s * 1000);
+            return ms > 946684800000L && ms < Fmt.NowMs() + 86400000L ? ms : 0;
         }
 
         static List<object> AsList(object v)

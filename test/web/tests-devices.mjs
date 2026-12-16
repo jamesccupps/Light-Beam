@@ -1304,6 +1304,28 @@ export default function register(test) {
     // nothing to look at: says so
     eq((await pc.putStatus({ hwBlackbox: { version: '1.1.3', counts: { ok: 18 } } })).status, 204);
     await page.waitFor(`/All 18 of its checks are fine\\./.test($('#genBody .hwb')?.textContent || '')`, 8000, 'all fine');
+    // (1.58, Windows 1.46) the UPS it reads: a row of its own; on battery, a warning with since when
+    const t = Date.now();
+    const ups = {
+      state: 'on wall power', model: 'CPS CP1500PFCLCDa', inputV: 121, outputV: 121, batteryV: 25.5, loadPct: 18, loadW: 182, chargePct: 100, runtimeMin: 48.3,
+      ratedVA: 1500, ratedW: 1000, readAt: t - 60e3, test: 'none run', flags: ['fully charged'],
+      runtime: { pct: 99, nowMin: 46.4, bestMin: 46.6, bestDay: '2026-12-01', days: 11 },
+      wall: { medianV: 120, usualV: [118, 122], lowestV: 114, highestV: 123, dips: 3, rises: 0, outside: 0, rangeV: [110, 127] },
+    };
+    eq((await pc.putStatus({ hwBlackbox: { version: '1.6.0', counts: { ok: 18 }, ups } })).status, 204);
+    await page.waitFor(`/UPS: on wall power/.test($('#genBody .hwb')?.textContent || '')`, 8000, 'the UPS row');
+    const upsRow = async () => page.evaluate(`(() => { const li = [...$('#genBody .hwb').querySelectorAll('li')].find(x => /^UPS: /.test(x.textContent)); return li && [li.className, [...li.querySelectorAll('.history-text > span')].map(s => s.textContent)]; })()`);
+    let row = await upsRow();
+    eq(row[0], '', 'on wall power: no warning');
+    eq(row[1], ['UPS: on wall power', 'CPS CP1500PFCLCDa · 1500 VA / 1000 W', 'wall 121 V · out 121 V · load 18 % (182 W)', 'battery 100 % · about 48 min at this load · 25.5 V',
+      'Runtime at a full charge: 99 % of its best (46 min now, 47 min on 2026-12-01; 11 days measured)',
+      'Wall voltage, the last 24 hours: usually 118 V–122 V, lowest 114 V, highest 123 V, 3 dips'], 'its lines (fully charged and "none run" left out)');
+    eq((await pc.putStatus({ hwBlackbox: { version: '1.6.0', counts: { ok: 18 }, ups: { ...ups, state: 'on battery', since: t - 120e3, inputV: 0, chargePct: 91, flags: ['charging', 'overload'] } } })).status, 204);
+    await page.waitFor(`/UPS: on battery since/.test($('#genBody .hwb')?.textContent || '')`, 8000, 'on battery');
+    row = await upsRow();
+    eq(row[0], 'warn-row', 'on battery: a warning');
+    assert(row[1].includes('It says: charging, overload') && row[1].includes('no wall power · out 121 V · load 18 % (182 W)'), JSON.stringify(row[1]));
+    eq(page.errors, [], 'no page errors');
     eq((await pc.putStatus({ hwBlackbox: null })).status, 204);
     await page.waitFor(`$('#genBody .hwb') === null`, 8000, 'gone (uninstalled)');
     await page.evaluate(`$('#genDlg').close()`);

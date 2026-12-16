@@ -3,7 +3,8 @@
 // runs, the PC's app reads its dashboard on 127.0.0.1 and sends a summary with its status: its version, the Diagnose
 // findings that aren't fine (most serious first), the last power-off with the power supply's last readings. A program
 // on that port that isn't HW Blackbox gives nothing; (1.27.1) a dashboard that isn't up yet at the connect is looked for
-// every minute, and its report goes out as soon as it answers. Exits 1 if a check fails.
+// every minute, and its report goes out as soon as it answers; (1.46) the UPS it reads, and a switch to battery sent at
+// once from the minute check. Exits 1 if a check fails.
 //
 //   node test/perf/windows-hwblackbox.mjs [--exe <Beam.exe>] [--keep]
 //
@@ -20,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const PORT = 8806, DASH = 8807, LATE = 8808;
+const PORT = 8806, DASH = 8807, LATE = 8808, UPSD = 8809;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const args = process.argv.slice(2);
 const exeArg = args.indexOf('--exe');
@@ -164,6 +165,64 @@ try {
   check(!!(await late.waitLog(/Status sent \(hw-blackbox\)/, 5000)), '...sent for that ("Status sent (hw-blackbox)")');
   await late.quit();
   lateDash.close();
+
+  // 4. (1.46) A UPS HW Blackbox reads (its overview's service.ups and ups_wall): its part in the summary, its serial
+  // number never; it goes on battery: read again on the minute check (here every 15 s) and sent at once
+  const pad = n => String(n).padStart(2, '0');
+  const local = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  const nowS = Date.now() / 1000;
+  const upsState = {
+    input_v: 121.0, output_v: 121.0, battery_v: 25.5, load_pct: 18, load_w: 182, apparent_va: 182, charge_pct: 100, runtime_min: 48.3,
+    nominal_va: 1500, nominal_w: 1000, nominal_input_v: 120, battery_nominal_v: 24.0, transfer_low_v: 103, transfer_high_v: 135,
+    test: 'none run', on_battery: false, maker: 'CPS', model: 'CP1500PFCLCDa', serial: 'CXXKV2000123', answering: true, flags: ['fully charged'],
+    read_at: new Date().toISOString(), connected_at: new Date(Date.now() - 3600e3).toISOString(), lost_at: null, on_battery_since: null,
+    notice: null, last_event: `${local(Date.now() - 3600e3)}: connected`, error: null, wall_range: [110.0, 127.0], wall_spell: null,
+    runtime: { band_w: [175, 200], now_min: 46.4, now_day: '2026-12-15', best_min: 46.6, best_day: '2026-12-01', pct: 99, days: 11 }, laptop: false, listed: null,
+  };
+  const upsOverview = {
+    version: '1.6.0', power_offs: [], service: { ups: upsState },
+    ups_wall: { n: 17167, median: 120.0, usual: [118.0, 122.0], lowest: [114.0, nowS - 7200], highest: [123.0, nowS - 9000],
+      dips: [[nowS - 7200, nowS - 7200, 1, 114.0, 114.0]], rises: [], outside: [], range: [110.0, 127.0], dips_n: 3, rises_n: 0, outside_n: 0 },
+  };
+  const upsAsked = [];
+  const upsDash = http.createServer((req, res) => {
+    upsAsked.push(`${req.method} ${req.url} ${req.headers.host}`);
+    const body = req.url === '/api/ping' ? { app: 'hw-blackbox-dashboard', version: '1.6.0', pid: 1, user: 'robin' } : req.url === '/api/diagnose' ? { at: nowS, counts: { ok: 17 }, checks: [] } : req.url === '/api/overview' ? upsOverview : null;
+    if (!body) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise(r => upsDash.listen(UPSD, '127.0.0.1', r));
+  const upc = await startPc('UPS PC', { testHwbUrl: `http://127.0.0.1:${UPSD}`, testStatusSec: 15 });
+  let u;
+  for (const until = Date.now() + 30000; Date.now() < until && !u; await sleep(250)) u = (await statusOf(upc.id))?.hwBlackbox?.ups;
+  check(u?.state === 'on wall power' && u?.model === 'CPS CP1500PFCLCDa', `its status has the UPS: state and model (${JSON.stringify(u)?.slice(0, 160)})`);
+  check(u?.inputV === 121 && u?.outputV === 121 && u?.batteryV === 25.5 && u?.loadPct === 18 && u?.loadW === 182 && u?.chargePct === 100 && u?.runtimeMin === 48.3,
+    `...its readings (${[u?.inputV, u?.outputV, u?.batteryV, u?.loadPct, u?.loadW, u?.chargePct, u?.runtimeMin].join(', ')})`);
+  check(u?.ratedVA === 1500 && u?.ratedW === 1000 && u?.nominalV === 120 && u?.transferLowV === 103 && u?.transferHighV === 135 && u?.batteryNominalV === 24 && u?.test === 'none run',
+    '...its ratings and self-test');
+  check(JSON.stringify(u?.runtime) === JSON.stringify({ pct: 99, nowMin: 46.4, bestMin: 46.6, bestDay: '2026-12-01', days: 11, bandW: [175, 200] }), `...its runtime against its best (${JSON.stringify(u?.runtime)})`);
+  const w = u?.wall;
+  check(w?.medianV === 120 && JSON.stringify(w?.usualV) === '[118,122]' && w?.lowestV === 114 && Math.abs(w?.lowestAt - (nowS - 7200) * 1000) < 2 && w?.dips === 3 && w?.outside === 0 && JSON.stringify(w?.rangeV) === '[110,127]',
+    `...the wall voltage's last 24 hours (${JSON.stringify(w)})`);
+  check(u?.lastEvent?.text === 'connected' && Math.abs(u.lastEvent.at - (Date.now() - 3600e3)) < 60e3, `...its last event (${JSON.stringify(u?.lastEvent)})`);
+  check(!JSON.stringify(await statusOf(upc.id)).includes('CXXKV2000123'), '...never its serial number');
+  // on battery
+  await upc.waitLog(/Status sent/, 10000);
+  const sentBefore = upc.lines().filter(l => /Status sent/.test(l)).length;
+  Object.assign(upsState, { on_battery: true, on_battery_since: new Date().toISOString(), input_v: 0.0, charge_pct: 94, runtime_min: 41.0, flags: ['charging'],
+    read_at: new Date().toISOString(), last_event: `${local(Date.now())}: on battery` });
+  const batteryAt = Date.now();
+  let u2;
+  for (const until = Date.now() + 45000; Date.now() < until && u2?.state !== 'on battery'; await sleep(500)) u2 = (await statusOf(upc.id))?.hwBlackbox?.ups;
+  check(u2?.state === 'on battery' && Date.now() - batteryAt < 40000, `on battery: sent within the minute check (${Math.round((Date.now() - batteryAt) / 1000)} s; ${JSON.stringify(u2)?.slice(0, 160)})`);
+  check(u2?.chargePct === 94 && Math.abs((u2?.since || 0) - batteryAt) < 5000 && u2?.lastEvent?.text === 'on battery', '...with its charge, since when, and the event');
+  const sentAfter = upc.lines().filter(l => /Status sent/.test(l)).slice(sentBefore);
+  // ("changed": the UPS's report came while the 15-second test check's was going out, and went right after it)
+  check(sentAfter.some(l => /Status sent \((ups|changed)\)/.test(l)), `...sent for that (${sentAfter.map(l => l.replace(/^.*Status sent/, 'Status sent')).join('; ')})`);
+  check(upsAsked.every(a => new RegExp(`^GET /api/(ping|diagnose|overview) 127\\.0\\.0\\.1:${UPSD}$`).test(a)), `only reads, to 127.0.0.1 (${[...new Set(upsAsked)].join('; ')})`);
+  await upc.quit();
+  upsDash.close();
 } catch (err) {
   check(false, `the run: ${err.stack || err}`);
 } finally {

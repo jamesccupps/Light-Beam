@@ -10107,6 +10107,73 @@ test('1.57 the sign-in helper (BeamSignIn.exe, console + test mode): installs wi
   }
 });
 
+test('1.58 the UPS HW Blackbox reads on a PC (Windows 1.46): in its status, checked, on its page and in the monitor feed (serial number never), a switch to battery in the log; bad values refused', async () => {
+  const IP = { laptop: '100.64.58.20', desk: '100.64.58.21', hub: '100.64.58.30' };
+  const ts = await fakeTailscale({
+    self: ['100.64.58.100'],
+    peers: [
+      { name: 'robin-laptop', ips: [IP.laptop], user: 'robin@example.com' },
+      { name: 'shop-desktop', ips: [IP.desk], user: 'robin@example.com' },
+      { name: 'hub-server', ips: [IP.hub], user: 'robin@example.com' },
+    ],
+  });
+  const s = await startServer('hwbups158', 8795, { env: { BEAM_TAILSCALE: '', BEAM_TAILSCALE_SOCKET: ts.socket, BEAM_TAILSCALE_OWNERS: 'robin@example.com' } });
+  try {
+    const K = s.key;
+    const own = app(K, 'ownlaptop58', 'Robin Laptop', 'windows', from(IP.laptop));
+    const pc = app(K, 'shopdesk158', 'Shop Desktop', 'windows', { 'X-Beam-App-Version': '1.46.0', ...from(IP.desk) });
+    for (const h of [own, pc]) assert.equal((await s.req('GET', '/api/me', { headers: h })).status, 200);
+    assert.ok((await s.req('GET', '/api/info', { headers: pc })).json.features.includes('hw-blackbox-ups'), 'the feature');
+    const put = body => s.req('PUT', '/api/devices/me/status', { headers: json(pc), body: JSON.stringify(body) });
+    const t = Date.now();
+    const ups = {
+      state: 'on wall power', model: 'CPS CP1500PFCLCDa', serial: 'CXXKV2000123', inputV: 121, outputV: 121, batteryV: 25.5, loadPct: 18, loadW: 182,
+      chargePct: 100, runtimeMin: 48.33, ratedVA: 1500, ratedW: 1000, nominalV: 120, transferLowV: 103, transferHighV: 135, batteryNominalV: 24,
+      readAt: t - 5000, test: 'none run', flags: ['fully charged'], lastEvent: { at: t - 3600e3, text: 'connected' },
+      runtime: { pct: 99, nowMin: 46.4, bestMin: 46.6, bestDay: '2026-12-01', days: 11, bandW: [175, 200] },
+      wall: { medianV: 120, usualV: [118, 122], lowestV: 114, lowestAt: t - 7200e3, highestV: 123, highestAt: t - 9000e3, dips: 3, rises: 0, outside: 0, rangeV: [110, 127] },
+      later: 'left out',
+    };
+    let r = await put({ hwBlackbox: { version: '1.6.0', counts: { ok: 17 }, ups } });
+    assert.equal(r.status, 204, r.body);
+    const { serial, later, ...kept } = ups;
+    const want = { ...kept, runtimeMin: 48.3 };
+    const statusOf = async () => (await s.req('GET', '/api/devices', { headers: own })).json.devices.find(d => d.id === 'shopdesk158').status;
+    assert.deepEqual((await statusOf()).hwBlackbox.ups, want, 'on its page: checked, rounded, its serial number and unknown keys left out');
+    // the monitor feed has it all (feedStatus passes HW Blackbox's summary as checked)
+    r = await post(s, '/api/work/feeds', { name: 'Site Hub' }, own);
+    assert.equal(r.status, 201, r.body);
+    const feed = await s.req('GET', '/api/monitor', { headers: { ...from(IP.hub), Authorization: `Bearer ${r.json.key}` } });
+    assert.equal(feed.status, 200, feed.body);
+    assert.deepEqual(feed.json.devices.find(d => d.id === 'shopdesk158').status.hwBlackbox.ups, want, 'in the monitor feed');
+    assert.doesNotMatch(feed.body, /CXXKV2000123/, 'never its serial number');
+    // a switch to battery: in the log, with what's left
+    r = await put({ hwBlackbox: { version: '1.6.0', ups: { state: 'on battery', since: t - 20e3, inputV: 0, chargePct: 87, runtimeMin: 31.6, flags: ['charging'] } } });
+    assert.equal(r.status, 204, r.body);
+    await waitFor(() => /Shop Desktop's UPS: on battery \(was on wall power\), battery 87 %, about 32 min left/.test(s.out), 5000);
+    r = await put({ hwBlackbox: { version: '1.6.0', ups: { state: 'on wall power', inputV: 120 } } });
+    await waitFor(() => /Shop Desktop's UPS: on wall power \(was on battery\)$/m.test(s.out), 5000);
+    r = await put({ hwBlackbox: { version: '1.6.0', ups: { state: 'on wall power', inputV: 119 } } });
+    assert.equal((s.out.match(/Shop Desktop's UPS:/g) || []).length, 2, 'only switches are logged');
+    // gone from the summary (no UPS this run): gone from the page
+    assert.equal((await put({ hwBlackbox: { version: '1.6.0' } })).status, 204);
+    assert.equal((await statusOf()).hwBlackbox.ups, undefined);
+    // bad values: the report is refused
+    const u = o => ({ hwBlackbox: { version: '1.6.0', ups: { state: 'on wall power', ...o } } });
+    for (const bad of [
+      { hwBlackbox: { version: '1.6.0', ups: 'yes' } }, u({ state: 'resting' }), u({ inputV: -1 }), u({ inputV: 500 }), u({ chargePct: 101 }), u({ loadPct: '18' }),
+      u({ readAt: t + 5 * 86400e3 }), u({ model: 'm'.repeat(81) }), u({ flags: 'overload' }), u({ flags: Array(13).fill('x') }), u({ test: 't'.repeat(41) }),
+      u({ lastEvent: { at: t, text: '' } }), u({ wallSpell: { kind: 'odd', since: t } }), u({ runtime: { pct: 99, nowMin: 1, bestMin: 1, bestDay: 'Dec 1', days: 1 } }),
+      u({ wall: { medianV: 120, usualV: [118], lowestV: 114, highestV: 123, dips: 0, rises: 0, outside: 0 } }), u({ wall: { medianV: 120, usualV: [118, 122], lowestV: 114, highestV: 123, dips: -1, rises: 0, outside: 0 } }),
+    ]) {
+      assert.equal((await put(bad)).status, 400, JSON.stringify(bad).slice(0, 140));
+    }
+  } finally {
+    await s.stop();
+    await ts.close();
+  }
+});
+
 test('1.56.1 the hosts file without Tailscale’s own entries (the work agent 1.8.1, Windows 1.44.1): how many were left out kept, a bad count dropped', async () => {
   const s = await startServer('hosts1561', 8793);
   try {

@@ -502,6 +502,7 @@ function hwbSection(d) {
       el('span', { class: 'alert-text history-text' }, el('span', {}, 'Last went off without shutting down'), ...lines.map(l => el('span', { class: 'muted small' }, l))),
       el('span', { class: 'muted small' }, historyWhen(p.up))));
   }
+  if (h.ups?.state) rows.push(hwbUpsRow(h.ups));
   const total = ['bad', 'warn', 'info', 'ok'].reduce((n, k) => n + (Number.isFinite(c[k]) ? c[k] : 0), 0);
   const allFine = !checks.length && total > 0 ? `All ${total} of its checks are fine.` : !checks.length ? 'Nothing to look at.' : null;
   // On that PC itself: its own dashboard (127.0.0.1 there; it answers only that Windows session)
@@ -512,6 +513,44 @@ function hwbSection(d) {
     allFine && note(allFine),
     rows.length > 0 && el('ul', { class: 'alert-list history-list' }, ...rows),
     open);
+}
+
+// (1.58, Windows 1.46) The UPS HW Blackbox reads there: its state, readings, battery, the wall voltage's day.
+const HWB_UPS_WARNINGS = new Set(['low battery', 'shutdown imminent', 'runtime limit', 'empty', 'replace battery', 'overload', 'internal failure', 'too hot', 'communication lost']);
+const upsVolts = x => `${Number.isInteger(x) ? x : x.toFixed(1)} V`;
+
+function hwbUpsRow(u) {
+  const has = x => Number.isFinite(x);
+  const lines = [];
+  const rating = [has(u.ratedVA) && `${u.ratedVA} VA`, has(u.ratedW) && `${u.ratedW} W`].filter(Boolean).join(' / ');
+  if (u.model || rating) lines.push([u.model, rating].filter(Boolean).join(' · '));
+  const live = u.state === 'on wall power' || u.state === 'on battery';
+  if (live) {
+    // (under 60 V: the wall power is gone, as HW Blackbox reads it)
+    const now = [has(u.inputV) && (u.inputV < 60 ? 'no wall power' : `wall ${upsVolts(u.inputV)}`), has(u.outputV) && `out ${upsVolts(u.outputV)}`,
+      has(u.loadPct) && `load ${u.loadPct} %${has(u.loadW) ? ` (${u.loadW} W)` : ''}`].filter(Boolean);
+    if (now.length) lines.push(now.join(' · '));
+    const battery = [has(u.chargePct) && `battery ${u.chargePct} %`, has(u.runtimeMin) && `about ${Math.round(u.runtimeMin)} min at this load`, has(u.batteryV) && upsVolts(u.batteryV)].filter(Boolean);
+    if (battery.length) lines.push(battery.join(' · '));
+  }
+  const r = u.runtime;
+  if (r) lines.push(`Runtime at a full charge: ${r.pct} % of its best (${Math.round(r.nowMin)} min now, ${Math.round(r.bestMin)} min on ${r.bestDay}; ${r.days} day${r.days === 1 ? '' : 's'} measured)`);
+  if (u.wallSpell) lines.push(`The wall voltage is ${u.wallSpell.kind} since ${historyWhen(u.wallSpell.since)}${has(u.wallSpell.lowestV) && u.wallSpell.kind === 'low' ? ` (down to ${upsVolts(u.wallSpell.lowestV)})` : has(u.wallSpell.highestV) && u.wallSpell.kind === 'high' ? ` (up to ${upsVolts(u.wallSpell.highestV)})` : ''}`);
+  const w = u.wall;
+  if (w) {
+    const range = Array.isArray(w.rangeV) ? ` ${upsVolts(w.rangeV[0])}–${upsVolts(w.rangeV[1])}` : '';
+    lines.push([`Wall voltage, the last 24 hours: usually ${upsVolts(w.usualV[0])}–${upsVolts(w.usualV[1])}`, `lowest ${upsVolts(w.lowestV)}`, `highest ${upsVolts(w.highestV)}`,
+      w.dips > 0 && `${w.dips} dip${w.dips === 1 ? '' : 's'}`, w.outside > 0 && `${w.outside} time${w.outside === 1 ? '' : 's'} outside${range}`].filter(Boolean).join(', '));
+  }
+  const flags = (u.flags || []).filter(f => f !== 'fully charged');
+  if (flags.length) lines.push(`It says: ${flags.join(', ')}`);
+  if (u.test && u.test !== 'none run') lines.push(`Last self-test: ${u.test}`);
+  if (u.lastEvent) lines.push(`Last event: ${u.lastEvent.text}, ${historyWhen(u.lastEvent.at)}`);
+  const warn = u.state !== 'on wall power' || flags.some(f => HWB_UPS_WARNINGS.has(f)) || Boolean(u.wallSpell) || (u.test && /error|warning/.test(u.test));
+  const title = `UPS: ${u.state}${(u.state === 'on battery' || u.state === 'not answering') && has(u.since) ? ` since ${historyWhen(u.since)}` : ''}`;
+  return el('li', { class: warn ? 'warn-row' : '' }, icon('bolt'),
+    el('span', { class: 'alert-text history-text' }, el('span', {}, title), ...lines.map(l => el('span', { class: 'muted small' }, l))),
+    el('span', { class: 'muted small' }, has(u.readAt) ? timeAgo(u.readAt) : ''));
 }
 
 // ---------------------------------------------------------------- a phone's health (1.45, Android 1.24)
