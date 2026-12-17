@@ -9900,6 +9900,15 @@ test('1.57 sign in from afar: the PC’s own app turns its sign-in helper on; th
     for (const e of [pcEv, lapEv]) await e.wait('hello');
     r = await start(laptop, 'vnc');
     assert.deepEqual([r.status, r.json.reason], [409, 'unlocked']);
+    // (1.59.1) A helper before 1.0.2 said winlogon whenever anyone was signed in: with the PC's app there and unlocked,
+    // Control stays the app's; a 1.0.2 helper is taken at its word.
+    await put({ version: '1.0.1', desktop: 'winlogon', user: 'Robin' });
+    d = await dev(PC);
+    assert.deepEqual([d.can.remoteControl, d.can.signIn], [true, false], 'an old helper’s winlogon, the app unlocked');
+    assert.deepEqual([(await start(laptop, 'vnc')).json.reason], ['unlocked']);
+    await put({ version: '1.0.2', desktop: 'winlogon', user: 'Robin' });
+    assert.equal((await dev(PC)).can.signIn, true, 'a 1.0.2 helper’s winlogon');
+    await put({ version: '1.0.0', desktop: 'default', user: 'Robin' });
 
     // Locked: Control moves over to the helper (kind vnc); the keyboard-and-mouse share doesn't.
     await status(pc, { locked: true });

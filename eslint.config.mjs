@@ -50,7 +50,7 @@ export default [
   {
     // (1.23) the Linux computers' viewer: an ES module (it imports noVNC, public/novnc, which lint leaves alone) that uses
     // the web app's shared scope like the plain scripts do
-    files: ['public/vnc.js'],
+    files: ['public/vnc.js', 'public/vnc-h264.js'],
     languageOptions: { sourceType: 'module', globals: { ...globals.browser } },
     rules: { 'no-undef': 'off', 'no-unused-vars': 'off' },
   },

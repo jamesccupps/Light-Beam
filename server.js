@@ -7895,10 +7895,16 @@ const signinOnline = d => signinOn(d) && signinStreams.has(d.id);
 // (`desktop` winlogon), or, before it has said, as the PC's app said last (locked) or by the app being away (after a
 // restart nobody has signed in yet). Never while the helper sees someone's desktop. Allow remote control must still be
 // on (rcAllowed).
+// (1.59.1) Helpers before 1.0.2 said winlogon whenever anyone was signed in (they read the session's state as its lock
+// flag), so every signed-in PC with one went through it (four of the user's PCs, 2026-12-17: Control there froze):
+// their winlogon counts only with the PC's app away or saying it's locked.
+const SIGNIN_READS_LOCK = '1.0.2';
 const signinServes = d => {
   if (!signinOnline(d)) return false;
-  const desktop = signinStreams.get(d.id).desktop;
-  return desktop === 'winlogon' || (desktop !== 'default' && (d.status?.locked === true || !appOnline(d.id)));
+  const s = signinStreams.get(d.id);
+  const appSaysLocked = d.status?.locked === true || !appOnline(d.id);
+  if (s.desktop === 'winlogon') return versionAtLeast(s.version || '0.0.0', SIGNIN_READS_LOCK) || appSaysLocked;
+  return s.desktop !== 'default' && appSaysLocked;
 };
 
 function signinView(d) {

@@ -29,7 +29,7 @@ using System.Threading.Tasks;
 
 namespace BeamWork
 {
-    static class Version { public const string Text = "1.0.1"; }
+    static class Version { public const string Text = "1.0.2"; }
 
     // (Screen.cs asks about a work PC's Remote Desktop sessions: the sign-in helper only ever shows the PC's own screen)
     static class Status { public static bool Active(int id) { return false; } }
@@ -49,6 +49,7 @@ namespace BeamWork
                     case "console": return Agent.RunConsole();
                     case "helper": return args.Length > 1 ? Rfb.RunHelper(args[1]) : 2; // (the screen, started by the service)
                     case "version": Console.WriteLine(Version.Text); return 0;
+                    case "screen": { string who; Console.WriteLine(Screens.Desktop(out who) + (who == null ? "" : " (" + who + ")")); return 0; } // (1.0.2) what it reads
                     default:
                         Console.WriteLine("Beam's sign-in helper " + Version.Text + "\n\n" +
                             "Lets you sign in to this PC from your other devices when it's locked or after a restart.\n" +
@@ -96,6 +97,7 @@ namespace BeamWork
         public readonly Api Api;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
         string sentDesktop, sentUser;
+        volatile bool connected; // (1.0.2) its stream is up: the watch tells Beam only then (it tried every second while Beam was down)
         DateTime lastUpdateCheck = DateTime.MinValue;
 
         public Agent(Config cfg, bool foreground)
@@ -160,6 +162,7 @@ namespace BeamWork
                     }
                     else if (!stop.IsCancellationRequested) Log.Write("The connection to Beam dropped: " + Describe(ex));
                 }
+                connected = false;
                 sentDesktop = null;
                 try { await Task.Delay(TimeSpan.FromSeconds(wait), stop.Token).ConfigureAwait(false); } catch { }
                 wait = Math.Min(Math.Max(wait, 5) * 2, wait >= 600 ? 600 : 60);
@@ -172,6 +175,7 @@ namespace BeamWork
             {
                 if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode, res.ReasonPhrase, null);
                 Log.Write("Connected to Beam");
+                connected = true;
                 using (var s = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using (var r = new StreamReader(s, Encoding.UTF8))
                 using (stop.Token.Register(() => { try { s.Dispose(); } catch { } }))
@@ -257,7 +261,7 @@ namespace BeamWork
                 {
                     string user;
                     string desktop = Screens.Desktop(out user);
-                    if (desktop != sentDesktop || user != sentUser) SendStatus();
+                    if (connected && (desktop != sentDesktop || user != sentUser)) SendStatus();
                     if (desktop == "default" && Screen.Count > 0)
                     {
                         Log.Write("Signed in: the session ends, the PC's Beam app takes over");
@@ -355,9 +359,13 @@ namespace BeamWork
 
     // The PC's own screen (the console session): winlogon (the lock screen, or the sign-in screen with nobody signed in),
     // default (someone signed in, unlocked), other (Windows doesn't say), none (no console session).
+    // (1.0.2) 1.0.0 and 1.0.1 read SessionState as the lock flag (WTSActive, 0: "locked" whenever anyone was signed in)
+    // and the ANSI function's names as UTF-16: so every signed-in PC was "at its sign-in screen" and Control went through
+    // the helper (Desktop, 2026-12-17: the user's own Control there froze). The Unicode function, the flag at 16, as
+    // the Windows app's RemoteControl.ReadLockState; `BeamSignIn.exe screen` prints what it reads.
     static class Screens
     {
-        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int cls, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WTSQuerySessionInformationW")] static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int cls, out IntPtr buffer, out int bytes);
         [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
         const int WTSUserName = 5, WTSDomainName = 7, WTSSessionInfoEx = 25;
 
@@ -380,9 +388,10 @@ namespace BeamWork
             if (!WTSQuerySessionInformation(IntPtr.Zero, session, WTSSessionInfoEx, out buf, out bytes)) return "other";
             try
             {
-                // WTSINFOEXW: Level (1), then WTSINFOEX_LEVEL1_W: SessionId, SessionState, SessionFlags (0 locked, 1 unlocked)
-                if (bytes < 16 || Marshal.ReadInt32(buf) != 1) return "other";
-                int flags = Marshal.ReadInt32(buf, 12);
+                // WTSINFOEXW: Level (1), then (8-aligned: the union holds LARGE_INTEGERs) WTSINFOEX_LEVEL1_W: SessionId (8),
+                // SessionState (12), SessionFlags (16: 0 locked, 1 unlocked)
+                if (bytes < 20 || Marshal.ReadInt32(buf) != 1) return "other";
+                int flags = Marshal.ReadInt32(buf, 16);
                 return flags == 0 ? "winlogon" : flags == 1 ? "default" : "other";
             }
             finally { WTSFreeMemory(buf); }

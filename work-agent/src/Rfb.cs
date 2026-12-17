@@ -40,6 +40,7 @@ namespace BeamWork
         bool tight, desktopSize, cursorEnc, continuousEnc, fenceEnc, announced, continuous, wantUpdate, wantFull = true;
         int quality = 70;
         uint fenceSent, fenceAcked;
+        int stalledAt; // (Beam 1.59.1) since when the viewer has left its pictures unanswered (0: it hasn't)
         bool[] soft; // the tiles last sent softer (a big change), sent again sharp once the screen is still
         bool softAny;
         int lastChange = Environment.TickCount, lastCapture = Environment.TickCount, nextFrame = Environment.TickCount;
@@ -109,6 +110,14 @@ namespace BeamWork
                 foreach (var m in msgs) Handle(m);
                 if (closed) break;
                 WatchClipboard();
+                // (Beam 1.59.1) A viewer that stops answering is stuck (its display waits): said once, so a frozen picture
+                // in the log reads as the viewer's, not the capture's (Desktop's sign-in helper, 2026-12-17).
+                if (continuous && fenceSent - fenceAcked >= MaxInFlight)
+                {
+                    if (stalledAt == 0) stalledAt = Environment.TickCount | 1;
+                    else if (Environment.TickCount - stalledAt > 5000) Note("stalled", "the viewer hasn't taken a picture for 5 s (its picture is stuck; its mouse and keys still come)");
+                }
+                else stalledAt = 0;
                 if (Allowed() && Environment.TickCount - nextFrame >= 0)
                 {
                     lastCapture = Environment.TickCount;

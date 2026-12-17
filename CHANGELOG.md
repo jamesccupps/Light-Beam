@@ -12,6 +12,25 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.59.1 (2026-12-17): Control that doesn't freeze
+
+**Versions:** server 1.59.1; the sign-in helper 1.0.2; the Windows app 1.46.0, the Android app 1.30.0, the work agent
+1.8.1 and the `beam` command 1.10.0 unchanged.
+
+- **Control on a PC with signing in from afar on is Control as usual again.** The sign-in helper (1.0.0 and 1.0.1)
+  read the wrong field of Windows' session information and said the PC was at its lock screen whenever anyone was
+  signed in, so Control went through it instead of the PC's own Beam app. The helper 1.0.2 reads it right (it updates
+  itself), and the server takes an older helper's word only when the PC's app says it's locked or isn't there. It
+  also stops trying to reach Beam every second while Beam is away.
+- **The VNC viewer's picture no longer freezes while your mouse and keys still go through.** noVNC draws in order and
+  waits for each H.264 picture: one the browser's decoder kept back or failed on held up everything after it, and
+  noVNC stopped reading the computer's pictures meanwhile. The viewer now decodes H.264 in software where the browser
+  can (each picture out at once), passes over a picture that isn't out in 300 ms (the computer sends that part sharp as
+  JPEG a moment later), and after a decoder failure asks for JPEG for the rest of the session. For work PCs, Linux
+  computers and signing in from afar.
+- **The screen helper (the sign-in helper's and the work agent's) logs a viewer that stops answering** for 5 s, once a
+  session, so a frozen picture reads as the viewer's in its log.
+
 ## 1.59.0 (2026-12-17): the audit record
 
 **Versions:** server 1.59.0; the Windows app 1.46.0, the Android app 1.30.0, the sign-in helper 1.0.1, the work agent
