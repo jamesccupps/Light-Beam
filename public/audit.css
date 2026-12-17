@@ -1,0 +1,19 @@
+/* (1.59) The audit record's view (audit.js): Settings → Audit and Device info → Audit. Loaded with audit.js (index.html's
+   auditScript), so the first open stays small. */
+.audit-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; }
+.audit-filters select, .audit-filters input { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; }
+.audit-filters select { flex: 1 1 9rem; min-width: 0; }
+.audit-filters input { flex: 2 1 12rem; min-width: 0; }
+.audit-list > .audit-row { display: block; padding: 0; border-bottom: 1px solid var(--border); }
+.audit-list > .audit-row:last-child { border-bottom: 0; }
+.audit-line { display: flex; gap: 10px; align-items: flex-start; width: 100%; padding: 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.audit-line:hover, .audit-row.open > .audit-line { background: var(--surface-2); }
+.audit-line > .i { flex: none; margin-top: 2px; color: var(--muted); }
+.audit-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.audit-top { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+.audit-time { white-space: nowrap; }
+.audit-what { overflow-wrap: anywhere; }
+.audit-what.low { color: var(--warn); }
+.audit-details { padding: 4px 14px 12px 42px; }
+.audit-sub { margin-top: 8px; font-weight: 600; font-size: 0.8125rem; color: var(--muted); }
+.audit-text { max-height: 30vh; min-height: 0; }

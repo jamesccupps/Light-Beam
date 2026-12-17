@@ -1126,9 +1126,9 @@ back while it runs. Who may: a device that may control that PC (remote control's
 not the CLI or a Linux computer, of one of this Beam's Tailscale owners: `403 { reason }` as `POST /api/rc/sessions`,
 the Windows app's window with its device key), and only once "Allow commands too" is on at that PC (status `commands`,
 below; `can.commands`). The PC checks the asker again (its own remote control list, the Tailscale machine each device was
-pinned to) and may refuse. It runs as the PC's signed-in user, in a hidden window, never as administrator. Nothing is
-kept: the output goes to the sign-in that asked; the server's log says who ran one where and how it ended, never the
-command or its output.
+pinned to) and may refuse. It runs as the PC's signed-in user, in a hidden window, never as administrator. The output
+goes to the sign-in that asked; the server's log says who ran one where and how it ended, never the command or its
+output. **(1.59)** The audit record (below) keeps the command's text and what it printed.
 
 | Method & path | Result |
 |---|---|
@@ -1146,6 +1146,30 @@ user, platform } }`, `command-stop { id }`. From the PC: `POST /api/devices/me/c
 again is ignored), running?, out?, end?: { code, ms, stopped?, cut? }, error?, reason? }` → `{ stop }` (stop it now), or
 `404 { reason: "gone" }` (stopped, or Beam restarted: stop it). It posts at least every 30 s while one runs; 90 s of
 nothing ends it as `lost`.
+
+### The audit record (1.59)
+Feature `audit`. Everything done through Beam to the devices, kept a year in `data/audit` (in backups and exports): who
+did it (`by`: the device, or `{ name }` for the master key), from where (`from: { ip, node, user }`: the address, and the
+Tailscale machine and account behind it), to which device (`pc`), what (`what`: words; never a command's text, its
+output, a path or a file's name) and the details (`d`). Kinds: `command` (`run` with `d: { shell, as, chars, text }`,
+then `ended` with `d: { code, ms, stopped?, cut? } or { error, reason }` and `out: { bytes, sha256?, cut? }`), `control`
+(`start`, `ended`, `rdp`), `files` (`copy`, `open`, `put`, `mkdir`, `new`, `rename`, `delete`, `send`), `apps` (`add`,
+`change`, `remove`, `install`, `uninstall`), `power` (`restart`, `shutdown`, `signout`, `lock`, `cancel`, `wake`, `ring`,
+`ring-stop`), `collect` (the kind asked for, `beam-log`), `phone` (`reply`, `action`, `dismiss`), `access` (sign-ins
+approved or denied, trust, devices removed, work PCs, keys made or removed, the password, signing out the others),
+`settings` (`beam`, `device`), `switch` (`on`, `off`: a PC's own switches as it reports them, or turned off from
+another device), `beam` (`export`, `stop`, `release`). A command's output is kept as it comes (1 MB at most; outputs
+over 500 MB in all go, the oldest first: their entries stay).
+
+Each entry: `{ seq, at, kind, act, by?, from?, pc?, what, d?, ref? (the entry it ends), p, h }`: `h` is the SHA-256 of
+the entry's line before its `h`, `p` the entry before's `h`, so a line changed, taken out or put in breaks the chain.
+Read by a trusted sign-in made to last (never a session-only one, never a work PC: `403`), as the activity log.
+
+| Method & path | Result |
+|---|---|
+| `GET /api/audit?pc=&by=&kind=&q=&before=<seq>&since=<ms>&limit=` | `{ entries, more, kinds, seq }`: newest first (100 by default, 500 at most); `pc`/`by` a device id, `q` words anywhere in an entry (a command's text too), `before` for the next page. A `run` or `start` entry has its `ended` one in `end` when both are listed |
+| `GET /api/audit/{seq}/output` | a command's kept output (`text/plain; charset=utf-8`), or `404` (it printed nothing, or it was taken away as older) |
+| `GET /api/audit/verify` | `{ ok, checked, first?, last?, outputs, broken?: { month, line, seq?, why } }`: the whole chain, and each kept output against its entry's SHA-256 |
 
 ### Sites (1.31)
 Feature `sites`. The web pages the user's machines serve over Tailscale, in one list on every device (the web app's
@@ -1826,6 +1850,10 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   checked, a phone's app names left out), history (7 days, as `GET /api/devices/{id}/history`'s entries), up?, rc
   (session ids), link? (`<Beam>/#device=<id>`: its Device info), control? (`#remote=<id>` or `#vnc=<id>` when it allows
   control) }], sessions: [{ id, kind, host, viewer, state, since, liveSince? }] }`. Temporary sign-ins left out.
+  **(1.59)** Also `audit`: the audit record's entries of the last 24 hours for work PCs, newest first (500 at most),
+  who/what/when only: `[{ seq, at, kind, act, what, by: { id?, name, platform? }, from: { node?, user? }, pc: { id, name },
+  end?: { seq, at, what } }]` (never `d`: no command's text, output, path or address), and `auditSeq`, the newest entry's
+  seq (a seq that goes back means entries were taken off the end).
 - **The work agent** (`work-agent/`, `BeamWork.exe`, a Windows service): platform `work`, its device key and
   `X-Beam-Profile` like the Windows app's (key-bound: it may be the PC). Its status: `os`, `model`, `storage`, `battery`,
   `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`, (1.2) `hostname`; (1.2) its history

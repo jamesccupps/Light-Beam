@@ -109,6 +109,36 @@ export default function register(test) {
     eq(await page.evaluate(`deviceActions(deviceById('${otherId}')).map(a => a.label)`), [], 'no actions for a browser');
   });
 
+  test('audit (1.59): what was done shows in Device info → Audit and Settings → Audit; an entry opens to its details; Check the record says it’s whole', async ctx => {
+    const phone = app(ctx, 'Pixel');
+    await phone.me();
+    const stream = phone.stream();
+    ctx.defer(() => stream.close());
+    const page = await ctx.signedIn();
+    await page.waitFor(`deviceById('${phone.id}')?.online && deviceById('${phone.id}')?.can?.ring === true && serverHas('audit')`, 8000, 'phone online, the server has the audit record');
+    await page.evaluate(`openConv('${phone.id}')`);
+    await openThreadMenu(page);
+    await clickMenu(page, 'Ring');
+    assert(await until(ctx, () => stream.events.some(e => e.event === 'ring' && e.data.device === phone.id && !e.data.stop)), 'rang');
+    // Device info → Audit: that device's entries (audit.js loads now)
+    await openThreadMenu(page);
+    await clickMenu(page, 'Device info');
+    await page.waitFor(`$('#genDlg').open && $('#genDlg').dataset.device === '${phone.id}'`, 3000, 'device info');
+    await page.evaluate(`[...$$('#genFoot button')].find(b => b.textContent.trim() === 'Audit').click()`);
+    await page.waitFor(`$('#genDlg').classList.contains('audit-dlg') && $$('#genBody .audit-row').length === 1`, 8000, 'its audit: one entry');
+    const row = await page.evaluate(`$('#genBody .audit-row').textContent`);
+    assert(/→ Pixel/.test(row) && /rang it/.test(row), `the entry: ${row}`);
+    eq(await page.evaluate(`$('#genTitle').textContent`), 'Audit: Pixel', 'its title');
+    await page.evaluate(`$('#genBody .audit-line').click()`);
+    await page.waitFor(`$('#genBody .audit-details') && /Entry/.test($('#genBody .audit-details').textContent)`, 3000, 'its details');
+    // Settings → Audit, and the chain checked
+    await page.evaluate(`$('#genDlg').close(); openSettings('audit')`);
+    await page.waitFor(`$$('#settingsDlg .audit-row').length >= 1 && /rang it/.test($('#settingsDlg .audit-list').textContent)`, 8000, 'Settings → Audit lists it');
+    await page.waitFor(`getComputedStyle($('#settingsDlg .audit-filters')).display === 'flex'`, 5000, 'audit.css loaded with audit.js');
+    await page.evaluate(`[...$$('#settingsDlg button')].find(b => b.textContent.includes('Check the record')).click()`);
+    await page.waitFor(`[...$$('#settingsDlg .set-info')].some(x => /^Whole: \\d+ entr/.test(x.textContent))`, 8000, 'the record is whole');
+  });
+
   test('wake: an offline PC with a known network card can be woken (faked: no packets leave the test)', async ctx => {
     const pc = app(ctx, 'Work PC', 'windows');
     await pc.me();

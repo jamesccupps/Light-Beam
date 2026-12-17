@@ -12,6 +12,27 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.59.0 (2026-12-17): the audit record
+
+**Versions:** server 1.59.0; the Windows app 1.46.0, the Android app 1.30.0, the sign-in helper 1.0.1, the work agent
+1.8.1 and the `beam` command 1.10.0 unchanged (the record is kept by the server: every device's actions go through it).
+
+- **What was done, by whom, from where:** Beam keeps a record of everything done through it to your devices: commands
+  (the command as it was typed, and what it printed), remote control sessions (and signing in from afar), files put on,
+  opened, copied, renamed or deleted on a PC, apps installed or removed, restarts, shutdowns, locks, wakes and rings,
+  logs collected (also by Claude Code through the `beam` command), the phone's notifications answered from elsewhere,
+  sign-ins approved, devices trusted or removed, keys made, Beam's settings, and a PC's own switches turned on or off.
+  Each entry says which device did it, from which machine and Tailscale account, to which device, and when.
+- **Settings → Audit, and Device info → Audit:** newest first, by device, by kind, or by words (a command's text too);
+  open an entry for its details, a command's whole text and what it printed. Kept a year (a command's output up to
+  1 MB, outputs over 500 MB in all go first, the oldest first).
+- **It can't be changed quietly:** each entry is chained to the one before by its SHA-256 (and a command's end to its
+  output's), so an entry changed, taken out or put in later shows: "Check the record" goes through all of it and says
+  where. The record is in backups and exports.
+- **The monitor feed** (`GET /api/monitor`) has the last day's entries for work PCs: who did what and when, never a
+  command's text, its output or a path. API: `GET /api/audit`, `/api/audit/{seq}/output`, `/api/audit/verify`.
+- Beam's own log is as before: it never holds a command or what it printed.
+
 ## 1.58.0 (2026-12-16): the UPS HW Blackbox reads
 
 **Versions:** server 1.58.0; the Windows app 1.46.0; the Android app 1.30.0, the sign-in helper 1.0.1, the work agent

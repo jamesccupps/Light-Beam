@@ -807,8 +807,10 @@ const BUDGETS = [
   // work.js) to 195.6: raised on purpose to 205; loading the pages only when first opened is still the idea for later.
   // (1.51) the Building row's row and status in work.js (+~2 KB; its view, the #work summary and its Settings card are
   // building.js, loaded when first shown): 207.0 at 1.51, raised on purpose to 208. (1.52) files.js and files.css on demand
-  // too: 196.4, so back down to 200.
-  ['static', 'first open: compressed KB', r => r.static?.['sent KB (compressed)'], '<=', 200],
+  // too: 196.4, so back down to 200. (1.59) 200.6 already at 1.58 (1.53-1.58: Beam's own problems, health, the UPS row);
+  // 200.9 with 1.59's Settings page entry and Device info's Audit button (audit.js and audit.css load on demand): raised on
+  // purpose to 202. Loading settings.js's pages when first opened is still the idea for later.
+  ['static', 'first open: compressed KB', r => r.static?.['sent KB (compressed)'], '<=', 202],
   ['keepalive', 'connection reused after 30 s idle', r => (row(r.keepalive, 'idle before request', '30 s')?.['connection reused'] === 'yes' ? 1 : row(r.keepalive, 'idle before request', '30 s') ? 0 : undefined), '>=', 1],
 ];
 

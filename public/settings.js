@@ -23,6 +23,7 @@ const SETTINGS_PAGES = [
   { id: 'connections', title: 'Connections', icon: 'globe', group: 'all', when: () => serverHas('connections') }, // (1.17)
   { id: 'security', title: 'Security', icon: 'shield', group: 'beam' },
   { id: 'server', title: 'Server', icon: 'server', group: 'beam' },
+  { id: 'audit', title: 'Audit', icon: 'clock', group: 'beam', when: () => serverHas('audit') }, // (1.59: audit.js)
 ];
 const SETTINGS_GROUPS = { here: () => (HOST ? 'This PC' : 'This device'), all: () => 'All devices', beam: () => 'Your Beam' };
 const SETTINGS_OLD = { device: 'general', pc: 'general' }; // the sections before the remake (the tray's Settings asks for 'pc')
@@ -41,6 +42,7 @@ async function openSettings(section = null) {
   connState = null; // (1.17: so does Connections)
   setupView = null; // (1.20: and the setup check)
   appsState = null; // (1.21: and the apps)
+  if (typeof auditView === 'object') auditView.where = null; // (1.59: and the audit record)
   const dlg = $('#settingsDlg');
   renderSettings();
   if (!dlg.open) dlg.showModal();
@@ -152,7 +154,14 @@ const PAGE_BUILDERS = {
   general: () => pageGeneral(), look: () => pageLook(), receiving: () => pageReceiving(), sending: () => pageSending(), notifications: () => pageNotifications(),
   control: () => pageControl(), help: () => pageHelp(), devices: () => pageDevices(), apps: () => sectionApps(), alerts: () => sectionAlerts(),
   connections: () => sectionConnections(), security: () => sectionSecurity(), server: () => sectionServer(), work: () => pageWork(),
+  audit: () => (typeof auditPage === 'function' ? auditPage() : auditLoading()), // (1.59)
 };
+
+// (1.59) audit.js, loaded the first time the page is shown
+function auditLoading() {
+  lazyScript('auditScript', 'audit.js').then(() => { if ($('#settingsDlg').open && settingsSection === 'audit') renderSettings(); }, err => toast(friendlyError(err), { error: true }));
+  return card(null, cardInfo('Loading…'));
+}
 
 function settingsPageNode(p, { search = false } = {}) {
   return el('section', { class: 'set-page', id: `set-${p.id}`, 'aria-labelledby': `set-h-${p.id}` },

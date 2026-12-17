@@ -144,6 +144,13 @@
   command on one of your PCs from another device (Device info → Run a command) and see what it prints while it runs,
   with Stop and its exit code. Only for the devices that may control that PC, and only once "Allow commands too" is
   on at that PC; it runs as that PC's signed-in user, never as administrator.
+- **The audit record** (Beam 1.59): Settings → Audit (or a device's Device info → Audit) lists everything done through
+  Beam to your devices, newest first: who did it, from which machine and Tailscale account, to which device, what and
+  when. Commands are kept with their text and what they printed; remote control, files changed or opened on a PC, apps
+  installed, restarts and wakes, logs collected, sign-ins approved, keys and switches too. Filter by device, kind or
+  words; "Check the record" confirms nothing was changed, taken out or put in since it was written (each entry is
+  chained to the one before). Kept a year, in Beam's backups too; only your trusted devices signed in for good can read
+  it.
 - **Sites** (Beam 1.31, the Windows app 1.24, the Android app 1.17): the web pages your machines serve over Tailscale, in
   one list on every device (the globe at the top of the web app; Sites in the Android app's menu). Each PC's Beam app
   finds the pages that PC serves to your tailnet by itself (it asks only the ports web pages use); add others by

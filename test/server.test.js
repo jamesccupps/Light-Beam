@@ -10174,6 +10174,134 @@ test('1.58 the UPS HW Blackbox reads on a PC (Windows 1.46): in its status, chec
   }
 });
 
+test('1.59 the audit record: a command with its text and output (its end joined, the output’s SHA-256), remote control, a PC’s own switches, files, power; filters; only a trusted sign-in made to last reads it; the chain checks and finds a changed line; in exports; the hub’s feed gets who/what/when for work PCs only, never the text', async () => {
+  const t = await rcSetup('audit');
+  try {
+    const { s, laptop, status } = t;
+    const pc = { ...t.pc, 'X-Beam-App-Version': '1.40.0' };
+    const aud = (q = '', h = laptop) => s.req('GET', `/api/audit${q}`, { headers: h });
+    assert.ok((await s.req('GET', '/api/info', { headers: laptop })).json.features.includes('audit'));
+    // A PC's first report sets its switches: not recorded. Later ones that change them are, as the PC's own.
+    await status(pc, { remoteControl: true, locked: false, commands: true });
+    let r = await aud();
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.deepEqual([r.json.entries.length, r.json.more, r.json.seq], [0, false, 0]);
+    assert.ok(r.json.kinds.includes('command') && r.json.kinds.includes('files'));
+    await status(pc, { commands: false });
+    await status(pc, { commands: true });
+    r = await aud('?kind=switch');
+    assert.deepEqual(r.json.entries.map(e => [e.act, e.by.id, e.pc.id, e.d.switch]), [['on', 'rcdesk00001', 'rcdesk00001', 'commands'], ['off', 'rcdesk00001', 'rcdesk00001', 'commands']]);
+    assert.match(r.json.entries[1].what, /turned off commands \(at the PC\)/);
+    // A command: the text as sent, what it printed as it came, the end.
+    const pcEv = await openEvents(s.port, pc, '/api/events?mode=background');
+    await pcEv.wait('hello');
+    const secret = 'Set-Secret -Value "hunter2-not-real"';
+    const run = await openCommand(s.port, laptop, '/api/devices/rcdesk00001/commands', { shell: 'powershell', command: `Get-Date\r\n${secret}` });
+    const id = (await run.wait('start')).data.id;
+    await pcEv.wait('command-run', d => d.id === id, 1500);
+    const out = body => s.req('POST', '/api/devices/me/commands', { headers: json(pc), body: JSON.stringify(body) });
+    await out({ id, seq: 1, running: true });
+    await out({ id, seq: 2, out: [{ s: 'o', t: 'Thursday, 17 December\r\n' }, { s: 'e', t: 'Set-Secret: not recognized ü\r\n' }] });
+    await out({ id, seq: 3, end: { code: 1, ms: 950 } });
+    await waitFor(() => run.ended, 2000);
+    const printed = 'Thursday, 17 December\r\nSet-Secret: not recognized ü\r\n';
+    let cmd;
+    await waitFor(async () => { cmd = (await aud('?kind=command')).json.entries; return cmd.length === 1 && cmd[0].end; }, 3000);
+    const [c] = cmd;
+    assert.deepEqual([c.kind, c.act, c.by.id, c.by.name, c.pc.id, c.pc.name], ['command', 'run', 'rclaptop001', 'Robin Laptop', 'rcdesk00001', 'Desktop']);
+    assert.equal(c.what, 'ran a PowerShell command as the signed-in user');
+    assert.ok(!/hunter2|Get-Date/.test(c.what), 'what never has the text');
+    assert.deepEqual(c.d, { shell: 'powershell', as: 'user', chars: `Get-Date\n${secret}`.length, text: `Get-Date\n${secret}` });
+    assert.deepEqual(c.from, { ip: RC_NET.laptop.ip4, node: 'robin-laptop', user: RC_USER });
+    assert.match(c.h, /^[a-f0-9]{64}$/);
+    assert.equal(c.end.ref, c.seq);
+    assert.match(c.end.what, /^the command ended \(exit code 1, [\d.]+ s\)$/);
+    const sha = crypto.createHash('sha256').update(Buffer.from(printed, 'utf8')).digest('hex');
+    assert.deepEqual(c.end.d, { code: 1, ms: 950, out: { bytes: Buffer.byteLength(printed), sha256: sha } });
+    r = await s.req('GET', `/api/audit/${c.seq}/output`, { headers: laptop });
+    assert.equal(r.status, 200);
+    assert.match(r.headers['content-type'], /^text\/plain; charset=utf-8/);
+    assert.equal(r.body, printed);
+    assert.equal((await s.req('GET', `/api/audit/${c.end.seq}/output`, { headers: laptop })).status, 404, 'only a command’s own entry');
+    assert.equal((await s.req('GET', '/api/audit/999/output', { headers: laptop })).status, 404);
+    // The words find it (its text too); filters.
+    assert.equal((await aud('?q=hunter2')).json.entries.length, 1);
+    assert.equal((await aud('?q=nothing-like-it')).json.entries.length, 0);
+    assert.equal((await aud('?pc=rcphone0001')).json.entries.length, 0);
+    assert.ok((await aud('?pc=rcdesk00001')).json.entries.length >= 3);
+    // Remote control: asked, and its end (by whom, why).
+    r = await t.start(laptop);
+    assert.equal(r.status, 201, r.body);
+    assert.equal((await t.rc('POST', `sessions/${r.json.id}/end`, laptop, {})).status, 204);
+    let ctl;
+    await waitFor(async () => { ctl = (await aud('?kind=control')).json.entries; return ctl.length === 1 && ctl[0].end; }, 3000);
+    assert.deepEqual([ctl[0].act, ctl[0].what, ctl[0].d.kind, ctl[0].end.by.id, ctl[0].end.d.reason, ctl[0].end.d.live], ['start', 'asked to control it', 'view', 'rclaptop001', 'stopped', false]);
+    // Ringing (any device), and a sign-in that may not read it.
+    assert.equal((await s.req('POST', '/api/devices/rcphone0001/ring', { headers: json(laptop), body: '{}' })).status, 202);
+    assert.match((await aud('?kind=power')).json.entries[0].what, /^rang it/);
+    assert.equal((await s.req('GET', '/api/audit')).status, 401);
+    assert.equal((await s.req('GET', '/api/audit/verify')).status, 401);
+    // The chain checks; a line changed on disk doesn't, and says where.
+    r = await s.req('GET', '/api/audit/verify', { headers: laptop });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true, r.body);
+    assert.ok(r.json.checked >= 6 && r.json.outputs === 1, r.body);
+    const dir = path.join(s.data, 'audit');
+    const month = fs.readdirSync(dir).find(f => /^\d{4}-\d{2}\.jsonl$/.test(f));
+    const file = path.join(dir, month);
+    const before = fs.readFileSync(file, 'utf8');
+    assert.ok(before.includes('hunter2-not-real'), 'the record keeps the text');
+    assert.equal(fs.readFileSync(path.join(dir, 'output', `${c.seq}.txt`), 'utf8'), printed);
+    fs.writeFileSync(file, before.replace('hunter2-not-real', 'hunter3-not-real'));
+    r = await s.req('GET', '/api/audit/verify', { headers: laptop });
+    assert.equal(r.json.ok, false);
+    assert.match(r.json.broken.why, /changed after it was written/);
+    assert.equal(r.json.broken.month, month.slice(0, 7));
+    fs.writeFileSync(file, before);
+    fs.appendFileSync(path.join(dir, 'output', `${c.seq}.txt`), 'x');
+    assert.match((await s.req('GET', '/api/audit/verify', { headers: laptop })).json.broken.why, new RegExp(`output of entry ${c.seq} was changed`));
+    fs.writeFileSync(path.join(dir, 'output', `${c.seq}.txt`), printed);
+    assert.equal((await s.req('GET', '/api/audit/verify', { headers: laptop })).json.ok, true);
+    // In an export (the master key), the months and the outputs.
+    r = await s.req('GET', '/api/admin/export', { headers: { Authorization: `Bearer ${t.K}` }, raw: true });
+    assert.equal(r.status, 200);
+    const tarText = zlib.gunzipSync(r.body).toString('latin1');
+    assert.ok(tarText.includes(`audit/${month}`) && tarText.includes(`audit/output/${c.seq}.txt`), 'the audit record is in the export');
+    // The hub's feed: only work PCs' entries, who/what/when, never the details.
+    r = await post(s, '/api/work/feeds', { name: 'Site Hub' }, laptop);
+    assert.equal(r.status, 201, r.body);
+    const feedKey = r.json.key;
+    const feed = async () => (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${feedKey}` } })).json;
+    let f = await feed();
+    assert.deepEqual(f.audit, [], 'Desktop isn’t a work PC');
+    assert.equal(f.auditSeq, (await aud()).json.seq);
+    assert.equal((await s.req('PUT', '/api/devices/rcdesk00001/work', { headers: json(laptop), body: JSON.stringify({ work: true }) })).status, 200);
+    f = await feed();
+    const cmdFeed = f.audit.find(e => e.kind === 'command');
+    assert.ok(cmdFeed, JSON.stringify(f.audit).slice(0, 300));
+    assert.deepEqual(Object.keys(cmdFeed).sort(), ['act', 'at', 'by', 'end', 'from', 'kind', 'pc', 'seq', 'what']);
+    assert.deepEqual(cmdFeed.from, { node: 'robin-laptop', user: RC_USER });
+    assert.deepEqual(cmdFeed.pc, { id: 'rcdesk00001', name: 'Desktop' });
+    assert.match(cmdFeed.end.what, /exit code 1/);
+    assert.ok(f.audit.some(e => e.kind === 'access' && e.act === 'work'), 'made a work PC');
+    assert.ok(!f.audit.some(e => e.pc.id !== 'rcdesk00001'), 'only work PCs');
+    const feedText = JSON.stringify(f.audit);
+    assert.ok(!/hunter2|Get-Date|Thursday|not recognized|"d":|"ip":/.test(feedText), 'never a command’s text, output or details');
+    // The activity log stays as it was: never the command or its output.
+    assert.ok(!/hunter2|Get-Date|Thursday|not recognized/.test(s.out));
+    // A restart picks the chain up where it was.
+    const last = (await aud()).json.seq;
+    pcEv.close();
+    await s.stop();
+    t.s = await startServer('audit', 8791, { env: t.env, keep: true });
+    assert.equal((await t.s.req('POST', '/api/devices/rcphone0001/ring', { headers: json(laptop), body: JSON.stringify({ stop: true }) })).status, 202);
+    const after = (await t.s.req('GET', '/api/audit', { headers: laptop })).json.entries[0];
+    assert.deepEqual([after.seq, after.kind, after.act, after.what], [last + 1, 'power', 'ring-stop', 'stopped it ringing']);
+    assert.equal((await t.s.req('GET', '/api/audit/verify', { headers: laptop })).json.ok, true);
+  } finally { await t.stop(); }
+});
+
 test('1.56.1 the hosts file without Tailscale’s own entries (the work agent 1.8.1, Windows 1.44.1): how many were left out kept, a bad count dropped', async () => {
   const s = await startServer('hosts1561', 8793);
   try {

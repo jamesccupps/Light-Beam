@@ -35,6 +35,7 @@ const sitesLib = require('./lib/sites'); // (1.31)
 const weatherLib = require('./lib/weather'); // (1.36)
 const buildingLib = require('./lib/building'); // (1.51)
 const problemsLib = require('./lib/problems'); // (1.53) Beam's own problems
+const auditLib = require('./lib/audit'); // (1.59) the audit record
 const { thumbDims } = require('./lib/imagesize'); // (1.34.1: shared with Beam Family)
 const inboxLib = require('./lib/inbox'); // (1.33) what apps post to the alerts inbox
 const ws = require('./lib/websocket');
@@ -453,10 +454,11 @@ const persistApps = jsonWriter(FILE.apps, () => apps, { log });
 const persistSites = jsonWriter(FILE.sites, () => sites, { log });
 const persistInbox = jsonWriter(FILE.inbox, () => inbox, { log, delay: FAST_TIMEOUTS ? 100 : 1000 }); // (1.33)
 const persistProblems = jsonWriter(FILE.problems, () => problems, { log, delay: FAST_TIMEOUTS ? 100 : 5000 }); // (1.53)
+const audit = auditLib.createAudit({ dir: path.join(DATA_DIR, 'audit'), log, now }); // (1.59) data/audit (see "the audit record")
 const WRITERS = [persist, persistDevices, persistAliases, persistTokens, persistRead, persistSettings, persistPassword, persistAlerts, persistHistory, persistApps, persistSites, persistInbox, persistProblems];
 
 function flushAll(timeoutMs = 5000) {
-  return Promise.race([Promise.all(WRITERS.map(w => w.flush())), sleep(timeoutMs)]);
+  return Promise.race([Promise.all([...WRITERS.map(w => w.flush()), audit.flush()]), sleep(timeoutMs)]);
 }
 
 // Waits until the items are on disk: a create or deletion is answered only then. At most 5 s: a disk that keeps
@@ -695,6 +697,7 @@ function openData() {
   inbox = loadState(FILE.inbox, { fallback: { senders: [], alerts: [], read: {} }, validate: validateInbox, log }).value; // (1.33)
   problems = loadState(FILE.problems, { fallback: { devices: {}, server: problemsLib.emptyEntry() }, validate: v => problemsLib.validate(v, id => DEVICE_ID.test(id)), log }).value; // (1.53)
   problemsLoaded = true;
+  try { audit.init(); } catch (err) { log.error(`Audit: couldn't read the audit record in ${audit.dir}: ${err.message}`); } // (1.59)
   indexInbox();
   grandfatherTrust(); // (1.25)
   indexTokens();
@@ -2047,6 +2050,7 @@ async function putDeviceWork(req, res, [id], url) {
     for (const c of clients) if (c.deviceId === d.id) { c.work = body.work; if (body.work) c.trusted = false; }
     if (body.work) for (const x of [...rcSessions.values()]) if (x.viewer === d.id) endRcSession(x, 'revoked', me);
     setWork(d, body.work, nameOf(me) || 'a device');
+    record('access', body.work ? 'work' : 'work-off', { req, url, by: me, pc: d.id, what: body.work ? 'made it a work PC' : 'made it one of your own PCs again (not a work PC)' }); // (1.59)
   }
   send(res, 200, { work: body.work });
 }
@@ -2110,6 +2114,7 @@ async function postWorkEnroll(req, res, _m, url) {
   settings.workEnroll = [...list, e];
   persistSettings();
   log.info(`${e.by || 'A device'} made a work enrollment key (${max} PC${max === 1 ? '' : 's'}, ${days} day${days === 1 ? '' : 's'}${e.anyMachine ? ', any machine' : `, ${workTag()} machines only`})`);
+  record('access', 'enroll-key', { req, url, what: `made a work enrollment key (${max} PC${max === 1 ? '' : 's'}, ${days} day${days === 1 ? '' : 's'}${e.anyMachine ? ', any machine' : ''})`, d: { max, days, anyMachine: Boolean(e.anyMachine) } }); // (1.59)
   send(res, 201, { key, ...publicEnroll(e) });
 }
 
@@ -2121,6 +2126,7 @@ function deleteWorkEnroll(req, res, [id], url) {
   if (settings.workEnroll.length !== before) {
     persistSettings();
     log.info(`${nameOf(deviceIdOf(req, url)) || 'A device'} removed a work enrollment key`);
+  record('access', 'enroll-key-off', { req, url, what: 'removed a work enrollment key' }); // (1.59)
   }
   send(res, 204);
 }
@@ -2152,6 +2158,7 @@ async function postMonitorFeed(req, res, _m, url) {
   settings.monitorKeys = [...list, f];
   persistSettings();
   log.info(`${f.by || 'A device'} made a monitor feed key (${name})`);
+  record('access', 'feed-key', { req, url, what: `made a monitor feed key (${name})`, d: { name, id: f.id } }); // (1.59)
   send(res, 201, { key, ...publicFeed(f) }, { 'Cache-Control': 'no-store' });
 }
 
@@ -2163,6 +2170,7 @@ function deleteMonitorFeed(req, res, [id], url) {
     settings.monitorKeys = settings.monitorKeys.filter(x => x !== f);
     persistSettings();
     log.info(`${nameOf(deviceIdOf(req, url)) || 'A device'} removed the monitor feed key ${f.name}`);
+    record('access', 'feed-key-off', { req, url, what: `removed the monitor feed key ${f.name}`, d: { name: f.name, id: f.id } }); // (1.59)
   }
   send(res, 204);
 }
@@ -2229,7 +2237,9 @@ async function handleMonitor(req, res) {
   const base = await publicBase().catch(() => null);
   const sessions = [...rcSessions.values()].map(s => ({ id: s.id, kind: s.kind, host: s.host, viewer: s.viewer, state: s.state, since: s.since, ...(s.liveSince && { liveSince: s.liveSince }) }));
   const list = Object.values(devices).filter(d => !d.temporary).sort((a, b) => a.name.localeCompare(b.name));
-  reply(200, { at: now(), version: VERSION, devices: list.map(d => feedDevice(d, sessions, base)), sessions });
+  // (1.59) the audit record's last day for work PCs: who did what, when (never a command's text, its output or a path)
+  const auditFeed = await auditForFeed().catch(err => { log.error(`Audit: the feed's part couldn't be read: ${err.message}`); return []; });
+  reply(200, { at: now(), version: VERSION, devices: list.map(d => feedDevice(d, sessions, base)), sessions, audit: auditFeed, auditSeq: audit.stats().seq });
 }
 
 // ---------------------------------------------------------------- power (1.46, the work agent)
@@ -2258,6 +2268,7 @@ async function powerDevice(req, res, [id], url) {
   const data = { id: crypto.randomBytes(8).toString('hex'), action, delay, by: nameOf(me) || 'one of your devices', ...(body.message && { message: statusText(body.message).slice(0, 400) }) };
   sendToPc(pc.id, 'power', data);
   log.info(`${whoName(me)} asked ${pc.name} to ${POWER_ACTIONS[action]}${action === 'restart' || action === 'shutdown' ? ` in ${delay} s` : ''}`);
+  record('power', action, { req, url, by: me, pc: pc.id, what: `asked it to ${action === 'cancel' ? 'cancel its restart or shutdown' : POWER_ACTIONS[action]}${action === 'restart' || action === 'shutdown' ? ` in ${delay} s` : ''}`, d: { action, delay, ...(data.message && { message: data.message }) } }); // (1.59)
   send(res, 202, { action, delay });
 }
 
@@ -2706,6 +2717,7 @@ async function putBuilding(req, res, _m, url) {
   persistSettings();
   buildingCache = { url: feed, print: buildingPrint(key), at: now(), status, statusAt: now(), error: null };
   log.info(`${whoName(who, 'A device')} connected the Building row to ${status.hub || 'a hub'}`);
+  record('access', 'building', { req, url, what: `connected the Building row to ${status.hub || 'a hub'}` }); // (1.59)
   buildingChanged();
   send(res, 200, buildingAnswer(settings.building, buildingCache));
 }
@@ -2719,6 +2731,7 @@ async function deleteBuilding(req, res, _m, url) {
     persistSettings();
     buildingCache = null;
     log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''), 'A device')} disconnected the Building row`);
+  record('access', 'building-off', { req, url, what: 'disconnected the Building row' }); // (1.59)
     buildingChanged();
   }
   send(res, 204);
@@ -3674,6 +3687,12 @@ async function putStatus(req, res, _m, url) {
   if (changes.remoteControl === true && !device.rcMachine) await rcBind(device, req, url);
   else if (device.platform === 'work' && !device.rcMachine) await rcBind(device, req, url); // (1.46) the work agent: from its first report
   if (changes.remoteControl !== undefined) rcSwitchReported(device, allowed);
+  if (!first) { // (1.59) a PC's own switches, as it reports them
+    const flip = (key, was, on, off) => { if (changes[key] !== undefined && (changes[key] === true) !== was) record('switch', changes[key] === true ? 'on' : 'off', { req, url, by: device.id, pc: device.id, what: changes[key] === true ? on : off, d: { switch: key } }); };
+    flip('remoteControl', allowed, 'allowed remote control (at the PC)', 'turned off remote control (at the PC)');
+    if (device.platform !== 'work') flip('commands', commandsWere, 'allowed commands (at the PC)', 'turned off commands (at the PC)');
+    flip('collect', collectWas, 'let approved devices collect its logs (at the PC)', 'stopped letting devices collect its logs (at the PC)');
+  }
   if (changes.commands !== undefined && (changes.commands === true) !== commandsWere) { // (1.32)
     log.info(`${device.name} ${changes.commands === true ? 'runs commands from the devices that may control it now' : 'no longer runs commands'}`);
     if (changes.commands !== true) cmdStopOf(r => r.pc === device.id, `Commands were turned off on ${device.name}`, 'off');
@@ -3795,6 +3814,7 @@ async function ringDevice(req, res, [id], url) {
   const online = isOnline(target.id);
   broadcast('ring', { device: target.id, by, from: me || null, stop, at: now() });
   log.info(stop ? `${by} stopped ${target.name} ringing` : `${by} rang ${target.name}${online ? '' : ' (it is offline, so it won\u2019t hear it)'}`);
+  record('power', stop ? 'ring-stop' : 'ring', { req, url, pc: target.id, what: stop ? 'stopped it ringing' : `rang it${online ? '' : ' (it was offline)'}` }); // (1.59)
   send(res, 202, { online });
 }
 
@@ -3894,6 +3914,7 @@ async function wakeDevice(req, res, [id], url) {
   const sent = await sendMagicPackets(macs);
   const through = relays.length ? `; also through ${relays.map(r => r.device.name).join(', ')}` : '';
   log.info(`${by} sent Wake-on-LAN to ${target.name} (${macs.length} network adapter${macs.length > 1 ? 's' : ''}, ${sent} packets${through})`);
+  record('power', 'wake', { req, url, pc: target.id, what: 'woke it (Wake-on-LAN)', d: { adapters: macs.length, packets: sent, relays: relays.map(r => r.device.name) } }); // (1.59)
   send(res, 200, { sent, macs: macs.length, relays: relays.map(r => r.device.name) });
 }
 
@@ -3911,6 +3932,7 @@ function remoteDesktopFile(req, res, [id], url) {
     'autoreconnection enabled:i:1', 'dynamic resolution:i:1', 'smart sizing:i:0',
     'networkautodetect:i:1', 'bandwidthautodetect:i:1', 'connection type:i:7', 'redirectclipboard:i:1', ''].join('\r\n');
   log.info(`${whoName(deviceIdOf(req, url), 'A browser')} opened Remote Desktop to ${target.name} (${host})`);
+  record('control', 'rdp', { req, url, pc: target.id, what: 'opened Remote Desktop to it (its .rdp file)', d: { host } }); // (1.59)
   send(res, 200, body, {
     'Content-Type': 'application/x-rdp',
     'Content-Disposition': contentDisposition('attachment', sanitizeName(`${target.name}.rdp`)),
@@ -4797,6 +4819,7 @@ async function askDeviceLog(req, res, [id], url) {
   logAsks.delete(askId);
   if (!got) throw httpError(409, `${target.name} didn’t send its log in time`);
   log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''), 'A browser')} got ${target.name}'s Beam log (${formatSize(got.size)})`);
+  record('collect', 'beam-log', { req, url, pc: target.id, what: 'read its Beam log', d: { size: got.size } }); // (1.59)
   send(res, 200, got, { 'Cache-Control': 'no-store' });
 }
 
@@ -5029,15 +5052,19 @@ async function askCollect(req, res, [id], url) {
   });
   collectAsks.delete(askId);
   const who = whoName(me, 'A browser');
+  const audited = (words, extra) => record('collect', what, { req, url, by: me, pc: target.id, what: words, d: { what, params, ...extra } }); // (1.59)
   if (!got) {
     log.info(`${who} asked ${target.name} for ${what}: no answer in time`);
+    audited(`asked it for ${what}: no answer in time`, { answered: false });
     throw httpError(409, `${target.name} didn’t answer in time`, { reason: 'no-answer' });
   }
   if (got.error) {
     log.info(`${who} asked ${target.name} for ${what}: not given (${got.reason})`);
+    audited(`asked it for ${what}: not given (${got.reason})`, { refused: got.reason });
     throw httpError(409, `${target.name}: ${got.error}`, { reason: got.reason });
   }
   log.info(`${who} collected ${what} from ${target.name} (${formatSize(got.size)})`);
+  audited(`collected ${what} from it`, { size: got.size });
   send(res, 200, { ...got.data, what, pc: { id: target.id, name: target.name }, at: now() }, { 'Cache-Control': 'no-store' });
 }
 
@@ -5215,6 +5242,16 @@ function cmdEnd(run, end) {
   log.info(end.error ? `A command from ${whoName(run.by)} on ${pc} ended without running to its end: ${end.error}`
     : `A command from ${whoName(run.by)} on ${pc} ${end.stopped ? 'was stopped' : 'ended'} (exit code ${end.code ?? 'unknown'}, ${secs} s, ${formatSize(run.outChars)} of output${end.cut ? ', cut' : ''})`);
   setTimeout(() => cmdRuns.delete(run.id), CMD_KEEP_MS).unref();
+  if (run.audit) { // (1.59) the end, with the kept output's size and SHA-256
+    const writer = run.auditOut;
+    run.auditOut = null;
+    const start = run.audit;
+    (writer ? writer.end() : Promise.resolve({ bytes: 0 })).then(out => record('command', 'ended', {
+      by: run.by, pc: run.pc, ref: start.seq,
+      what: end.error ? `the command didn’t run to its end (${end.reason || 'refused'})` : `the command ${end.stopped ? 'was stopped' : 'ended'} (exit code ${end.code ?? 'unknown'}, ${secs} s)`,
+      d: { ...(end.error ? { error: end.error, reason: end.reason || null } : { code: end.code ?? null, ms: end.ms ?? null, ...(end.stopped && { stopped: true }), ...(end.cut && { cut: true }) }), out },
+    }));
+  }
 }
 
 // Stops (and ends here at once) the commands that match: their device removed or signed out, its trust taken away,
@@ -5294,6 +5331,14 @@ async function runCommand(req, res, [id], url) {
   cmdHeard(run);
   sendToPc(pc.id, 'command-run', request);
   log.info(`${whoName(me)} runs a ${CMD_SHELLS[body.shell]} command on ${pc.name} (from ${you.node || 'a Tailscale machine'}, ${request.viewer.ip}${you.user ? `, ${you.user}` : ''})`);
+  // (1.59) the audit record: the command as it was sent, and what it prints as it comes
+  const as = pc.platform === 'work' ? (request.as === 'user' ? 'user' : 'system') : 'user';
+  run.audit = record('command', 'run', {
+    req, url, by: me, pc: pc.id,
+    what: `ran a ${CMD_SHELLS[body.shell]} command ${as === 'system' ? 'as SYSTEM' : 'as the signed-in user'}`,
+    d: { shell: body.shell, as, chars: command.length, text: command },
+  });
+  if (run.audit) run.auditOut = audit.output(run.audit.seq);
 }
 
 // GET /api/commands/{run}?from=<seq>: the same sign-in watches its command again (its connection dropped), from the
@@ -5363,6 +5408,7 @@ async function postCommandOutput(req, res, _m, url) {
   }
   if (out.length) {
     for (const part of out) run.outChars += part.t.length;
+    if (run.auditOut) for (const part of out) run.auditOut.write(part.t); // (1.59)
     cmdEmit(run, 'out', { out });
   }
   if (end) {
@@ -5649,6 +5695,7 @@ async function addInboxSender(req, res, _m, url) {
   persistInbox();
   inboxChanged();
   log.info(`${whoName(me, 'A browser')} added ${name} to the apps that send alerts`);
+  record('access', 'alert-key', { req, url, by: me, what: `added ${name} to the apps that send alerts (a new key)`, d: { app: name } }); // (1.59)
   send(res, 201, { sender: senderPublic(sender), key, ...(await inboxAddresses(key)) }, { 'Cache-Control': 'no-store' });
 }
 
@@ -5696,6 +5743,7 @@ async function newInboxSenderKey(req, res, [id], url) {
   indexInbox();
   persistInbox();
   log.info(`${whoName(me, 'A browser')} made a new key for ${s.name} (the old one stops working)`);
+  record('access', 'alert-key', { req, url, by: me, what: `made a new alerts key for ${s.name}`, d: { app: s.name } }); // (1.59)
   send(res, 200, { sender: senderPublic(s), key, ...(await inboxAddresses(key)) }, { 'Cache-Control': 'no-store' });
 }
 
@@ -5709,6 +5757,7 @@ function deleteInboxSender(req, res, [id], url) {
   persistInbox();
   inboxChanged();
   log.info(`${whoName(me, 'A browser')} removed ${s.name} from the apps that send alerts`);
+  record('access', 'alert-key-off', { req, url, by: me, what: `removed ${s.name} from the apps that send alerts`, d: { app: s.name } }); // (1.59)
   send(res, 204);
 }
 
@@ -5885,6 +5934,7 @@ async function askDeviceFilesCopy(req, res, [id], url) {
   const { target, by, got } = await askFiles(req, url, id, 'files-copy', { share, path, names });
   const sending = got.sending || 0;
   log.info(`${nameOf(by)} asked ${target.name} for ${sending} file${sending === 1 ? '' : 's'} from a shared folder`);
+  record('files', 'copy', { req, url, by, pc: target.id, what: `copied ${sending} file${sending === 1 ? '' : 's'} from it to the device that asked`, d: { share, path, names, sending } }); // (1.59)
   send(res, 200, { sending, skipped: got.skipped || [] });
 }
 
@@ -5917,8 +5967,9 @@ async function askDeviceFilePreview(req, res, [id], url) {
   const body = await filesBody(req, ['share', 'path', 'name']);
   const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path);
   const [name] = sharesLib.namesOf(typeof body.name === 'string' ? [body.name] : null, 1);
-  const { got } = await askFiles(req, url, id, 'files-preview', { share, path, name }, { more: true, wait: FILES_PREVIEW_MS });
+  const { target, by, got } = await askFiles(req, url, id, 'files-preview', { share, path, name }, { more: true, wait: FILES_PREVIEW_MS });
   if (!got.data) throw httpError(409, 'The PC sent no preview');
+  auditOpened(req, url, by, target, share, path, name, 'a preview'); // (1.59)
   send(res, 200, Buffer.from(got.data, 'base64'), {
     'Content-Type': got.type, 'X-Beam-Preview': got.kind, 'X-Beam-Size': String(got.size || 0), ...(got.truncated && { 'X-Beam-Truncated': '1' }),
   });
@@ -5960,6 +6011,7 @@ async function askDeviceFilesPut(req, res, [id], url) {
   }
   const { got } = await askFiles(req, url, id, 'files-put', { share, path, items: body.items }, { wait: 10 * 60e3 });
   log.info(`${whoName(me)} put ${got.saved || 0} file${got.saved === 1 ? '' : 's'} on ${target.name}`);
+  record('files', 'put', { req, url, by: me, pc: target.id, what: `put ${got.saved || 0} file${got.saved === 1 ? '' : 's'} on it`, d: { share, path, names: body.items.map(i => findItem(i)?.name || i), saved: got.saved || 0, skipped: (got.skipped || []).length } }); // (1.59)
   send(res, 200, { saved: got.saved || 0, skipped: got.skipped || [] });
 }
 
@@ -5970,6 +6022,7 @@ async function askDeviceFilesMake(req, res, [id, what], url) {
   const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path), name = sharesLib.newNameOf(body.name);
   await askFiles(req, url, id, what === 'mkdir' ? 'files-mkdir' : 'files-new', { share, path, name });
   log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} made a new ${what === 'mkdir' ? 'folder' : 'file'} on ${target.name}`);
+  record('files', what === 'mkdir' ? 'mkdir' : 'new', { req, url, pc: target.id, what: `made a new ${what === 'mkdir' ? 'folder' : 'file'} on it`, d: { share, path, name } }); // (1.59)
   send(res, 200, { name });
 }
 
@@ -5982,6 +6035,7 @@ async function askDeviceFilesRename(req, res, [id], url) {
   const to = sharesLib.newNameOf(body.to);
   await askFiles(req, url, id, 'files-rename', { share, path, name, to });
   log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} renamed a file on ${target.name}`);
+  record('files', 'rename', { req, url, pc: target.id, what: 'renamed a file or folder on it', d: { share, path, name, to } }); // (1.59)
   send(res, 200, { name: to });
 }
 
@@ -5992,6 +6046,7 @@ async function askDeviceFilesDelete(req, res, [id], url) {
   const share = sharesLib.shareOf(body.share, true), path = sharesLib.pathOf(body.path), names = sharesLib.namesOf(body.names);
   const { got } = await askFiles(req, url, id, 'files-delete', { share, path, names }, { wait: 60e3 });
   log.info(`${whoName(resolveAlias(deviceIdOf(req, url) || ''))} put ${got.saved || 0} item${got.saved === 1 ? '' : 's'} of ${target.name} in its Recycle Bin`);
+  record('files', 'delete', { req, url, pc: target.id, what: `put ${got.saved || 0} item${got.saved === 1 ? '' : 's'} in its Recycle Bin`, d: { share, path, names, deleted: got.saved || 0, skipped: (got.skipped || []).length } }); // (1.59)
   send(res, 200, { deleted: got.saved || 0, skipped: got.skipped || [] });
 }
 
@@ -6036,6 +6091,7 @@ async function streamDeviceFile(req, res, [id], url) {
     ...(type !== 'application/pdf' && { 'Content-Security-Policy': STREAM_CSP }), // (Chrome shows no sandboxed PDF)
   };
   logOnce(`stream ${by} ${target.id}`, `${nameOf(by)} opened a file on ${target.name} (a preview, a video or music)`, n => `${nameOf(by)} read ${n} more pieces of files on ${target.name}`);
+  auditOpened(req, url, by, target, share, path, name, 'opened'); // (1.59)
   const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || '').trim());
   if (m) {
     const start = Number(m[1]);
@@ -6060,6 +6116,17 @@ async function streamDeviceFile(req, res, [id], url) {
     try { got = await ask(at, FILES_RANGE_CHUNK); } catch { res.destroy(); return; }
   }
   res.end();
+}
+
+// (1.59) A file looked at or opened on a PC, in the audit record once per device, file and 10 minutes (a video asks for
+// many pieces, a picture's preview again on each look).
+const auditOpenedAt = new Map();
+function auditOpened(req, url, by, target, share, path, name, how) {
+  const key = `${by}|${target.id}|${share}|${path}|${name}`;
+  if (now() - (auditOpenedAt.get(key) || 0) < 10 * 60e3) return;
+  auditOpenedAt.set(key, now());
+  if (auditOpenedAt.size > 2000) for (const [k, t] of auditOpenedAt) if (now() - t > 10 * 60e3) auditOpenedAt.delete(k);
+  record('files', 'open', { req, url, by, pc: target.id, what: how === 'a preview' ? 'looked at a file (a preview)' : 'opened a file (read it)', d: { share, path, name } });
 }
 
 // POST /api/devices/me/files/range?id=<ask>: a PC's bytes for one of those (raw, 4 MB at most; X-Beam-Size).
@@ -6117,6 +6184,7 @@ async function askDeviceFilesSend(req, res, [id], url) {
     ({ got } = await askFiles(req, url, id, 'files-copy', { share, path, names, dest: { device: target.id, ticket } }));
   } catch (err) { filesTickets.delete(ticket); throw err; }
   log.info(`${nameOf(me)} copies ${got.sending || 0} item${got.sending === 1 ? '' : 's'} from ${source.name} to ${target.name}`);
+  record('files', 'send', { req, url, by: me, pc: source.id, what: `copied ${got.sending || 0} item${got.sending === 1 ? '' : 's'} from it to ${target.name}`, d: { share, path, names, to: { id: target.id, name: target.name, share: toShare, path: toPath } } }); // (1.59)
   send(res, 200, { sending: got.sending || 0, skipped: got.skipped || [], ticket });
 }
 
@@ -6430,6 +6498,7 @@ async function addApp(req, res, _m, url) {
   apps.push(app);
   persistApps();
   log.info(`${whoName(me, 'A device')} added the app ${app.name} (${app.kind === 'github' ? `GitHub ${app.source}` : `winget ${app.source}`})`);
+  record('apps', 'add', { req, url, by: me, what: `added the app ${app.name} to Beam`, d: { app: app.name, kind: app.kind, source: app.source } }); // (1.59)
   broadcastApps();
   if (app.kind === 'github') fetchGithubApp(app);
   send(res, 201, { app: publicApp(app) });
@@ -6457,6 +6526,7 @@ async function putAppFile(req, res, _m, url) {
   if (!existing) apps.push(app);
   persistApps();
   log.info(`${whoName(me, 'A device')} ${existing ? 'sent a new version of' : 'added'} the app ${app.name}${version ? ` ${version}` : ''} (${name}, ${formatSize(file.size)})`);
+  record('apps', existing ? 'change' : 'add', { req, url, by: me, what: `${existing ? 'sent a new version of' : 'added'} the app ${app.name} to Beam (a file)`, d: { app: app.name, version: version || null, file: name, size: file.size } }); // (1.59)
   broadcastApps();
   if (existing) updateInstalled(app);
   send(res, existing ? 200 : 201, { app: publicApp(app) });
@@ -6492,6 +6562,7 @@ async function editApp(req, res, [id], url) {
   persistApps();
   broadcastApps();
   if (refetch) fetchGithubApp(app);
+  record('apps', 'change', { req, url, what: `changed the app ${app.name} in Beam`, d: { app: app.name, changed: Object.keys(body).filter(k => ['name', 'run', 'args', 'asset'].includes(k)), ...(body.args !== undefined && { args: app.args || null }), ...(body.run !== undefined && { run: app.run || null }) } }); // (1.59)
   send(res, 200, { app: publicApp(app) });
 }
 
@@ -6504,6 +6575,7 @@ async function deleteApp(req, res, [id], url) {
   persistApps();
   await fsp.rm(path.join(DIR.appFiles, app.id), { recursive: true, force: true }).catch(() => {});
   log.info(`${whoName(me, 'A device')} removed the app ${app.name} from Beam`);
+  record('apps', 'remove', { req, url, by: me, what: `removed the app ${app.name} from Beam`, d: { app: app.name } }); // (1.59)
   broadcastApps();
   send(res, 204);
 }
@@ -6549,6 +6621,7 @@ async function installApp(req, res, [id], url) {
   persistApps();
   sendTo(new Set(can.map(d => d.id)), 'app-install', { id: app.id });
   log.info(`${whoName(me, 'A device')} asked ${can.map(d => d.name).join(', ')} to install ${app.name}${app.version ? ` ${app.version}` : ''}`);
+  for (const d of can) record('apps', 'install', { req, url, by: me, pc: d.id, what: `asked it to install ${app.name}${app.version ? ` ${app.version}` : ''}`, d: { app: app.name, version: app.version || null, kind: app.kind, source: app.source || null } }); // (1.59)
   broadcastApps();
   send(res, 200, { app: publicApp(app), asked: can.map(d => d.name), cannot });
 }
@@ -6565,6 +6638,7 @@ async function uninstallApp(req, res, [id], url) {
   persistApps();
   sendTo(new Set(targets.map(d => d.id)), 'app-uninstall', { id: app.id });
   log.info(`${whoName(me, 'A device')} asked ${targets.map(d => d.name).join(', ')} to uninstall ${app.name}`);
+  for (const d of targets) record('apps', 'uninstall', { req, url, by: me, pc: d.id, what: `asked it to uninstall ${app.name}`, d: { app: app.name } }); // (1.59)
   broadcastApps();
   send(res, 200, { app: publicApp(app), asked: targets.map(d => d.name) });
 }
@@ -6891,7 +6965,7 @@ function logOnce(key, line, more) {
 
 const REQUEST_WORDS = { reply: ['reply', 'replies'], action: ['action', 'actions'], dismiss: ['dismissal', 'dismissals'] };
 
-function startPhoneRequest(me, phone, kind, keys, extra) {
+function startPhoneRequest(me, phone, kind, keys, extra, req = null) {
   if (!phoneConnected(phone)) throw httpError(409, `${nameOf(phone)} isn't connected to Beam right now`, { reason: 'offline' });
   if (noteAsks.blocked(me)) throw Object.assign(httpError(429, 'Too many requests to the phone; slow down'), { headers: { 'Retry-After': String(noteAsks.retryAfter(me)) } });
   const waiting = [...phoneRequests.values()].filter(r => r.phone === phone);
@@ -6913,6 +6987,8 @@ function startPhoneRequest(me, phone, kind, keys, extra) {
     : keys.length > 1 ? `dismissed ${keys.length} notifications` : `dismissed a ${app} notification`;
   logOnce(`${kind} ${me} ${phone}`, `${whoName(me)} ${what} on ${nameOf(phone)}`,
     n => `${whoName(me)} sent ${nameOf(phone)} ${n} more ${REQUEST_WORDS[kind][n === 1 ? 0 : 1]} in the last minute`);
+  // (1.59) never the reply's words: a notification's content never reaches the disk (only the app's name, a label)
+  record('phone', kind, { req, by: me, pc: phone, what, d: { app, notifications: keys.length, ...(extra.action && { action: extra.action }) } });
   return id;
 }
 
@@ -6951,7 +7027,7 @@ async function replyPhoneNotification(req, res, [phone, rawKey], url) {
   if (!n.actions.some(a => a.id === body.action && a.reply)) throw httpError(400, 'action must be one of the notification\'s reply actions');
   if (typeof body.text !== 'string' || !body.text.trim()) throw httpError(400, 'text must be the reply');
   if (body.text.length > 4096) throw httpError(400, 'A reply can be at most 4096 characters');
-  const request = startPhoneRequest(me, phone, 'reply', [key], { action: body.action, text: body.text.toWellFormed() });
+  const request = startPhoneRequest(me, phone, 'reply', [key], { action: body.action, text: body.text.toWellFormed() }, req);
   send(res, 202, { request });
 }
 
@@ -6962,7 +7038,7 @@ async function actPhoneNotification(req, res, [phone, rawKey], url) {
   const unknown = Object.keys(body).filter(k => k !== 'action');
   if (unknown.length) throw httpError(400, `Can't use ${unknown.join(', ')} here`);
   if (!n.actions.some(a => a.id === body.action && !a.reply)) throw httpError(400, 'action must be one of the notification\'s actions (replies use /reply)');
-  const request = startPhoneRequest(me, phone, 'action', [key], { action: body.action });
+  const request = startPhoneRequest(me, phone, 'action', [key], { action: body.action }, req);
   send(res, 202, { request });
 }
 
@@ -6971,7 +7047,7 @@ async function dismissPhoneNotification(req, res, [phone, rawKey], url) {
   const { me, key } = noteFor(req, url, phone, rawKey);
   const body = await readJson(req, { optional: true });
   if (Object.keys(body).length) throw httpError(400, `Can't use ${Object.keys(body).join(', ')} here`);
-  const request = startPhoneRequest(me, phone, 'dismiss', [key], {});
+  const request = startPhoneRequest(me, phone, 'dismiss', [key], {}, req);
   send(res, 202, { request });
 }
 
@@ -6989,7 +7065,7 @@ async function dismissPhoneNotifications(req, res, _m, url) {
   const list = phoneNotes.get(phone);
   const keys = [...new Set(parsed.map(m => m[2]))].filter(key => list?.has(key));
   if (!keys.length || phone === me) throw httpError(404, 'Those notifications are gone');
-  const request = startPhoneRequest(me, phone, 'dismiss', keys, {});
+  const request = startPhoneRequest(me, phone, 'dismiss', keys, {}, req);
   send(res, 202, { request });
 }
 
@@ -7028,6 +7104,7 @@ async function putDeviceSettings(req, res, [id], url) {
       target.settings = next;
       persistDevices();
       log.info(`${target.name} shows ${NOTIFY_WORDS[body.notifications]} now (set on ${whoName(deviceIdOf(req, url), 'a device')})`);
+      record('settings', 'device', { req, url, pc: target.id, what: `set it to show ${NOTIFY_WORDS[body.notifications]}`, d: { notifications: body.notifications } }); // (1.59)
       // Its own app at once (as for phone notifications below).
       const own = new Set([target.id]);
       for (const c of clients) if (own.has(c.deviceId)) c.held = c.held.filter(h => h.key !== 'devices');
@@ -7056,6 +7133,7 @@ async function putDeviceSettings(req, res, [id], url) {
   if (body.phoneNotifications && !isTrusted(authOf(req))) throw notTrusted('turn on phone notifications');
   if (showsNotes(target.id) !== body.phoneNotifications) {
     log.info(`${target.name} ${body.phoneNotifications ? 'shows phone notifications now' : 'no longer shows phone notifications'} (set on ${whoName(deviceIdOf(req, url), 'a device')})`);
+    record('settings', 'device', { req, url, pc: target.id, what: body.phoneNotifications ? 'set it to show the phone’s notifications' : 'set it to stop showing the phone’s notifications', d: { phoneNotifications: body.phoneNotifications } }); // (1.59)
   }
   const changed = showsNotes(target.id) !== body.phoneNotifications;
   target.settings = { ...(target.settings || {}), phoneNotifications: body.phoneNotifications };
@@ -7411,6 +7489,14 @@ function endRcSession(session, reason, by = null, detail = '') {
       ? `${whoName(session.viewer)} stopped controlling ${nameOf(session.host)} after ${rcDuration(now() - session.liveSince)} (${how})`
       : `${whoName(session.viewer)}'s request to control ${nameOf(session.host)} ended (${how})`);
   }
+  if (session.audit) { // (1.59)
+    const live = session.state === 'live';
+    record('control', 'ended', {
+      ...(by && { by }), pc: session.host, ref: session.audit.seq,
+      what: live ? `${session.kind === 'kvm' ? 'keyboard and mouse sharing' : 'control'} ended after ${rcDuration(now() - session.liveSince)} (${reason})` : `the request ended before it started (${reason})`,
+      d: { reason, live, ...(live && { ms: now() - session.liveSince }), ...(detail && { detail }) },
+    });
+  }
   broadcastRcSessions();
   if (session.state === 'live') writeAlive(); // (1.53) for a deploy waiting on it
 }
@@ -7652,6 +7738,12 @@ async function startRemoteControl(req, res, _m, url) {
   const which = screen !== undefined ? ` (${pc.status?.screens?.find(x => x.id === screen)?.user || `session ${screen}`}’s Remote Desktop)` // (1.50)
     : viaHelper ? ' (its sign-in screen, through its sign-in helper)' : ''; // (1.57)
   log.info(kind === 'kvm' ? `${whoName(me)} asked to share its keyboard and mouse with ${pc.name} (${where})` : `${whoName(me)} asked to control ${pc.name}${which} (${where})`);
+  session.audit = record('control', 'start', { // (1.59)
+    req, url, by: me, pc: pc.id,
+    what: kind === 'kvm' ? 'asked to share its keyboard and mouse with it' : viaHelper ? 'asked to control its sign-in screen (sign in from afar)'
+      : screen !== undefined ? 'asked to control one of its Remote Desktop sessions' : 'asked to control it',
+    d: { kind, ...(viaHelper && { signin: true }), ...(screen !== undefined && { screen, user: pc.status?.screens?.find(x => x.id === screen)?.user || null }) },
+  });
   broadcastRcSessions();
   send(res, 201, { id, host: { id: pc.id, name: pc.name, ip4: host.ip4, ip6: host.ip6 }, you: { ip4: you.ip4, ip6: you.ip6 } });
 }
@@ -7778,6 +7870,7 @@ async function disableRemoteControl(req, res, _m, url) {
   }
   sendTo(new Set([pc.id]), 'rc-disable', { from: me, by: nameOf(me) });
   log.info(`${whoName(me)} turned off remote control on ${pc.name}`);
+  record('switch', 'off', { req, url, by: me, pc: pc.id, what: 'turned off remote control on it', d: { switch: 'remoteControl' } }); // (1.59)
   send(res, 202, {});
 }
 
@@ -7850,6 +7943,7 @@ async function signinTurnOn(req, res, _m, url) {
   revokeTokens((h, t) => t.scope === 'signin' && t.device && resolveAlias(t.device) === me, 'its sign-in helper was set up again');
   const token = issueToken({ device: me, via: 'signin', scope: 'signin', platform: 'signin' });
   log.info(`${pc.name} turned on signing in from afar (its sign-in helper)`);
+  record('switch', 'on', { req, url, by: me, pc: me, what: 'turned on signing in from afar (at the PC)', d: { switch: 'signIn' } }); // (1.59)
   broadcastDevices();
   send(res, 201, { token });
 }
@@ -7864,6 +7958,7 @@ async function signinTurnOff(req, res, [id], url) {
   const n = revokeTokens((h, t) => t.scope === 'signin' && t.device && resolveAlias(t.device) === pc.id, `signing in from afar was turned off by ${whoName(me)}`);
   signinDrop(pc.id, 'turned off');
   if (n) log.info(`${whoName(me)} turned off signing in from afar on ${pc.name}`);
+  if (n) record('switch', 'off', { req, url, by: me, pc: pc.id, what: 'turned off signing in from afar', d: { switch: 'signIn' } }); // (1.59)
   broadcastDevices();
   send(res, 204);
 }
@@ -8892,6 +8987,7 @@ function forgetDevice(req, res, [id]) {
   if (!devices[id]) return send(res, 404, { error: 'Not found' });
   if (id !== resolveAlias(deviceIdOf(req, new URL(req.url, 'http://beam')) || '') && !isTrusted(authOf(req))) throw notTrusted('remove other devices');
   log.info(`Removed the device "${nameOf(id)}" (by ${nameOf(deviceIdOf(req, new URL(req.url, 'http://beam')))})`);
+  record('access', 'remove', { req, pc: id, what: `removed the device ${nameOf(id)}`, d: { device: id, name: nameOf(id) } }); // (1.59)
   blockNodesOf([id], { except: callerNode(req), reason: `the device "${nameOf(id)}" was removed` });
   forgetDeviceNow(id, 'device removed');
   send(res, 204);
@@ -8931,6 +9027,7 @@ async function putDeviceTrust(req, res, [id], url) {
     }
     const by = whoName(resolveAlias(deviceIdOf(req, url) || ''), 'A device');
     log.info(body.trusted ? `${by} let ${target.name} control PCs, install apps and see the phone's notifications` : `${by} took away ${target.name}'s right to control PCs, install apps and see the phone's notifications`);
+    record('access', body.trusted ? 'trust' : 'untrust', { req, url, pc: target.id, what: body.trusted ? 'let it control PCs, install apps and see the phone’s notifications' : 'took away its right to control PCs, install apps and see the phone’s notifications' }); // (1.59)
     broadcastDevices();
   }
   send(res, 200, { device: target.id, trusted: trustedDevices().has(`${target.id}|${target.platform}`) });
@@ -10272,6 +10369,7 @@ async function releaseUpdate(req, res, _m, url) {
   if (!r || r.released) throw httpError(409, 'No Windows build is waiting to go to every PC');
   delete r.halted;
   await releaseRollout(`${whoName(deviceIdOf(req, url), 'A browser')} offered it to every PC`);
+  record('beam', 'release', { req, url, what: `offered the Windows app ${r.version || ''} to every PC`.replace('  ', ' '), d: { version: r.version || null } }); // (1.59)
   send(res, 200, { rollout: rolloutInfo() });
 }
 
@@ -10439,6 +10537,7 @@ const FEATURES = [
   'phone-health', // (1.45.0: status `phone` (a phone's health, Android 1.24), GET /api/devices/{id}/phone (its samples and findings), alert kind `phone` under the `health` switch)
   'collect', // (1.41.0: POST /api/devices/{id}/collect (events, folders, files, file, processes, services, system: read only), the `collect-request` event, POST /api/devices/me/collect, status `collect`, `can.collect`; 1.42.0: pull, counters, processes' sample, file's grep/since/after/gunzip)
   'sha256', // (1.40.0: file items' sha256 (GET /api/items/{id}; GET /api/file's Repr-Digest); an upload takes the sender's (`sha256` at the start, a PUT's or POST /api/file's ?sha256=) and refuses a damaged one: 422 code checksum, upload-cancelled `damaged`)
+  'audit', // (1.59.0: the audit record: GET /api/audit, /api/audit/verify, /api/audit/{seq}/output (a trusted sign-in made to last); the monitor feed's `audit` and `auditSeq`)
   'commands', // (1.32.0: POST /api/devices/{id}/commands (answered with an event stream), GET /api/commands/{run}, POST /api/commands/{run}/stop, POST /api/devices/me/commands, `command-run`/`command-stop`, status `commands`, `can.commands`)
 ];
 
@@ -10634,6 +10733,7 @@ async function patchSettings(req, res) {
   }
   persistSettings();
   if (Object.keys(changes).length) log.info(`Settings changed by ${by}: ${Object.keys(changes).join(', ')}`);
+  if (Object.keys(changes).length) record('settings', 'beam', { req, what: `changed Beam’s settings: ${Object.keys(changes).join(', ')}`, d: { changed: Object.keys(changes) } }); // (1.59)
   if ('retentionDays' in changes || 'maxItems' in changes) setImmediate(sweep);
   if (changes.stagedUpdates === false && activeRollout()) await releaseRollout('one PC first was turned off'); // (1.19)
   // (1.27) A new look goes out at once, background streams too: every PC's own windows and tray follow it.
@@ -10668,6 +10768,103 @@ async function getLogs(req, res, _m, url) {
   if (!isTrusted(authOf(req))) throw notTrusted('read the server’s log');
   const lines = Math.min(5000, Math.max(1, Number(url.searchParams.get('lines')) || 200));
   send(res, 200, { lines: await log.tail(lines) });
+}
+
+// ---------------------------------------------------------------- the audit record (1.59)
+// The user, 2026-12-17, after asking whether Beam keeps the commands it runs and what they print: "there should be some
+// sort of log or way to audit what is being done". Picks: a command's text and its output are kept; everything done
+// from afar is recorded (commands, remote control, files, apps, power, wake and ring, what's collected, the phone's
+// notifications, sign-ins approved, trust, keys, settings, a PC's own switches); the hub's feed gets who/what/when only.
+// lib/audit.js keeps it (data/audit: a month a file, each entry chained to the one before by its SHA-256). Each thing
+// is recorded where it's done: record(kind, act, …). Read like the activity log, by a trusted sign-in made to last: GET
+// /api/audit, /api/audit/{seq}/output, /api/audit/verify (Settings → Audit). RULE: `what` never holds a command's text,
+// its output, a path or a file's name (the hub's feed gets it); those go in `d`. The activity log stays as it was.
+
+const AUDIT_KINDS = ['command', 'control', 'files', 'apps', 'power', 'collect', 'phone', 'access', 'settings', 'switch', 'beam'];
+const AUDIT_FEED_MS = 86400e3; // the hub's feed: the last day's entries for work PCs
+
+function auditDevice(id) {
+  const d = typeof id === 'string' && id ? devices[resolveAlias(id)] : null;
+  return d ? { id: d.id, name: d.name, ...(d.platform && { platform: d.platform }) } : null;
+}
+
+// Where a request came from: its address, and the Tailscale machine and account behind it (as this server knows them).
+function auditFrom(req) {
+  if (!req) return null;
+  const ip = clientIp(req);
+  const node = machineName(req);
+  const user = tsIndex.get(ip)?.user || (machineOf(req) === 'host' ? [...tsIndex.values()].find(e => e.self)?.user : null) || null;
+  return { ...(ip && { ip }), ...(node && { node }), ...(user && { user }) };
+}
+
+// One thing done, recorded: by the request's device (or `by`: a device id, or { name } for Beam itself), from where,
+// to which device (`pc`), in words (`what`: see the RULE above) with its details (`d`). Never throws.
+function record(kind, act, { req = null, url = null, by, pc = null, what, d = null, ref = null } = {}) {
+  try {
+    let who = null;
+    if (by && typeof by === 'object') who = by;
+    else if (by) who = auditDevice(by) || { id: by, name: nameOf(by) };
+    else if (req) {
+      let id = null;
+      try { id = deviceIdOf(req, url || new URL(req.url, 'http://beam')); } catch {}
+      who = auditDevice(id) || (authOf(req)?.via === 'master' ? { name: 'the master key' } : { name: 'a sign-in without a device' });
+    }
+    const target = pc ? auditDevice(pc) || { id: pc, name: nameOf(pc) } : null;
+    return audit.add({ kind, act, ...(who && { by: who }), from: auditFrom(req), ...(target && { pc: target }), what, ...(d && { d }), ...(ref && { ref }) });
+  } catch (err) {
+    log.error(`Audit: couldn't record ${kind} ${act}: ${err.message}`);
+    return null;
+  }
+}
+
+// Who may read it: as the activity log (it names devices, accounts, addresses, files, and holds commands' text).
+function requireAuditReader(req, url) {
+  if (authOf(req).session) throw httpError(403, 'A sign-in for this browser session only can’t read the audit record');
+  if (!isTrusted(authOf(req))) throw notTrusted('read the audit record');
+  if (authOf(req).work) throw httpError(403, 'A work PC doesn’t read the audit record');
+}
+
+// GET /api/audit?pc=&by=&kind=&q=&before=<seq>&since=<ms>&limit= → { entries (newest first; a command's or a session's
+// end in its start's `end`), more, kinds, seq (the newest) }
+async function getAudit(req, res, _m, url) {
+  requireAuditReader(req, url);
+  const p = url.searchParams;
+  const idOf = v => (v && DEVICE_ID.test(v) ? resolveAlias(v) : null);
+  const kind = AUDIT_KINDS.includes(p.get('kind')) ? p.get('kind') : null;
+  const num = v => (Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const got = await audit.list({ pc: idOf(p.get('pc')), by: idOf(p.get('by')), kind, q: (p.get('q') || '').trim() || null, before: num(p.get('before')), since: num(p.get('since')), limit: num(p.get('limit')) || 100 });
+  send(res, 200, { ...got, kinds: AUDIT_KINDS, seq: audit.stats().seq }, { 'Cache-Control': 'no-store' });
+}
+
+// GET /api/audit/{seq}/output: a command's output as it was kept (text/plain), or 404 (none, or no longer kept).
+async function getAuditOutput(req, res, [seq], url) {
+  requireAuditReader(req, url);
+  const entry = await audit.get(Number(seq));
+  if (!entry || entry.kind !== 'command' || entry.act !== 'run') throw httpError(404, 'No such command in the audit record');
+  const out = await audit.readOutput(entry.seq);
+  if (!out) throw httpError(404, 'That command’s output isn’t kept (it printed nothing, or it was taken away as older)', { reason: 'no-output' });
+  send(res, 200, out.text, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+}
+
+// GET /api/audit/verify: the whole chain checked (and each kept output). → { ok, checked, first?, last?, outputs, broken? }
+async function verifyAudit(req, res, _m, url) {
+  requireAuditReader(req, url);
+  const result = await audit.verify();
+  if (!result.ok) log.warn(`The audit record doesn’t check: ${result.broken?.why}${result.broken?.month ? ` (${result.broken.month}, line ${result.broken.line})` : ''}`);
+  send(res, 200, result, { 'Cache-Control': 'no-store' });
+}
+
+// The hub's feed: the last day's entries for work PCs, who/what/when only (never `d`: no command text, output or path).
+async function auditForFeed() {
+  const since = now() - AUDIT_FEED_MS;
+  const { entries } = await audit.list({ since, limit: 500, where: e => Boolean(e.pc?.id && isWorkDevice(e.pc.id)) });
+  const brief = e => ({
+    seq: e.seq, at: e.at, kind: e.kind, act: e.act, what: e.what,
+    ...(e.by && { by: { ...(e.by.id && { id: e.by.id }), name: e.by.name, ...(e.by.platform && { platform: e.by.platform }) } }),
+    ...(e.from && { from: { ...(e.from.node && { node: e.from.node }), ...(e.from.user && { user: e.from.user }) } }),
+    pc: { id: e.pc.id, name: e.pc.name },
+  });
+  return entries.map(e => ({ ...brief(e), ...(e.end && { end: { seq: e.end.seq, at: e.end.at, what: e.end.what } }) }));
 }
 
 // ---------------------------------------------------------------- sign-in: password
@@ -10802,6 +10999,7 @@ async function setPassword(req, res) {
     password = {};
     persistPassword();
     log.info('The sign-in password was removed');
+    record('access', 'password', { req, what: 'removed the sign-in password' }); // (1.59)
     return send(res, 200, { passwordSet: false });
   }
   if (next.length < 8) throw httpError(400, 'Use at least 8 characters');
@@ -10809,6 +11007,7 @@ async function setPassword(req, res) {
   password = { salt: salt.toString('base64'), hash: (await scrypt(next, salt, 32)).toString('base64') };
   persistPassword();
   log.info('The sign-in password was changed');
+  record('access', 'password', { req, what: 'changed the sign-in password' }); // (1.59)
   send(res, 200, { passwordSet: true });
 }
 
@@ -10987,6 +11186,7 @@ async function answerLoginRequest(req, res, [action], url) {
   }
   settleLoginRequest(r, action === 'approve' ? 'approved' : 'denied', by);
   log.info(`Sign-in request from "${r.name}" (${r.where}) ${r.status} by ${by}${r.purpose === 'move' ? ' [move: full copy]' : ''}${action === 'approve' && work ? ' as a work PC' : ''}`);
+  record('access', action === 'approve' ? 'approve' : 'deny', { req, url, what: `${action === 'approve' ? 'approved' : 'denied'} a sign-in from ${r.name}${r.purpose === 'move' ? ' (a move: a full copy)' : ''}${action === 'approve' && work ? ' as a work PC' : ''}`, d: { name: r.name, where: r.where, ...(r.purpose && { purpose: r.purpose }) } }); // (1.59)
   send(res, 200, { status: r.status, name: r.name });
 }
 
@@ -11126,6 +11326,7 @@ async function signOutOthers(req, res, _m, url) {
     session: Boolean(auth.session), trusted: true,
   });
   log.info(`${nameOf(me)} signed out every other device: new master key, ${revoked} sign-in${revoked === 1 ? '' : 's'} revoked`);
+  record('access', 'sign-out-all', { req, url, by: me, what: `signed out every other device (${revoked} sign-in${revoked === 1 ? '' : 's'}; a new master key)`, d: { revoked } }); // (1.59)
   endAllRcSessions('revoked', me);
   for (const c of clients) c.res.end();
   const headers = auth.source === 'cookie' ? { 'Set-Cookie': authCookie(req, token, { session: Boolean(auth.session) }) } : { 'X-Beam-Token': token };
@@ -11447,7 +11648,7 @@ function helloProof(url) {
 
 // ---------------------------------------------------------------- export / import
 
-const EXPORT_NAME = /^(beam-export\.json|key|server-id|settings\.json|password\.json|devices\.json|aliases\.json|tokens\.json|read\.json|alerts\.json|history\.json|apps\.json|sites\.json|inbox\.json|items\.json|files\/[a-f0-9]{16}|texts\/[a-f0-9]{16}\.txt|thumbs\/[a-f0-9]{16}|app-files\/[a-f0-9]{8}\/[A-Za-z0-9_()+-][A-Za-z0-9._ ()+-]{0,99}|apps\/(Beam\.exe|beam\.apk|beam-linux\.js)(\.json)?)$/;
+const EXPORT_NAME = /^(beam-export\.json|key|server-id|settings\.json|password\.json|devices\.json|aliases\.json|tokens\.json|read\.json|alerts\.json|history\.json|apps\.json|sites\.json|inbox\.json|items\.json|audit\/\d{4}-\d{2}\.jsonl|audit\/output\/\d{1,15}\.txt|files\/[a-f0-9]{16}|texts\/[a-f0-9]{16}\.txt|thumbs\/[a-f0-9]{16}|app-files\/[a-f0-9]{8}\/[A-Za-z0-9_()+-][A-Za-z0-9._ ()+-]{0,99}|apps\/(Beam\.exe|beam\.apk|beam-linux\.js)(\.json)?)$/;
 
 // Everything a Beam is, as a .tar.gz: the key, server id, settings, sign-ins, devices, items and their files.
 // Leaves out unfinished uploads, logs and temporary files. items.json comes last and lists only the items whose
@@ -11472,6 +11673,16 @@ async function writeExport(out, state, extra = {}) {
     await writer.addBuffer('history.json', JSON.stringify(state.history || {})); // (1.18)
     await writer.addBuffer('sites.json', JSON.stringify(state.sites || { added: [], found: {} })); // (1.31)
     await writer.addBuffer('inbox.json', JSON.stringify(state.inbox || { senders: [], alerts: [], read: {} })); // (1.33)
+    // (1.59) the audit record: every month's file, and the newest commands' outputs while they add up to 100 MB
+    await audit.flush();
+    for (const name of (await fsp.readdir(audit.dir).catch(() => [])).sort()) if (/^\d{4}-\d{2}\.jsonl$/.test(name)) await addStored(writer, `audit/${name}`, path.join(audit.dir, name));
+    let outBytes = 0;
+    for (const name of (await fsp.readdir(audit.outDir).catch(() => [])).filter(n => /^\d{1,15}\.txt$/.test(n)).sort((a, b) => parseInt(b, 10) - parseInt(a, 10))) {
+      const file = path.join(audit.outDir, name);
+      const size = (await fsp.stat(file).catch(() => null))?.size;
+      if (size === undefined || outBytes + size > 100 * MB) continue;
+      if (await addStored(writer, `audit/output/${name}`, file)) outBytes += size;
+    }
     const kept = [];
     for (const item of state.items) {
       let ok = true;
@@ -11535,6 +11746,7 @@ async function exportApi(req, res, _m, url) {
   try {
     const result = await writeExport(res, snapshotState());
     log.info(`Exported this Beam (${result.items} items, ${formatSize(result.bytes)}) to ${describeWhereSync(req)}`);
+    record('beam', 'export', { req, url, what: freeze ? 'exported all of Beam for a move' : 'exported all of Beam', d: { items: result.items, bytes: result.bytes } }); // (1.59)
   } catch (err) {
     if (freeze) moving = null;
     log.warn(`Export stopped: ${err.message}`);
@@ -12002,6 +12214,9 @@ const routes = [
   ['PATCH', '/api/settings', patchSettings],
   ['DELETE', '/api/settings/blocked-nodes/([^/]+)', deleteBlockedNode],
   ['GET', '/api/logs', getLogs],
+  ['GET', '/api/audit', getAudit], // (1.59) the audit record
+  ['GET', '/api/audit/verify', verifyAudit],
+  ['GET', '/api/audit/(\\d{1,15})/output', getAuditOutput],
   ['POST', '/api/security/sign-out-others', signOutOthers],
   ['POST', '/api/move', postMove],
   ['DELETE', '/api/move', deleteMove],
@@ -12338,6 +12553,7 @@ function adminShutdown(req, res) {
   if (authOf(req).via !== 'master' || machineOf(req) !== 'host' || viaTrustedProxy(req)) throw httpError(403, 'Only the master key, from the server itself');
   send(res, 202, { stopping: true });
   log.info('Stopping (requested with "node server.js stop")');
+  record('beam', 'stop', { req, what: 'stopped Beam (node server.js stop)' }); // (1.59)
   setTimeout(() => shutdown(0), 100);
 }
 
@@ -12484,6 +12700,10 @@ async function serve() {
   setInterval(() => { watchDist(); checkDist(); }, FAST_TIMEOUTS ? 2000 : 60_000).unref();
   setInterval(rolloutTick, FAST_TIMEOUTS ? 300 : 30_000).unref(); // (1.19)
   setInterval(() => checkServerDisk().catch(() => {}), FAST_TIMEOUTS ? 1000 : 10 * 60e3).unref();
+  // (1.59) the audit record: months older than a year, and command outputs over 500 MB (the oldest), go
+  const pruneAudit = () => audit.prune().catch(err => log.error(`Audit: couldn't take away old entries: ${err.message}`));
+  setTimeout(pruneAudit, FAST_TIMEOUTS ? 500 : 5 * 60e3).unref();
+  setInterval(pruneAudit, 86400e3).unref();
   setTimeout(() => checkServerDisk().catch(() => {}), FAST_TIMEOUTS ? 200 : 60_000).unref();
   for (const id of alertSettings().offline) if (devices[id]) watchOffline(id);
 

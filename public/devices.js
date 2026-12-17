@@ -362,6 +362,8 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   ].filter(Boolean);
   const facts = el('dl', { class: 'facts' }, ...rows.flatMap(([k, v, low]) => [el('dt', {}, k), el('dd', { class: low ? 'low' : null }, ...[v].flat())]));
   const buttons = deviceActions(d).map(a => el('button', { class: 'btn', type: 'button', title: a.sub || null, disabled: Boolean(a.disabled), onclick: () => a.action() }, icon(a.icon), a.label));
+  // (1.59) what was done to it through Beam (audit.js, loaded now)
+  if (serverHas('audit')) buttons.push(el('button', { class: 'btn', type: 'button', title: 'What was done to it through Beam: who, from where, what and when', onclick: () => lazyScript('auditScript', 'audit.js').then(() => openAudit({ pc: d.id }), err => toast(friendlyError(err), { error: true })) }, icon('clock'), 'Audit'));
   // Everything about this device in one place (Settings → Devices opens this): its switches, remote control, history,
   // signing it out.
   const other = d.id !== me.id;
