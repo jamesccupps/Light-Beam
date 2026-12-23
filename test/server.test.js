@@ -10285,6 +10285,12 @@ test('1.59 the audit record: a command with its text and output (its end joined,
     let f = await feed();
     assert.deepEqual(f.audit, [], 'Desktop isn’t a work PC');
     assert.equal(f.auditSeq, (await aud()).json.seq);
+    // (1.59.2) It says what the list covers and how many it left out on purpose (here: every entry, all of today's).
+    const workIds = feedOf => feedOf.devices.filter(x => x.work).map(x => x.id).sort();
+    assert.deepEqual(f.auditScope.pcs, workIds(f), 'the ids its list covers: the work PCs');
+    assert.ok(!f.auditScope.pcs.includes('rcdesk00001'));
+    assert.ok(Math.abs(f.auditScope.since - (Date.now() - 86400e3)) < 60e3 && !f.auditScope.cut && !f.auditScope.error, JSON.stringify(f.auditScope));
+    assert.equal(f.auditLeftOut, f.auditSeq, 'every entry left out, and counted');
     assert.equal((await s.req('PUT', '/api/devices/rcdesk00001/work', { headers: json(laptop), body: JSON.stringify({ work: true }) })).status, 200);
     f = await feed();
     const cmdFeed = f.audit.find(e => e.kind === 'command');
@@ -10295,6 +10301,9 @@ test('1.59 the audit record: a command with its text and output (its end joined,
     assert.match(cmdFeed.end.what, /exit code 1/);
     assert.ok(f.audit.some(e => e.kind === 'access' && e.act === 'work'), 'made a work PC');
     assert.ok(!f.audit.some(e => e.pc.id !== 'rcdesk00001'), 'only work PCs');
+    assert.equal(f.auditLeftOut + f.audit.reduce((n, e) => n + (e.end ? 2 : 1), 0), f.auditSeq, 'what’s listed and what’s left out: every entry');
+    assert.ok(f.auditLeftOut > 0 && f.auditLeftOut < f.auditSeq, String(f.auditLeftOut));
+    assert.ok(f.auditScope.pcs.includes('rcdesk00001') && f.auditScope.pcs.length === workIds(f).length, JSON.stringify(f.auditScope.pcs));
     const feedText = JSON.stringify(f.audit);
     assert.ok(!/hunter2|Get-Date|Thursday|not recognized|"d":|"ip":/.test(feedText), 'never a command’s text, output or details');
     // The activity log stays as it was: never the command or its output.

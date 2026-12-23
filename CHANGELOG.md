@@ -12,6 +12,17 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.59.2 (2026-12-23): the monitor feed says what its audit list leaves out
+
+**Versions:** server 1.59.2; the Windows app 1.46.0, the Android app 1.30.0, the sign-in helper 1.0.2, the work agent
+1.8.1 and the `beam` command 1.10.0 unchanged.
+
+- **The monitor feed's `audit` now says what it covers.** It lists only work PCs' entries, while `auditSeq` counts
+  every device's, so a hub reading the feed saw the number rise beside an empty list and took it for entries lost.
+  The feed now adds `auditScope` (`pcs`, the ids of the PCs it covers, `since`, and `cut` or `error` when the list
+  is short for that reason) and `auditLeftOut`, how many of that day's entries it left out on purpose. A record that
+  can't be read says so instead of looking like a quiet day.
+
 ## 1.59.1 (2026-12-17): Control that doesn't freeze
 
 **Versions:** server 1.59.1; the sign-in helper 1.0.2; the Windows app 1.46.0, the Android app 1.30.0, the work agent

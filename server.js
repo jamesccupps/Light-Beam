@@ -2238,8 +2238,12 @@ async function handleMonitor(req, res) {
   const sessions = [...rcSessions.values()].map(s => ({ id: s.id, kind: s.kind, host: s.host, viewer: s.viewer, state: s.state, since: s.since, ...(s.liveSince && { liveSince: s.liveSince }) }));
   const list = Object.values(devices).filter(d => !d.temporary).sort((a, b) => a.name.localeCompare(b.name));
   // (1.59) the audit record's last day for work PCs: who did what, when (never a command's text, its output or a path)
-  const auditFeed = await auditForFeed().catch(err => { log.error(`Audit: the feed's part couldn't be read: ${err.message}`); return []; });
-  reply(200, { at: now(), version: VERSION, devices: list.map(d => feedDevice(d, sessions, base)), sessions, audit: auditFeed, auditSeq: audit.stats().seq });
+  // (1.59.2) A record that couldn't be read says so (`auditScope.error`), never an empty list that looks like a quiet day.
+  const auditFeed = await auditForFeed().catch(err => {
+    log.error(`Audit: the feed's part couldn't be read: ${err.message}`);
+    return { audit: [], auditScope: { pcs: hubFeedPcs(), since: now() - AUDIT_FEED_MS, error: true } };
+  });
+  reply(200, { at: now(), version: VERSION, devices: list.map(d => feedDevice(d, sessions, base)), sessions, ...auditFeed, auditSeq: audit.stats().seq });
 }
 
 // ---------------------------------------------------------------- power (1.46, the work agent)
@@ -10861,16 +10865,26 @@ async function verifyAudit(req, res, _m, url) {
 }
 
 // The hub's feed: the last day's entries for work PCs, who/what/when only (never `d`: no command text, output or path).
+// (1.59.2) It also says what that list covers and how many entries it left out on purpose (`auditScope`,
+// `auditLeftOut`): the hub read a counter (`auditSeq`, every device's) going up beside an empty list as entries lost
+// (2026-12-23; all 66 were on the user's own PCs).
+const forHubFeed = e => Boolean(e.pc?.id && isWorkDevice(e.pc.id));
+const hubFeedPcs = () => Object.values(devices).filter(d => d.work).map(d => d.id).sort(); // the ids its list covers
 async function auditForFeed() {
   const since = now() - AUDIT_FEED_MS;
-  const { entries } = await audit.list({ since, limit: 500, where: e => Boolean(e.pc?.id && isWorkDevice(e.pc.id)) });
+  const { entries, more } = await audit.list({ since, limit: 500, where: forHubFeed });
+  const leftOut = await audit.count({ since, where: e => !forHubFeed(e) });
   const brief = e => ({
     seq: e.seq, at: e.at, kind: e.kind, act: e.act, what: e.what,
     ...(e.by && { by: { ...(e.by.id && { id: e.by.id }), name: e.by.name, ...(e.by.platform && { platform: e.by.platform }) } }),
     ...(e.from && { from: { ...(e.from.node && { node: e.from.node }), ...(e.from.user && { user: e.from.user }) } }),
     pc: { id: e.pc.id, name: e.pc.name },
   });
-  return entries.map(e => ({ ...brief(e), ...(e.end && { end: { seq: e.end.seq, at: e.end.at, what: e.end.what } }) }));
+  return {
+    audit: entries.map(e => ({ ...brief(e), ...(e.end && { end: { seq: e.end.seq, at: e.end.at, what: e.end.what } }) })),
+    auditScope: { pcs: hubFeedPcs(), since, ...(more && { cut: true }) },
+    auditLeftOut: leftOut,
+  };
 }
 
 // ---------------------------------------------------------------- sign-in: password

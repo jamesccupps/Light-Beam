@@ -1853,7 +1853,13 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   **(1.59)** Also `audit`: the audit record's entries of the last 24 hours for work PCs, newest first (500 at most),
   who/what/when only: `[{ seq, at, kind, act, what, by: { id?, name, platform? }, from: { node?, user? }, pc: { id, name },
   end?: { seq, at, what } }]` (never `d`: no command's text, output, path or address), and `auditSeq`, the newest entry's
-  seq (a seq that goes back means entries were taken off the end).
+  seq (a seq that goes back means entries were taken off the end). `auditSeq` counts every device's entries, `audit`
+  holds only work PCs', so the seq can rise while the list stays empty. **(1.59.2)** So the feed also says what the
+  list covers: `auditScope: { pcs (the device ids its list covers: the devices with `work: true`), since (ms: the list's start), cut?: true
+  (more than 500: the oldest left out), error?: true (the record couldn't be read: the list is empty for that
+  reason) }`, and `auditLeftOut`, how many entries of that time it left out on purpose (other devices', or none's; an
+  `ended` one counted alone; missing when `error`). Listed (an `end` counts as one more) plus `auditLeftOut` = every
+  entry since `since`.
 - **The work agent** (`work-agent/`, `BeamWork.exe`, a Windows service): platform `work`, its device key and
   `X-Beam-Profile` like the Windows app's (key-bound: it may be the PC). Its status: `os`, `model`, `storage`, `battery`,
   `macs`, `remoteDesktop`, `bootedAt`, `commands: true`, `remoteControl: true`, (1.2) `hostname`; (1.2) its history
