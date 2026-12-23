@@ -369,7 +369,7 @@ function openDeviceInfo(d, { refresh = false } = {}) {
   const other = d.id !== me.id;
   const rc = rcDeviceRows(d);
   const body = [facts,
-    card(null, trustToggle(d), typeof workToggle === 'function' && workToggle(d), alertsSupported() && offlineAlertToggle(d), // (1.46)
+    card(null, trustToggle(d), typeof workToggle === 'function' && workToggle(d), typeof auditFeedToggle === 'function' && auditFeedToggle(d), alertsSupported() && offlineAlertToggle(d), // (1.46)
       other && phoneFeature() && phoneShowable(d) && switchRow('Show phone notifications', phoneShownFor(d), (v, box) => setPhoneShown(d.id, v, box)),
       notifyLevelRow(d)), // (1.48)
     rc.length > 0 && el('div', { class: 'dev-rc' }, ...rc),

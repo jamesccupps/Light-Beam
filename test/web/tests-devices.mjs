@@ -1156,6 +1156,20 @@ export default function register(test) {
     await page.waitFor(`[...document.querySelectorAll('#settingsDlg .set-row strong')].some(s => s.textContent === 'Site Hub')`, 6000, 'listed, without its key');
     assert(!(await page.evaluate(`$('#settingsDlg').textContent`)).includes(shown[1]), 'the key not shown again');
     await page.evaluate(`$('#settingsDlg').close(); true`);
+    // (1.60) With a feed, a PC's Device info offers to send its audit entries there; without one it doesn't
+    eq(await page.evaluate(`(() => { const was = workState; workState = { feeds: [] }; const none = auditFeedToggle(deviceById('${id}')); workState = was; return none; })()`), null, 'no feed, no switch');
+    const auditBox = `[...document.querySelectorAll('#genBody input[type=checkbox]')].find(b => /^Send its audit entries to the hub/.test(b.closest('label, .switch-row')?.textContent || ''))`;
+    const pcsInFeed = async () => (await (await fetch(`${ctx.srv.base}/api/monitor`, { headers: { Authorization: `Bearer ${shown[1]}` } })).json()).auditScope.pcs;
+    await page.evaluate(`openDeviceInfo(deviceById('${id}')); true`);
+    await page.waitFor(`${auditBox}?.checked === false`, 6000, 'the switch, off');
+    await page.evaluate(`${auditBox}.click(); true`);
+    await page.waitFor(`deviceById('${id}').auditFeed === true && ${auditBox}?.checked === true`, 6000, 'on');
+    assert((await pcsInFeed()).includes(id), 'the feed covers it');
+    if (process.env.BEAM_WORK_SHOTS) await page.screenshot(`${ctx.SHOTS}/audit-feed.png`);
+    await page.evaluate(`${auditBox}.click(); true`);
+    await page.waitFor(`!deviceById('${id}').auditFeed && ${auditBox}?.checked === false`, 6000, 'off again');
+    assert(!(await pcsInFeed()).includes(id), 'no longer');
+    await page.evaluate(`$('#genDlg').close(); true`);
     // 4. Alerts: an http button (Beam's server asked to send it), a cleared one says Done.
     const made = await desk.post('/api/inbox/senders', { name: 'Site Hub' });
     const notify = body => fetch(`${ctx.srv.base}/notify/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: made.key, ...body }) }).then(r => r.status);

@@ -1828,6 +1828,12 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   settings, sites.
 - **It controls nothing:** `POST /api/rc/sessions` and commands from a work sign-in: not among its routes; the viewer check
   says `work`.
+- **(1.60, feature `audit-feed`)** `PUT /api/devices/{id}/audit-feed { "on": true|false }` (a trusted sign-in made to
+  last) → `200 { "device", "on" }`: the monitor feeds' `audit` lists one of your own computers too, as it does a work
+  PC (`409 { "reason": "work" }` for one: always there; `400` for anything but `windows` and `linux`). Devices list:
+  `auditFeed: true`. A PC that leaves the list (switched off here, no work PC any more, removed) still has its entries
+  of that day up to the one that says so (`access`: `audit-feed-off`, `work-off`, `remove`), though `auditScope.pcs` no
+  longer names it: taking a PC out doesn't hide what was done before.
 - `PUT /api/devices/{id}/work { "work": true|false }` (trusted): make a PC a work PC (its sign-ins become work ones, its
   sessions as a viewer end) or one of yours again (`409 { "reason": "tagged" }` while its machine has the tag). Not the
   device asking, not the server's own PC. Devices list: `work: true`.
@@ -1855,7 +1861,8 @@ Features `work-pcs` and `work-agent`. A **work PC** is looked after from the own
   end?: { seq, at, what } }]` (never `d`: no command's text, output, path or address), and `auditSeq`, the newest entry's
   seq (a seq that goes back means entries were taken off the end). `auditSeq` counts every device's entries, `audit`
   holds only work PCs', so the seq can rise while the list stays empty. **(1.59.2)** So the feed also says what the
-  list covers: `auditScope: { pcs (the device ids its list covers: the devices with `work: true`), since (ms: the list's start), cut?: true
+  list covers: `auditScope: { pcs (the device ids its list covers: the devices with `work: true`, and **(1.60)** the
+  ones added below), since (ms: the list's start), cut?: true
   (more than 500: the oldest left out), error?: true (the record couldn't be read: the list is empty for that
   reason) }`, and `auditLeftOut`, how many entries of that time it left out on purpose (other devices', or none's; an
   `ended` one counted alone; missing when `error`). Listed (an `end` counts as one more) plus `auditLeftOut` = every

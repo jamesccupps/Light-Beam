@@ -12,6 +12,18 @@ What changed in each release, newest first. Beam's parts are versioned separatel
 Each release is tagged with the server's version (`v1.29.5`), or, when one app moved alone, with that app's
 (`android-v1.16.0`). An entry says which other parts moved.
 
+## 1.60.0 (2026-12-23): your own PCs in the monitor feed's audit list
+
+**Versions:** server 1.60.0; the Windows app 1.46.0, the Android app 1.30.0, the sign-in helper 1.0.2, the work agent
+1.8.1 and the `beam` command 1.10.0 unchanged.
+
+- **A PC of your own can be in the monitor feed's audit list too**, not only work PCs: **Send its audit entries to
+  the hub** in its Device info (shown once there's a feed key). The entries are the same as a work PC's: who, what and
+  when, never a command's text. `auditScope.pcs` in the feed names every PC it covers.
+- **Taking a PC off that list doesn't hide what was done before.** When it's switched off, made one of your own PCs
+  again or removed from Beam, the feed still gets that day's entries up to the one that says so. Until now a work PC's
+  entries left the feed with it.
+
 ## 1.59.2 (2026-12-23): the monitor feed says what its audit list leaves out
 
 **Versions:** server 1.59.2; the Windows app 1.46.0, the Android app 1.30.0, the sign-in helper 1.0.2, the work agent

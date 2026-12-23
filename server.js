@@ -1722,6 +1722,7 @@ function mergeDevice(fromId, toId, reason) {
   if (devices[toId] && devices[fromId]?.settings?.appearance && !devices[toId].settings?.appearance) { // (1.27)
     devices[toId].settings = { ...devices[toId].settings, appearance: devices[fromId].settings.appearance };
   }
+  if (devices[toId] && devices[fromId]?.auditFeed) devices[toId].auditFeed ??= devices[fromId].auditFeed; // (1.60)
   // (1.8.1) The old install's settings backups go along: a reinstalled app offers to restore them.
   if (devices[toId] && devices[fromId]?.backups?.length) devices[toId].backups = mergedBackups(devices[toId].backups, devices[fromId].backups);
   dropPhoneNotes(fromId);
@@ -1793,6 +1794,7 @@ function deviceList() {
         ...(d.id === host && { host: true, ...(!isOnline(d.id) && { pcOn: ownPcOn(d) }) }), // (1.42.1) Beam's server runs on it
         ...(d.appVersion && { appVersion: d.appVersion }),
         ...(d.work && { work: true }), // (1.46)
+        ...(d.auditFeed && !d.work && { auditFeed: true }), // (1.60) the monitor feeds get its audit entries too
         ...(d.platform === 'windows' && signinOn(d) && { signIn: signinView(d) }), // (1.57) its sign-in helper
         signedIn: signedIn.has(d.id), ...(d.temporary && { temporary: true }), trusted: trusted.has(`${d.id}|${d.platform}`),
         ...(signIns.get(d.id) > 1 && { signIns: signIns.get(d.id) }),
@@ -2050,9 +2052,32 @@ async function putDeviceWork(req, res, [id], url) {
     for (const c of clients) if (c.deviceId === d.id) { c.work = body.work; if (body.work) c.trusted = false; }
     if (body.work) for (const x of [...rcSessions.values()]) if (x.viewer === d.id) endRcSession(x, 'revoked', me);
     setWork(d, body.work, nameOf(me) || 'a device');
-    record('access', body.work ? 'work' : 'work-off', { req, url, by: me, pc: d.id, what: body.work ? 'made it a work PC' : 'made it one of your own PCs again (not a work PC)' }); // (1.59)
+    record('access', body.work ? 'work' : 'work-off', { req, url, by: me, pc: d.id, what: body.work ? 'made it a work PC' : 'made it one of your own PCs again (not a work PC)',
+      ...(!inAuditFeed(d.id) && { d: { feedEnds: true } }) }); // (1.59; 1.60: the monitor feeds' list ends here)
   }
   send(res, 200, { work: body.work });
+}
+
+// PUT /api/devices/{id}/audit-feed { on: true|false } (1.60, a trusted sign-in made to last): the monitor feeds' `audit`
+// lists one of your own PCs too, as it does a work PC (the user, 2026-12-23: the PCs at the work site, for the hub there).
+async function putAuditFeed(req, res, [id], url) {
+  requireWorkOwner(req, url, 'choose what the monitor feeds get');
+  const body = await readJson(req);
+  if (typeof body.on !== 'boolean') throw httpError(400, 'Expected {"on": true|false}');
+  const d = targetDevice(id);
+  if (d.work) throw httpError(409, `${d.name} is a work PC: the monitor feeds always get its entries`, { reason: 'work' });
+  if (body.on && !['windows', 'linux'].includes(d.platform)) throw httpError(400, 'Only a computer’s entries can go to the monitor feeds');
+  if (body.on !== Boolean(d.auditFeed)) {
+    const by = nameOf(resolveAlias(deviceIdOf(req, url) || '')) || 'a device';
+    if (body.on) d.auditFeed = { since: now(), by }; else delete d.auditFeed;
+    persistDevices();
+    log.info(`The monitor feeds ${body.on ? 'get' : 'no longer get'} ${d.name}'s audit entries (${by})`);
+    record('access', body.on ? 'audit-feed' : 'audit-feed-off', { req, url, pc: d.id,
+      what: body.on ? 'started sending its audit entries to the monitor feeds' : 'stopped sending its audit entries to the monitor feeds',
+      ...(!body.on && { d: { feedEnds: true } }) });
+    broadcastDevices();
+  }
+  send(res, 200, { device: d.id, on: body.on });
 }
 
 // The enrollment key (for installing many work PCs at once, through ESET): reusable for `max` PCs until it expires, only
@@ -2237,7 +2262,8 @@ async function handleMonitor(req, res) {
   const base = await publicBase().catch(() => null);
   const sessions = [...rcSessions.values()].map(s => ({ id: s.id, kind: s.kind, host: s.host, viewer: s.viewer, state: s.state, since: s.since, ...(s.liveSince && { liveSince: s.liveSince }) }));
   const list = Object.values(devices).filter(d => !d.temporary).sort((a, b) => a.name.localeCompare(b.name));
-  // (1.59) the audit record's last day for work PCs: who did what, when (never a command's text, its output or a path)
+  // (1.59) the audit record's last day for work PCs (1.60: and the PCs added to it): who did what, when (never a
+  // command's text, its output or a path)
   // (1.59.2) A record that couldn't be read says so (`auditScope.error`), never an empty list that looks like a quiet day.
   const auditFeed = await auditForFeed().catch(err => {
     log.error(`Audit: the feed's part couldn't be read: ${err.message}`);
@@ -8997,7 +9023,7 @@ function forgetDevice(req, res, [id]) {
   if (!devices[id]) return send(res, 404, { error: 'Not found' });
   if (id !== resolveAlias(deviceIdOf(req, new URL(req.url, 'http://beam')) || '') && !isTrusted(authOf(req))) throw notTrusted('remove other devices');
   log.info(`Removed the device "${nameOf(id)}" (by ${nameOf(deviceIdOf(req, new URL(req.url, 'http://beam')))})`);
-  record('access', 'remove', { req, pc: id, what: `removed the device ${nameOf(id)}`, d: { device: id, name: nameOf(id) } }); // (1.59)
+  record('access', 'remove', { req, pc: id, what: `removed the device ${nameOf(id)}`, d: { device: id, name: nameOf(id), ...(inAuditFeed(id) && { feedEnds: true }) } }); // (1.59)
   blockNodesOf([id], { except: callerNode(req), reason: `the device "${nameOf(id)}" was removed` });
   forgetDeviceNow(id, 'device removed');
   send(res, 204);
@@ -10548,6 +10574,7 @@ const FEATURES = [
   'collect', // (1.41.0: POST /api/devices/{id}/collect (events, folders, files, file, processes, services, system: read only), the `collect-request` event, POST /api/devices/me/collect, status `collect`, `can.collect`; 1.42.0: pull, counters, processes' sample, file's grep/since/after/gunzip)
   'sha256', // (1.40.0: file items' sha256 (GET /api/items/{id}; GET /api/file's Repr-Digest); an upload takes the sender's (`sha256` at the start, a PUT's or POST /api/file's ?sha256=) and refuses a damaged one: 422 code checksum, upload-cancelled `damaged`)
   'audit', // (1.59.0: the audit record: GET /api/audit, /api/audit/verify, /api/audit/{seq}/output (a trusted sign-in made to last); the monitor feed's `audit` and `auditSeq`)
+  'audit-feed', // (1.60.0: PUT /api/devices/{id}/audit-feed: one of your own PCs' entries in the monitor feeds' `audit` too; devices' `auditFeed`)
   'commands', // (1.32.0: POST /api/devices/{id}/commands (answered with an event stream), GET /api/commands/{run}, POST /api/commands/{run}/stop, POST /api/devices/me/commands, `command-run`/`command-stop`, status `commands`, `can.commands`)
 ];
 
@@ -10868,10 +10895,19 @@ async function verifyAudit(req, res, _m, url) {
 // (1.59.2) It also says what that list covers and how many entries it left out on purpose (`auditScope`,
 // `auditLeftOut`): the hub read a counter (`auditSeq`, every device's) going up beside an empty list as entries lost
 // (2026-12-23; all 66 were on the user's own PCs).
-const forHubFeed = e => Boolean(e.pc?.id && isWorkDevice(e.pc.id));
-const hubFeedPcs = () => Object.values(devices).filter(d => d.work).map(d => d.id).sort(); // the ids its list covers
+// (1.60) And the PCs added to it (`auditFeed`: PUT /api/devices/{id}/audit-feed). A PC that left the list in that day
+// (switched off, no work PC any more, removed: the entry's `d.feedEnds`) still has its entries up to that one there, so
+// taking a PC out never hides what was done just before.
+const inAuditFeed = id => { const d = id && devices[resolveAlias(id)]; return Boolean(d && (d.work || d.auditFeed)); };
+const hubFeedPcs = () => Object.keys(devices).filter(inAuditFeed).sort(); // the ids its list covers now
 async function auditForFeed() {
   const since = now() - AUDIT_FEED_MS;
+  const left = new Map(); // a PC's id -> the entry it last left with (newest first)
+  for (const e of (await audit.list({ since, kind: 'access', limit: 500, where: x => x.d?.feedEnds === true && Boolean(x.pc?.id) })).entries) {
+    if (!left.has(e.pc.id)) left.set(e.pc.id, e.seq);
+  }
+  // (an `ended` entry goes with its start)
+  const forHubFeed = e => Boolean(e.pc?.id && (inAuditFeed(e.pc.id) || (e.ref || e.seq) <= left.get(e.pc.id)));
   const { entries, more } = await audit.list({ since, limit: 500, where: forHubFeed });
   const leftOut = await audit.count({ since, where: e => !forHubFeed(e) });
   const brief = e => ({
@@ -12177,6 +12213,7 @@ const routes = [
   ['DELETE', `/api/devices/${DEV}`, forgetDevice],
   ['PUT', `/api/devices/${DEV}/trust`, putDeviceTrust], // (1.25)
   ['PUT', `/api/devices/${DEV}/work`, putDeviceWork], // (1.46) work PCs
+  ['PUT', `/api/devices/${DEV}/audit-feed`, putAuditFeed], // (1.60)
   ['POST', `/api/devices/${DEV}/power`, powerDevice], // (1.46) the work agent
   ['GET', '/api/work', getWork],
   ['POST', '/api/work/enroll', postWorkEnroll],

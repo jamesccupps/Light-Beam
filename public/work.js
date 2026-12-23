@@ -277,6 +277,24 @@ function workToggle(d) {
   }, { hint: isWork(d) ? 'It sees nothing of yours. Turn off to make it one of your devices again (not while its Tailscale machine has the work tag).' : 'A PC at work that should see nothing of yours: only controlled and looked after from here.' });
 }
 
+// ---- (1.60) one of your own PCs in the read-only feeds' audit list too, as a work PC is (the user's PCs at the work site,
+// for the hub there): a switch in its Device info, only where there's a feed (or it's on)
+function auditFeedToggle(d) {
+  if (!serverHas('audit-feed') || !workFeature() || isWork(d) || !['windows', 'linux'].includes(d.platform)) return null;
+  if (!workState && !workLoading) loadWork()?.then(refreshDeviceInfo);
+  if (!d.auditFeed && !workState?.feeds?.length) return null;
+  return switchRow('Send its audit entries to the hub', d.auditFeed === true, async (v, box) => {
+    try {
+      await apiJson(`api/devices/${encodeURIComponent(d.id)}/audit-feed`, jsonBody({ on: v }, 'PUT'));
+      d.auditFeed = v;
+    } catch (err) {
+      box.checked = !v;
+      toast(friendlyError(err), { error: true });
+    }
+    refreshDeviceInfo();
+  }, { hint: 'What’s done to it through Beam goes to the programs that read your feeds (Settings → Work PCs), as a work PC’s does: who, what and when, never a command’s text.' });
+}
+
 // ---- power: restart, shut down, sign out, lock (the user: "remote restart … all of those IT IT things")
 
 function openPower(d) {

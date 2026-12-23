@@ -6421,7 +6421,9 @@ test('1.33 Alerts inbox: an app’s key (made by a trusted sign-in, shown once);
     assert.ok(!list.some(a => a.sender === 'beam' || a.text === 'new key'));
     // 10. Kept across a restart (the key still works); never an alert's words in the log. (A stop here is a kill: the
     // save goes first.)
-    await waitFor(() => { try { return JSON.parse(fs.readFileSync(path.join(s.data, 'inbox.json'), 'utf8')).alerts.length === list.length; } catch { return false; } }, 3000);
+    await waitFor(() => { // (1.60: the read mark too: the count alone could match an earlier save)
+      try { const kept = JSON.parse(fs.readFileSync(path.join(s.data, 'inbox.json'), 'utf8')); return kept.alerts.length === list.length && Object.values(kept.read).includes(newest); } catch { return false; }
+    }, 3000);
     await s.stop();
     const s2 = await startServer('inbox', 8791, { keep: true, env: { BEAM_TEST_DISK: roomy } });
     try {
@@ -10317,6 +10319,73 @@ test('1.59 the audit record: a command with its text and output (its end joined,
     const after = (await t.s.req('GET', '/api/audit', { headers: laptop })).json.entries[0];
     assert.deepEqual([after.seq, after.kind, after.act, after.what], [last + 1, 'power', 'ring-stop', 'stopped it ringing']);
     assert.equal((await t.s.req('GET', '/api/audit/verify', { headers: laptop })).json.ok, true);
+  } finally { await t.stop(); }
+});
+
+test('1.60 the hub’s feed with your own PCs too: a PC added to its audit list (a trusted sign-in made to last; computers only; never a work PC, always there), its entries as a work PC’s; switched off or removed, what was done before still reaches the hub', async () => {
+  const t = await rcSetup('auditfeed', { env: { BEAM_TAILSCALE_OWNERS: RC_USER } });
+  try {
+    const { s, laptop, phone } = t;
+    const set = (id, body, h = laptop) => s.req('PUT', `/api/devices/${id}/audit-feed`, { headers: json(h), body: JSON.stringify(body) });
+    const ring = (id, h = laptop) => s.req('POST', `/api/devices/${id}/ring`, { headers: json(h), body: '{}' });
+    const dev = async id => (await s.req('GET', '/api/devices', { headers: laptop })).json.devices.find(d => d.id === id);
+    assert.ok((await s.req('GET', '/api/info', { headers: laptop })).json.features.includes('audit-feed'));
+    const key = (await post(s, '/api/work/feeds', { name: 'Site Hub' }, laptop)).json.key;
+    const feed = async () => {
+      const f = (await s.req('GET', '/api/monitor', { headers: { Authorization: `Bearer ${key}` } })).json;
+      assert.equal(f.auditLeftOut + f.audit.reduce((n, e) => n + (e.end ? 2 : 1), 0), f.auditSeq, 'listed and left out: every entry');
+      return f;
+    };
+    // Not from the feed's own key, no sign-in, one that isn't trusted, or a wrong body; only a computer.
+    const auto = await post(s, '/api/autopair', { client: 'app', name: 'Tablet', platform: 'android' }, viaServe(RC_NET.phone.ip4, RC_USER));
+    assert.equal(auto.status, 200, auto.body);
+    const tablet = { Authorization: `Bearer ${auto.json.key}`, 'X-Beam-Device-Id': auto.json.you, 'X-Beam-Platform': 'android', ...from(RC_NET.phone.ip4) };
+    const refused = await set('rcdesk00001', { on: true }, tablet);
+    assert.deepEqual([refused.status, refused.json.reason], [403, 'trusted'], refused.body);
+    assert.equal((await set('rcdesk00001', { on: true }, { Authorization: `Bearer ${key}` })).status, 401);
+    assert.equal((await set('rcdesk00001', { on: true }, {})).status, 401);
+    assert.equal((await set('rcdesk00001', { on: 'yes' })).status, 400);
+    assert.equal((await set('rcphone0001', { on: true })).status, 400);
+    assert.equal((await set('nosuchdevice1', { on: true })).status, 404);
+    await ring('rcdesk00001');
+    await ring('rcother0001');
+    let f = await feed();
+    assert.deepEqual([f.audit, f.auditScope.pcs], [[], []]);
+    // On: its entries, and only its.
+    let r = await set('rcdesk00001', { on: true });
+    assert.deepEqual([r.status, r.json], [200, { device: 'rcdesk00001', on: true }], r.body);
+    assert.equal((await set('rcdesk00001', { on: true })).status, 200, 'again: nothing new');
+    assert.deepEqual([(await dev('rcdesk00001')).auditFeed, (await dev('rcother0001')).auditFeed, (await dev('rcdesk00001')).work], [true, undefined, undefined]);
+    f = await feed();
+    assert.deepEqual(f.auditScope.pcs, ['rcdesk00001']);
+    assert.deepEqual(f.audit.map(e => [e.kind, e.act, e.pc.id, e.by.id]), [['access', 'audit-feed', 'rcdesk00001', 'rclaptop001'], ['power', 'ring', 'rcdesk00001', 'rclaptop001']]);
+    assert.ok(!/"d":|feedEnds|"ip":/.test(JSON.stringify(f.audit)), 'never the details');
+    // Off: the hub still hears what was done until then and that it was switched off, nothing after it.
+    await ring('rcdesk00001', phone);
+    assert.equal((await set('rcdesk00001', { on: false })).json.on, false);
+    await ring('rcdesk00001');
+    f = await feed();
+    assert.deepEqual(f.auditScope.pcs, []);
+    assert.deepEqual(f.audit.map(e => [e.act, e.by.id]), [['audit-feed-off', 'rclaptop001'], ['ring', 'rcphone0001'], ['audit-feed', 'rclaptop001'], ['ring', 'rclaptop001']]);
+    assert.equal((await dev('rcdesk00001')).auditFeed, undefined);
+    // A work PC is always there (no switch); one of yours again, its last entry is there too.
+    const work = on => s.req('PUT', '/api/devices/rcother0001/work', { headers: json(laptop), body: JSON.stringify({ work: on }) });
+    assert.equal((await work(true)).status, 200);
+    r = await set('rcother0001', { on: false });
+    assert.deepEqual([r.status, r.json.reason], [409, 'work']);
+    assert.deepEqual((await feed()).auditScope.pcs, ['rcother0001']);
+    assert.equal((await work(false)).status, 200);
+    f = await feed();
+    assert.deepEqual([f.auditScope.pcs, f.audit.filter(e => e.pc.id === 'rcother0001').map(e => e.act)], [[], ['work-off', 'work', 'ring']]);
+    // Kept on the disk; removed from Beam, its last entries still reach the hub.
+    assert.equal((await set('rcdesk00001', { on: true })).status, 200);
+    await waitFor(() => /"auditFeed"/.test(fs.readFileSync(path.join(s.data, 'devices.json'), 'utf8')));
+    await ring('rcdesk00001', phone);
+    assert.equal((await s.req('DELETE', '/api/devices/rcdesk00001', { headers: laptop })).status, 204);
+    f = await feed();
+    assert.ok(!f.auditScope.pcs.includes('rcdesk00001'));
+    assert.deepEqual(f.audit.filter(e => e.pc.id === 'rcdesk00001').slice(0, 2).map(e => [e.act, e.by.id]), [['remove', 'rclaptop001'], ['ring', 'rcphone0001']]);
+    assert.match(s.out, /The monitor feeds get Desktop's audit entries \(Robin Laptop\)/);
   } finally { await t.stop(); }
 });
 
